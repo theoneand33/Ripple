@@ -1,6 +1,6 @@
-//! macOS pieces Rune doesn't provide: a status-bar item (Rune's `Tray` covers Linux and
-//! Windows), and an Island window AppKit never pushes below the menu bar (Notch Mode puts it in
-//! the notch, over the menu bar).
+//! macOS pieces Rune doesn't provide: an Island window AppKit never pushes below the menu bar
+//! (Notch Mode puts it in the notch, over the menu bar), screen-capture sharing, the frontmost
+//! app, file drags and download progress.
 
 use std::ffi::{CString, c_void};
 use std::sync::OnceLock;
@@ -8,8 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use objc2::encode::{Encode, Encoding};
 use objc2::rc::Retained;
-use objc2::runtime::{AnyObject, Imp, NSObject, Sel};
-use objc2::{ClassType, class, define_class, msg_send, sel};
+use objc2::runtime::{AnyObject, Imp, Sel};
+use objc2::{class, msg_send, sel};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -30,66 +30,6 @@ fn ns_string(s: &str) -> *mut AnyObject {
     let s = CString::new(s).unwrap_or_default();
     // SAFETY: a NUL-terminated UTF-8 string; NSString copies it.
     unsafe { msg_send![class!(NSString), stringWithUTF8String: s.as_ptr()] }
-}
-
-// --- The status-bar item ---
-
-/// Called with the picked item's index.
-static HANDLER: OnceLock<Box<dyn Fn(usize) + Send + Sync>> = OnceLock::new();
-
-define_class!(
-    // SAFETY: NSObject has no subclassing requirements and this class doesn't implement Drop.
-    #[unsafe(super(NSObject))]
-    #[name = "RippleTrayTarget"]
-    struct TrayTarget;
-
-    impl TrayTarget {
-        #[unsafe(method(pick:))]
-        fn pick(&self, sender: *mut AnyObject) {
-            // SAFETY: the sender is one of the NSMenuItems below.
-            let tag: isize = unsafe { msg_send![sender, tag] };
-            if let Some(handler) = HANDLER.get() { handler(tag as usize) }
-        }
-    }
-);
-
-/// Puts Ripple's icon in the menu bar with `items` as (id, title), a separator before the last.
-/// `on_pick` gets the picked item's id. Call it once, on the main thread.
-pub fn tray(icon_png: &[u8], items: &'static [(&'static str, &'static str)], on_pick: impl Fn(&str) + Send + Sync + 'static) {
-    let handler = move |i: usize| if let Some(&(id, _)) = items.get(i) { on_pick(id) };
-    if HANDLER.set(Box::new(handler)).is_err() { return }
-    // SAFETY: AppKit calls on the main thread; the item, menu and target live for the process.
-    unsafe {
-        let target: Retained<TrayTarget> = msg_send![TrayTarget::class(), new];
-        let bar: *mut AnyObject = msg_send![class!(NSStatusBar), systemStatusBar];
-        // NSVariableStatusItemLength
-        let item: *mut AnyObject = msg_send![bar, statusItemWithLength: -1.0f64];
-        let _: *mut AnyObject = msg_send![item, retain];
-        let button: *mut AnyObject = msg_send![item, button];
-        let data: *mut AnyObject = msg_send![class!(NSData), dataWithBytes: icon_png.as_ptr().cast::<c_void>(), length: icon_png.len()];
-        let image: *mut AnyObject = msg_send![class!(NSImage), alloc];
-        let image: *mut AnyObject = msg_send![image, initWithData: data];
-        if !image.is_null() {
-            let _: () = msg_send![image, setSize: Size { width: 18.0, height: 18.0 }];
-            let _: () = msg_send![button, setImage: image];
-        }
-        let _: () = msg_send![button, setToolTip: ns_string("Ripple")];
-
-        let menu: *mut AnyObject = msg_send![class!(NSMenu), new];
-        for (i, (_, title)) in items.iter().enumerate() {
-            if i + 1 == items.len() {
-                let separator: *mut AnyObject = msg_send![class!(NSMenuItem), separatorItem];
-                let _: () = msg_send![menu, addItem: separator];
-            }
-            let entry: *mut AnyObject = msg_send![class!(NSMenuItem), alloc];
-            let entry: *mut AnyObject = msg_send![entry, initWithTitle: ns_string(title), action: sel!(pick:), keyEquivalent: ns_string("")];
-            let _: () = msg_send![entry, setTarget: &*target];
-            let _: () = msg_send![entry, setTag: i as isize];
-            let _: () = msg_send![menu, addItem: entry];
-        }
-        let _: () = msg_send![item, setMenu: menu];
-        std::mem::forget(target);
-    }
 }
 
 // --- No frame constraint for the Island ---
