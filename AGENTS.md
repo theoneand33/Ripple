@@ -26,7 +26,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/t3.rs` | T3 Code client (HTTP, `/ws` RPC, `/mcp` sign-in) |
 | `src/pick.rs` | Screen sampling: the colour of a clicked pixel, per OS |
 | `src/platform.rs` | Displays, click-through around the Island (X11 input shape), focus hand-back |
-| `src/mac.rs` | macOS status-bar item and the notch window frame |
+| `src/mac.rs` | macOS pieces Rune lacks: the notch window frame, screen-capture sharing, the frontmost app, file drags, download progress |
 | `src/date.rs` | Calendar date maths and the wall clock |
 | `src/agents.rs` | `ripple hook <agent>`: records agent sessions and waits for the Island's answer to a permission or question. Called from `integrations/opencode/ripple.ts` |
 | `src/notify.rs` | `ripple notify "text"`: queues a script's alert as a file the Island picks up |

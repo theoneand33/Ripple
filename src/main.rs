@@ -75,12 +75,6 @@ fn tray_pick(island: &Host, id: &str) {
 
 /// The tray lives as long as the app; it is a process-wide singleton.
 fn start_tray(island: Host) {
-    #[cfg(target_os = "macos")]
-    {
-        mac::tray(include_bytes!("../assets/icons/tray.png"), &TRAY_MENU, move |id| tray_pick(&island, id));
-        return;
-    }
-    #[cfg_attr(target_os = "macos", allow(unreachable_code))]
     let Some(icon) = tray_icon() else { return };
     let mut menu: Vec<TrayItem> = TRAY_MENU.iter().map(|(id, title)| TrayItem::action(*id, *title)).collect();
     menu.insert(TRAY_MENU.len() - 1, TrayItem::Separator);
