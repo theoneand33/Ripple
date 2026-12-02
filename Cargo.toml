@@ -8,8 +8,8 @@ license = "MIT"
 [dependencies]
 # Rune is pre-release: pin one `dev` rev here and in every [patch] below.
 # native-file-dialog: Settings export and import.
-rune = { git = "https://github.com/theoneand33/rune", rev = "9faa53aae74ab670a7fc96222ff3b7ec969be2a3", features = ["native-file-dialog"] }
-rune-kit = { git = "https://github.com/theoneand33/rune", rev = "9faa53aae74ab670a7fc96222ff3b7ec969be2a3", features = ["markdown"] }
+rune = { git = "https://github.com/theoneand33/rune", rev = "650254d9c4700f75abe9476a79c795e800cf33ef", features = ["native-file-dialog"] }
+rune-kit = { git = "https://github.com/theoneand33/rune", rev = "650254d9c4700f75abe9476a79c795e800cf33ef", features = ["markdown"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Every HTTP call (see net::config); T3's /ws RPC.
@@ -57,15 +57,15 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 
 # Cargo doesn't inherit a dependency's patches; these mirror Rune's own [patch.crates-io].
 [patch.crates-io]
-winit = { git = "https://github.com/theoneand33/rune", rev = "9faa53aae74ab670a7fc96222ff3b7ec969be2a3" }
-parley_engine = { git = "https://github.com/theoneand33/rune", rev = "9faa53aae74ab670a7fc96222ff3b7ec969be2a3" }
-wgpu-hal = { git = "https://github.com/theoneand33/rune", rev = "9faa53aae74ab670a7fc96222ff3b7ec969be2a3" }
-naga = { git = "https://github.com/theoneand33/rune", rev = "9faa53aae74ab670a7fc96222ff3b7ec969be2a3" }
-accesskit_windows = { git = "https://github.com/theoneand33/rune", rev = "9faa53aae74ab670a7fc96222ff3b7ec969be2a3" }
-accesskit_atspi_common = { git = "https://github.com/theoneand33/rune", rev = "9faa53aae74ab670a7fc96222ff3b7ec969be2a3" }
-accesskit_unix = { git = "https://github.com/theoneand33/rune", rev = "9faa53aae74ab670a7fc96222ff3b7ec969be2a3" }
-accesskit_macos = { git = "https://github.com/theoneand33/rune", rev = "9faa53aae74ab670a7fc96222ff3b7ec969be2a3" }
-sctk-adwaita = { git = "https://github.com/theoneand33/rune", rev = "9faa53aae74ab670a7fc96222ff3b7ec969be2a3" }
+winit = { git = "https://github.com/theoneand33/rune", rev = "650254d9c4700f75abe9476a79c795e800cf33ef" }
+parley_engine = { git = "https://github.com/theoneand33/rune", rev = "650254d9c4700f75abe9476a79c795e800cf33ef" }
+wgpu-hal = { git = "https://github.com/theoneand33/rune", rev = "650254d9c4700f75abe9476a79c795e800cf33ef" }
+naga = { git = "https://github.com/theoneand33/rune", rev = "650254d9c4700f75abe9476a79c795e800cf33ef" }
+accesskit_windows = { git = "https://github.com/theoneand33/rune", rev = "650254d9c4700f75abe9476a79c795e800cf33ef" }
+accesskit_atspi_common = { git = "https://github.com/theoneand33/rune", rev = "650254d9c4700f75abe9476a79c795e800cf33ef" }
+accesskit_unix = { git = "https://github.com/theoneand33/rune", rev = "650254d9c4700f75abe9476a79c795e800cf33ef" }
+accesskit_macos = { git = "https://github.com/theoneand33/rune", rev = "650254d9c4700f75abe9476a79c795e800cf33ef" }
+sctk-adwaita = { git = "https://github.com/theoneand33/rune", rev = "650254d9c4700f75abe9476a79c795e800cf33ef" }
 
 # Rune's debug info alone can take many GB of RAM to link; line tables keep panics readable.
 [profile.dev]

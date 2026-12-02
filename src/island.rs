@@ -1182,7 +1182,7 @@ impl Island {
             let on = self.cfg.auto_launch;
             std::thread::spawn(move || system::set_auto_launch(on));
         }
-        if old.overlap_panels != self.cfg.overlap_panels && let Some(Host::Overlay(h, ..)) = &self.me { h.set_overlap_panels(self.cfg.overlap_panels) }
+        if old.overlap_panels != self.cfg.overlap_panels && let Some(Host::Overlay(h, ..)) = &self.me { h.set_exclusive_zone(self.cfg.exclusive_zone()) }
         tabs::reloaded(self, &old);
     }
 

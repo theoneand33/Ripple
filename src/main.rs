@@ -593,12 +593,12 @@ fn overlay_island(screens: Vec<Screen>, store: Store) -> Vec<rune::AnyWindowSpec
         input: OverlayInput::Regions,
         keys: KeyPolicy::OnDemand,
         xwayland_input: true,
-        overlap_panels: state.cfg.overlap_panels,
         ..Default::default()
     };
+    let zone = state.cfg.exclusive_zone();
     let spec = OverlaySpec { name: "ripple", size: (width, height), edge: ScreenEdge::Top, margin: 0.0, align: Align::Start, inset: 0.0, interactive: true, view: island::view };
     let overlay = host.overlay(
-        spec.options(options).setup(Island::start).poll(Island::poll).on_key(Island::key).on_focus(Island::window_focus),
+        spec.options(options).exclusive_zone(zone).setup(Island::start).poll(Island::poll).on_key(Island::key).on_focus(Island::window_focus),
         state,
     );
     let me = Host::Overlay(overlay.clone(), host.handle(), Arc::new(AtomicBool::new(false)));
