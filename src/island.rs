@@ -1636,6 +1636,8 @@ impl Island {
             self.bubble_hovered = None;
             self.set_over(2, false, tx);
         }
+        // Likewise the edge strip goes when the Island rests (an alert ending, say) with the pointer on it.
+        if self.over[3] && self.edge_strip().is_none() { self.set_over(3, false, tx) }
         changed |= self.leave(tx);
         // Armed from the state, not the hover's start, so an Island that tucks under a resting pointer still comes out.
         if self.hovered && self.tucked() {
@@ -2599,6 +2601,12 @@ mod tests {
         s.set_over(3, false, &mut Tx::default());
         s.poll(0.6, &mut Tx::default());
         assert!(s.hidden() && s.edge_strip().is_none());
+        // Resting takes the strip away under the pointer, which hears no leave: it stays tucked.
+        s.set_over(3, true, &mut Tx::default());
+        s.mode = Mode::Still;
+        s.poll(0.7, &mut Tx::default());
+        s.poll(0.7 + REVEAL_DWELL, &mut Tx::default());
+        assert!(s.hidden() && !s.hovered);
         // Leaving before the dwell ends keeps it tucked.
         let mut s = island(Config { hide_inactive: true, ..Config::default() });
         s.hover(true, &mut Tx::default());
