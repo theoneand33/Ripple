@@ -103,6 +103,7 @@ fn island_spec() -> AppSpec<Island> {
             ("volume", |s| { let tx = &mut rune::Tx::default(); s.set_levels(Some(40), None, tx); s.set_levels(Some(70), None, tx); }),
             ("brightness", |s| { let tx = &mut rune::Tx::default(); s.set_levels(None, Some(40), tx); s.set_levels(None, Some(85), tx); }),
             ("caps-lock", |s| { s.set_caps_lock(true); }),
+            ("hidden", |s| { s.cfg.hide_inactive = true; s.mode = Mode::Still }),
             ("large", |s| s.mode = Mode::Large),
             ("weather-empty", |s| { s.mode = Mode::Large; s.tab = Tab::Weather }),
             ("weather", |s| {

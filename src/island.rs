@@ -36,6 +36,15 @@ pub const SPRING: Spring = Spring::new(0.5, 0.3);
 const COLLAPSE: Spring = Spring::new(0.35, 0.1);
 /// The Island grows this much under the pointer, past its layout rect.
 const HOVER_SCALE: f32 = 1.02;
+/// How much of a hidden Island stays on the display, tucked into its edge, for the pointer to find.
+const TUCK_LIP: f32 = 6.0;
+/// The tucked Island slides into a wall, the display edge: no bounce, or the lip would dip out of sight.
+const TUCK: Spring = Spring::new(0.3, 0.0);
+/// Hidden mode's reveal answers a hover made many times a day: quick, barely any bounce.
+const REVEAL: Spring = Spring::new(0.3, 0.15);
+/// How long the pointer stays on a tucked Island before it slides out, in seconds: the display
+/// edge holds tabs and title bars, so a pointer passing along it doesn't pull the Island out.
+const REVEAL_DWELL: f64 = 0.1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -279,6 +288,11 @@ impl Placement {
         Placement { window: (wx, wy), align, x: x - wx, top, y: y - wy, zoom, visible_h: (dh - wy).min(CANVAS.1), visible_w: (dw - wx).min(canvas_w), canvas_w }
     }
 
+    /// Whether the Island hangs from a window that meets the display's top: every top position
+    /// but a low Free one. The bottom has no such edge to tuck into: the display's size counts the
+    /// taskbar or Dock, which would cover it.
+    pub fn at_top(&self) -> bool { self.top && self.window.1 == 0.0 }
+
     /// The tallest the Island gets with its dock and shadow still on the display.
     pub fn max_h(&self) -> f32 {
         (if self.top { self.visible_h - self.y } else { self.y }) - DOCK.0 - DOCK.1 - 8.0
@@ -449,6 +463,8 @@ pub struct Island {
     linger_until: Option<f64>,
     /// When a lingering Island closes, unless the pointer comes back first.
     close_at: Option<f64>,
+    /// When a tucked Island under the pointer slides out (`REVEAL_DWELL`).
+    reveal_at: Option<f64>,
     next_second: f64,
     intro_at: Option<f64>,
 }
@@ -573,6 +589,7 @@ impl Island {
             tab_changed: false,
             linger_until: None,
             close_at: None,
+            reveal_at: None,
             next_second: 0.0,
             intro_at: None,
             store,
@@ -800,7 +817,16 @@ impl Island {
         (w, h)
     }
 
-    pub fn rect(&self) -> [f32; 4] { self.placement.rect(self.size()) }
+    /// Hidden, the Island tucks into the display's top with just a lip showing; a hover unhides
+    /// it, so it slides back down.
+    pub fn rect(&self) -> [f32; 4] {
+        let [x, y, w, h] = self.placement.rect(self.size());
+        if !self.tucked() { return [x, y, w, h] }
+        [x, TUCK_LIP - h, w, h]
+    }
+
+    /// Hidden at the display's top. Elsewhere the Island hides in place instead, drawn clear.
+    fn tucked(&self) -> bool { self.hidden() && self.placement.at_top() }
 
     /// The tab dock's rect, the gap to the Island included: under the Large Island, or over it
     /// when the Island stands on the bottom of the display.
@@ -869,15 +895,21 @@ impl Island {
             // Each show makes a new layer surface, so this is asked again on every entry.
             if let Some(me) = &self.me { me.allow_keys() }
             self.remember_prior(|_| {});
-            // Not from a bubble: Large has none, so the hover would vanish and close it again.
-            if self.mode == Mode::Still && self.cfg.show_info_idle && !self.playing() && part != 2 { self.set_mode(Mode::Large) }
-            else if self.mode != Mode::Large { self.set_mode(Mode::Quick) }
+            // A tucked Island slides out once the pointer has stayed on it (`poll_timers`).
+            if !self.tucked() { self.open_on_hover(part) }
         } else if !self.hovered {
             self.art_hovered = false;
             self.marquee_hovered = None;
             self.left = true;
             tx.wake_at(tx.clock());
         }
+    }
+
+    /// The compact Island under the pointer opens: Quick, or Large when idle info asks for it.
+    fn open_on_hover(&mut self, part: usize) {
+        // Not from a bubble: Large has none, so the hover would vanish and close it again.
+        if self.mode == Mode::Still && self.cfg.show_info_idle && !self.playing() && part != 2 { self.set_mode(Mode::Large) }
+        else if self.mode != Mode::Large { self.set_mode(Mode::Quick) }
     }
 
     /// The pointer stayed off the Island and its dock.
@@ -1537,7 +1569,7 @@ impl Island {
 
     /// Asks for a poll at the next deadline any timer holds.
     fn schedule(&self, tx: &mut Tx) {
-        let deadlines = [self.paused_until, self.download_done, tabs::deadline(self), self.intro_at, self.close_at];
+        let deadlines = [self.paused_until, self.download_done, tabs::deadline(self), self.intro_at, self.close_at, self.reveal_at];
         if let Some(due) = deadlines.into_iter().flatten().chain(self.timed.iter().map(|t| t.1)).reduce(f64::min) { tx.wake_at(due) }
     }
 
@@ -1596,6 +1628,11 @@ impl Island {
             self.set_over(2, false, tx);
         }
         changed |= self.leave(tx);
+        // Armed from the state, not the hover's start, so an Island that tucks under a resting pointer still comes out.
+        if self.hovered && self.tucked() {
+            let at = *self.reveal_at.get_or_insert(now + REVEAL_DWELL);
+            if now >= at { self.reveal_at = None; self.open_on_hover(0); changed = true }
+        } else { self.reveal_at = None }
         changed |= due(&mut self.paused_until);
         if due(&mut self.download_done) { self.download = None; changed = true }
         if due(&mut self.intro_at) {
@@ -1832,8 +1869,10 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     let mut layer = Vec::new();
     let [left, top, w, h] = s.rect();
     let hidden = s.hidden();
+    let tucked = s.tucked();
     let large = s.mode == Mode::Large;
-    let (bg, fg) = if hidden { (Color::TRANSPARENT, Color::TRANSPARENT) } else { (s.island_bg(), cfg.text()) };
+    // The tucked lip keeps the Island's fill; its content stays out of sight.
+    let (bg, fg) = if !hidden { (s.island_bg(), cfg.text()) } else if tucked { (s.island_bg(), Color::TRANSPARENT) } else { (Color::TRANSPARENT, Color::TRANSPARENT) };
     let radii = if cfg.win95() { [0.0; 4] }
         else if cfg.notch_mode { let r = if large { 44.0 } else { h / 2.0 }; [0.0, 0.0, r, r] }
         else { [if large { 44.0 } else { h / 2.0 }; 4] };
@@ -1841,7 +1880,7 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     let mut island = el().key("island").role("group").label("Ripple").hit()
         .absolute(left, top).size(w, h)
         .fill(bg).corners(radii).clip_corners(radii)
-        .motion(if s.mode == Mode::Still { COLLAPSE } else { SPRING })
+        .motion(if tucked { TUCK } else if s.hiding() && s.mode == Mode::Quick { REVEAL } else if s.mode == Mode::Still { COLLAPSE } else { SPRING })
         // Large is always under the pointer, so the hover lift only tells the compact Island apart.
         // Hover passes are frequent: no bounce.
         .scale(if s.hovered && !large { HOVER_SCALE } else { 1.0 })
@@ -2523,6 +2562,42 @@ mod tests {
         // A hovered Island may have taken focus, so its reading is ignored.
         s.hovered = true;
         assert!(!s.set_fullscreen(true) && !s.fullscreen);
+    }
+
+    #[test]
+    fn a_hidden_island_tucks_into_the_top_and_slides_out_on_hover() {
+        let mut s = island(Config { hide_inactive: true, ..Config::default() });
+        let [_, top, _, h] = s.rect();
+        assert_eq!(top + h, TUCK_LIP, "only the lip shows below the top edge");
+        s.hover(true, &mut Tx::default());
+        s.poll(0.0, &mut Tx::default());
+        assert!(s.hidden(), "a pointer passing along the edge doesn't pull it out");
+        s.poll(REVEAL_DWELL / 2.0, &mut Tx::default());
+        assert!(s.hidden());
+        s.poll(REVEAL_DWELL, &mut Tx::default());
+        assert!(!s.hidden() && s.rect()[1] == s.placement.y, "back at its spot under the pointer");
+        // Leaving before the dwell ends keeps it tucked.
+        let mut s = island(Config { hide_inactive: true, ..Config::default() });
+        s.hover(true, &mut Tx::default());
+        s.poll(0.0, &mut Tx::default());
+        s.hover(false, &mut Tx::default());
+        s.poll(1.0, &mut Tx::default());
+        assert!(s.hidden());
+        // An Island that rests under the pointer tucks, then comes back out.
+        s.hover(true, &mut Tx::default());
+        s.poll(2.0, &mut Tx::default());
+        s.poll(2.0 + REVEAL_DWELL, &mut Tx::default());
+        assert!(!s.hidden());
+        s.mode = Mode::Still;
+        s.poll(3.0, &mut Tx::default());
+        s.poll(3.0 + REVEAL_DWELL, &mut Tx::default());
+        assert!(!s.hidden(), "still under the pointer, so it slides out again");
+
+        // Away from the display's top, a bottom or low Free Island hides in place.
+        let s = island(Config { hide_inactive: true, position_mode: Position::BottomCenter, ..Config::default() });
+        assert!(s.hidden() && s.rect()[1] + s.rect()[3] == s.placement.y);
+        let s = island(Config { hide_inactive: true, position_mode: Position::Free, island_y: 200.0, ..Config::default() });
+        assert!(s.hidden() && s.rect()[1] == s.placement.y);
     }
 
     #[test]
