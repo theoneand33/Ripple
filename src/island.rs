@@ -324,8 +324,8 @@ pub struct Island {
     pub hovered: bool,
     /// Large was opened on purpose (a click, Cmd+number, the Shelf), not resting there.
     large_by_hand: bool,
-    /// Over the Island, over the dock, over a bubble.
-    over: [bool; 3],
+    /// Over the Island, over the dock, over a bubble, over the edge strip (`edge_strip`).
+    over: [bool; 4],
     /// The pointer left both; the next poll lets the Island rest.
     left: bool,
 
@@ -498,7 +498,7 @@ impl Island {
             tab: cfg.default_tab,
             hovered: false,
             large_by_hand: false,
-            over: [false; 3],
+            over: [false; 4],
             left: false,
             time: String::new(),
             today: (1970, 1, 1),
@@ -827,6 +827,15 @@ impl Island {
 
     /// Hidden at the display's top. Elsewhere the Island hides in place instead, drawn clear.
     fn tucked(&self) -> bool { self.hidden() && self.placement.at_top() }
+
+    /// Out of its tuck, the Island rests below the display's top, past the lip the pointer found.
+    /// This strip spans that gap and counts as the Island, so the pointer still on the lip keeps
+    /// it out instead of it tucking back under the pointer and coming out again, over and over.
+    fn edge_strip(&self) -> Option<[f32; 4]> {
+        if !self.hiding() || !self.placement.at_top() || self.mode == Mode::Still { return None }
+        let [x, y, w, _] = self.rect();
+        (y > 0.0).then_some([x, 0.0, w, y])
+    }
 
     /// The tab dock's rect, the gap to the Island included: under the Large Island, or over it
     /// when the Island stands on the bottom of the display.
@@ -1666,6 +1675,7 @@ impl Island {
             let grow = (HOVER_SCALE - 1.0) / 2.0;
             let (mx, my) = (w * grow + 2.0, h * grow + 2.0);
             let [x, y, w, h] = [x - mx, y - my, w + 2.0 * mx, h + 2.0 * my];
+            let [x, y, w, h] = if self.edge_strip().is_some() { [x, 0.0, w, y + h] } else { [x, y, w, h] };
             // The dock and the bubbles take clicks too: the region spans them all.
             match self.dock_rect().or_else(|| {
                 let bubbles = self.bubbles();
@@ -1945,6 +1955,10 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
         let near = platform::DROP_NEAR;
         canvas = canvas.child(el().key("drop-near").absolute(left - near, top - near).size(w + 2.0 * near, h + 2.0 * near)
             .on_drop_files(Island::drop_files).on_drop_hover(Island::drop_hover));
+    }
+    if let Some([x, y, w, h]) = s.edge_strip() {
+        canvas = canvas.child(el().key("edge-strip").hit().absolute(x, y).size(w, h).a11y_hidden()
+            .on_hover_change(|s: &mut Island, hovered, tx| s.set_over(3, hovered, tx)));
     }
     let mut canvas = canvas.child(island);
     // A select's menu opens outside the Island: the whole overlay takes clicks while one is open.
@@ -2576,6 +2590,15 @@ mod tests {
         assert!(s.hidden());
         s.poll(REVEAL_DWELL, &mut Tx::default());
         assert!(!s.hidden() && s.rect()[1] == s.placement.y, "back at its spot under the pointer");
+        // The pointer stays on the lip's spot, now above the Island: the edge strip keeps it out.
+        assert_eq!(s.edge_strip(), Some([s.rect()[0], 0.0, s.rect()[2], s.placement.y]));
+        s.hover(false, &mut Tx::default());
+        s.set_over(3, true, &mut Tx::default());
+        s.poll(0.5, &mut Tx::default());
+        assert!(!s.hidden(), "a pointer on the display's top edge keeps the Island out");
+        s.set_over(3, false, &mut Tx::default());
+        s.poll(0.6, &mut Tx::default());
+        assert!(s.hidden() && s.edge_strip().is_none());
         // Leaving before the dwell ends keeps it tucked.
         let mut s = island(Config { hide_inactive: true, ..Config::default() });
         s.hover(true, &mut Tx::default());
