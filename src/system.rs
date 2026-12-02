@@ -1023,15 +1023,16 @@ impl Monitor {
     }
 }
 
-// --- Launch at login ---
+// --- Desktop entries ---
 
 /// The file Ripple runs from. An AppImage runs from a mount that changes each launch; $APPIMAGE is the file itself.
+#[cfg(target_os = "linux")]
 fn own_exe() -> Option<std::path::PathBuf> {
     std::env::var_os("APPIMAGE").map(std::path::PathBuf::from).or_else(|| std::env::current_exe().ok())
 }
 
 /// Writes `text` to `file`, or removes the file for None.
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn set_file(file: &std::path::Path, text: Option<String>) -> std::io::Result<()> {
     match text {
         Some(text) => crate::paths::write_atomic(file, &text),
@@ -1058,41 +1059,20 @@ fn xdg_data_dirs() -> Vec<std::path::PathBuf> {
     std::env::var("XDG_DATA_DIRS").ok().filter(|d| !d.is_empty()).unwrap_or_else(|| "/usr/local/share:/usr/share".into()).split(':').map(Into::into).collect()
 }
 
-pub fn set_auto_launch(enable: bool) {
-    let Some(exe) = own_exe() else { return };
-    #[cfg(target_os = "linux")]
-    {
-        let Some(file) = rune::dirs::home().map(|h| h.join(".config/autostart/ripple.desktop")) else { return };
-        let entry = enable.then(|| desktop_entry(&exe, "Ripple Desktop Assistant", ""));
-        if let Err(e) = set_file(&file, entry) { eprintln!("Ripple: failed to set launch at login: {e}") }
-    }
-    #[cfg(windows)]
-    {
-        const RUN: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-        let value = format!("\"{}\"", exe.display());
-        if enable { output("reg", &["add", RUN, "/v", "Ripple", "/t", "REG_SZ", "/d", &value, "/f"]); }
-        else { output("reg", &["delete", RUN, "/v", "Ripple", "/f"]); }
-    }
-    // A per-user LaunchAgent that starts the binary once at login; launchd ignores it once removed.
-    #[cfg(target_os = "macos")]
-    {
-        let Some(file) = rune::dirs::home().map(|h| h.join("Library/LaunchAgents/com.topmyster.ripple.plist")) else { return };
-        if let Err(e) = set_file(&file, enable.then(|| launch_agent(&exe.to_string_lossy()))) { eprintln!("Ripple: failed to set launch at login: {e}") }
-    }
-}
+// --- Launch at login ---
 
-/// The LaunchAgent plist that runs `exe` at login, with the path escaped for XML.
-#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-fn launch_agent(exe: &str) -> String {
-    let exe = exe.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    format!(r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-  <key>Label</key><string>com.topmyster.ripple</string>
-  <key>ProgramArguments</key><array><string>{exe}</string></array>
-  <key>RunAtLoad</key><true/>
-</dict></plist>
-"#)
+/// Registers Ripple to start at login, or unregisters it. Blocks.
+pub fn set_auto_launch(enable: bool) {
+    // "ripple" keeps the autostart file and Run value earlier versions wrote.
+    let options = rune::LoginItemOptions::new().app_id("ripple").display_name("Ripple");
+    let set = rune::login_item::set_enabled_with(enable, &options);
+    if let Err(e) = &set { eprintln!("Ripple: failed to set launch at login: {e}") }
+    // Versions before Rune's login items wrote this LaunchAgent. It goes once SMAppService reports
+    // Enabled, and stays while it can't (an unbundled binary, macOS before 13) or awaits approval
+    // in System Settings. Approving there while Ripple runs leaves both for one login, until the
+    // next start removes the plist. A file that's already gone is the usual case.
+    #[cfg(target_os = "macos")]
+    if (matches!(set, Ok(status) if status.is_enabled()) || !enable) && let Some(old) = rune::dirs::home().map(|h| h.join("Library/LaunchAgents/com.topmyster.ripple.plist")) { std::fs::remove_file(old).ok(); }
 }
 
 /// A path as one quoted Exec argument: `"`, `` ` ``, `$` and `\` take a backslash, `%` doubles,
@@ -1582,7 +1562,7 @@ mod tests {
     }
 
     #[test]
-    fn launch_at_login_paths_are_escaped_for_the_desktop_entry() {
+    fn desktop_entry_paths_are_escaped() {
         assert_eq!(desktop_exec("/opt/Ripple/ripple"), r#""/opt/Ripple/ripple""#);
         assert_eq!(desktop_exec(r#"/a "b"/$c`d`/100%\e"#), r#""/a \\"b\\"/\\$c\\`d\\`/100%%\\\\e""#);
     }
@@ -1606,12 +1586,5 @@ mod tests {
         assert_eq!(parse_pmset(ac), Some((100, true)));
         assert_eq!(parse_pmset(battery), Some((87, false)));
         assert_eq!(parse_pmset("Now drawing from 'AC Power'"), None);
-    }
-
-    #[test]
-    fn launch_agent_paths_are_escaped_for_xml() {
-        let plist = launch_agent("/Applications/R&D <1>.app/Contents/MacOS/Ripple");
-        assert!(plist.contains("<string>/Applications/R&amp;D &lt;1&gt;.app/Contents/MacOS/Ripple</string>"));
-        assert!(plist.contains("<key>RunAtLoad</key><true/>"));
     }
 }
