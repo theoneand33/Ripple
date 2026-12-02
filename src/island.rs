@@ -831,8 +831,10 @@ impl Island {
     /// Out of its tuck, the Island rests below the display's top, past the lip the pointer found.
     /// This strip spans that gap and counts as the Island, so the pointer still on the lip keeps
     /// it out instead of it tucking back under the pointer and coming out again, over and over.
+    /// Only while the pointer is on the Island, or just left it (`left`, so it can cross onto the
+    /// strip): otherwise clicks above an open Island pass through to what is under it.
     fn edge_strip(&self) -> Option<[f32; 4]> {
-        if !self.hiding() || !self.placement.at_top() || self.mode == Mode::Still { return None }
+        if !self.hiding() || !self.placement.at_top() || self.mode == Mode::Still || !(self.hovered || self.left) { return None }
         let [x, y, w, _] = self.rect();
         (y > 0.0).then_some([x, 0.0, w, y])
     }
@@ -2607,6 +2609,9 @@ mod tests {
         s.poll(0.7, &mut Tx::default());
         s.poll(0.7 + REVEAL_DWELL, &mut Tx::default());
         assert!(s.hidden() && !s.hovered);
+        // Opened away from the pointer, clicks above the Island pass through.
+        s.set_mode(Mode::Large);
+        assert_eq!(s.edge_strip(), None);
         // Leaving before the dwell ends keeps it tucked.
         let mut s = island(Config { hide_inactive: true, ..Config::default() });
         s.hover(true, &mut Tx::default());
