@@ -1067,11 +1067,11 @@ pub fn set_auto_launch(enable: bool) {
     let options = rune::LoginItemOptions::new().app_id("ripple").display_name("Ripple");
     let set = rune::login_item::set_enabled_with(enable, &options);
     if let Err(e) = &set { eprintln!("Ripple: failed to set launch at login: {e}") }
-    // Versions before Rune's login items wrote this LaunchAgent. It goes once SMAppService has
-    // taken over, and stays where SMAppService can't (an unbundled binary, macOS before 13). A
-    // file that's already gone is the usual case.
+    // Versions before Rune's login items wrote this LaunchAgent. It goes once SMAppService reports
+    // Enabled, and stays while it can't (an unbundled binary, macOS before 13) or awaits approval
+    // in System Settings. A file that's already gone is the usual case.
     #[cfg(target_os = "macos")]
-    if (set.is_ok() || !enable) && let Some(old) = rune::dirs::home().map(|h| h.join("Library/LaunchAgents/com.topmyster.ripple.plist")) { std::fs::remove_file(old).ok(); }
+    if (matches!(set, Ok(status) if status.is_enabled()) || !enable) && let Some(old) = rune::dirs::home().map(|h| h.join("Library/LaunchAgents/com.topmyster.ripple.plist")) { std::fs::remove_file(old).ok(); }
 }
 
 /// A path as one quoted Exec argument: `"`, `` ` ``, `$` and `\` take a backslash, `%` doubles,
