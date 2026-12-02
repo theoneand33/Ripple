@@ -327,7 +327,8 @@ fn toggle(s: &Settings, k: &Kit, label: &str, on: bool, flip: fn(&mut Config)) -
 fn setting(s: &Settings, label: &str, control: El) -> El {
     let fg = s.cfg.text().alpha(1.0);
     found(s, label, row().key(label.to_string()).w_full().min_h(40.0).gap(12.0).center_y().justify_between()
-        .child(text(label).font(s.cfg.font(14.0, 500.0)).color(fg.alpha(0.85)).shrink())
+        // Wraps instead of hiding under the control when the window is narrow.
+        .child(text(label).font(s.cfg.font(14.0, 500.0)).color(fg.alpha(0.85)).wrap().shrink())
         .child(control))
 }
 
@@ -677,7 +678,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             sections.push(section(s, "general", "System", general));
             let mut backup = vec![
                 text("A file of every setting, tasks and notes included. It holds your API keys and passwords: keep it private.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
-                row().key("backup-buttons").gap(8.0)
+                row().key("backup-buttons").w_full().gap(8.0).flex_wrap()
                     .child(Button::new("Export settings…").variant(ButtonVariant::Contrast).on_press_tx(Settings::export).build(k))
                     .child(Button::new("Import settings…").on_press_tx(Settings::import).build(k)),
             ];
