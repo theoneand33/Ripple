@@ -284,14 +284,14 @@ impl Placement {
         // The window stays on the display; the Island moves inside it instead.
         // Round before the clamp, and floor the limit, so a fractional zoom never pushes the window past the edge.
         let wx = match align { -1 => x - PAD, 0 => x - canvas_w / 2.0, _ => x + PAD - canvas_w }.round().min((dw - canvas_w).floor()).max(0.0);
-        // A bottom window rests on the display's bottom edge, as a top one hangs from its top, so a hidden Island can tuck into either.
-        let wy = if top { y - PAD } else { dh - CANVAS.1 }.round().min((dh - CANVAS.1).floor()).max(0.0);
+        let wy = if top { y - PAD } else { y + PAD - CANVAS.1 }.round().min((dh - CANVAS.1).floor()).max(0.0);
         Placement { window: (wx, wy), align, x: x - wx, top, y: y - wy, zoom, visible_h: (dh - wy).min(CANVAS.1), visible_w: (dw - wx).min(canvas_w), canvas_w }
     }
 
-    /// Whether the window meets the display edge the Island rests on: always at the bottom, at the
-    /// top unless a low Free position holds the window down.
-    pub fn on_edge(&self) -> bool { !self.top || self.window.1 == 0.0 }
+    /// Whether the Island hangs from a window that meets the display's top: every top position
+    /// but a low Free one. The bottom has no such edge to tuck into: the display's size counts the
+    /// taskbar or Dock, which would cover it.
+    pub fn at_top(&self) -> bool { self.top && self.window.1 == 0.0 }
 
     /// The tallest the Island gets with its dock and shadow still on the display.
     pub fn max_h(&self) -> f32 {
@@ -817,17 +817,16 @@ impl Island {
         (w, h)
     }
 
-    /// Hidden, the Island tucks into the display edge it rests on with just a lip showing; a hover
-    /// unhides it, so it slides back out.
+    /// Hidden, the Island tucks into the display's top with just a lip showing; a hover unhides
+    /// it, so it slides back down.
     pub fn rect(&self) -> [f32; 4] {
         let [x, y, w, h] = self.placement.rect(self.size());
         if !self.tucked() { return [x, y, w, h] }
-        [x, if self.placement.top { TUCK_LIP - h } else { self.placement.visible_h - TUCK_LIP }, w, h]
+        [x, TUCK_LIP - h, w, h]
     }
 
-    /// Hidden where the window meets the display edge. Away from one, a lip would float mid-display,
-    /// so the Island hides in place instead, drawn clear.
-    fn tucked(&self) -> bool { self.hidden() && self.placement.on_edge() }
+    /// Hidden at the display's top. Elsewhere the Island hides in place instead, drawn clear.
+    fn tucked(&self) -> bool { self.hidden() && self.placement.at_top() }
 
     /// The tab dock's rect, the gap to the Island included: under the Large Island, or over it
     /// when the Island stands on the bottom of the display.
@@ -2524,7 +2523,7 @@ mod tests {
         let (x, y, w, _, window) = at(Position::TopRight);
         assert_eq!((x + w, y, window.0), (1905.0, 15.0, 0.0));
         let (x, y, _, h, window) = at(Position::BottomLeft);
-        assert_eq!((x, y + h, window.1), (15.0, 1035.0, 1080.0 - CANVAS.1), "the window rests on the bottom edge");
+        assert_eq!((x, y + h, window.1), (15.0, 1035.0, 1035.0 + 30.0 - CANVAS.1));
         // An Island `max_w` wide stays in its window and on the display, whatever its anchor.
         for mode in [Position::TopLeft, Position::TopRight, Position::TopCenter, Position::Free] {
             let p = Placement::of(&Config { position_mode: mode, ..Config::default() }, display);
@@ -2566,7 +2565,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hidden_island_tucks_into_its_edge_and_slides_out_on_hover() {
+    fn a_hidden_island_tucks_into_the_top_and_slides_out_on_hover() {
         let mut s = island(Config { hide_inactive: true, ..Config::default() });
         let [_, top, _, h] = s.rect();
         assert_eq!(top + h, TUCK_LIP, "only the lip shows below the top edge");
@@ -2594,15 +2593,9 @@ mod tests {
         s.poll(3.0 + REVEAL_DWELL, &mut Tx::default());
         assert!(!s.hidden(), "still under the pointer, so it slides out again");
 
-        let mut s = island(Config { hide_inactive: true, position_mode: Position::BottomCenter, ..Config::default() });
-        let display_h = s.screen().size.1 / s.placement.zoom;
-        assert_eq!(s.placement.window.1 + s.rect()[1] + TUCK_LIP, display_h, "a bottom Island tucks into the display's bottom edge");
-        s.hover(true, &mut Tx::default());
-        s.poll(0.0, &mut Tx::default());
-        s.poll(REVEAL_DWELL, &mut Tx::default());
-        assert_eq!(s.rect()[1] + s.rect()[3], s.placement.y);
-
-        // A low Free Island's window is away from the display's top: it hides in place.
+        // Away from the display's top, a bottom or low Free Island hides in place.
+        let s = island(Config { hide_inactive: true, position_mode: Position::BottomCenter, ..Config::default() });
+        assert!(s.hidden() && s.rect()[1] + s.rect()[3] == s.placement.y);
         let s = island(Config { hide_inactive: true, position_mode: Position::Free, island_y: 200.0, ..Config::default() });
         assert!(s.hidden() && s.rect()[1] == s.placement.y);
     }
