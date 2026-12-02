@@ -1069,7 +1069,8 @@ pub fn set_auto_launch(enable: bool) {
     if let Err(e) = &set { eprintln!("Ripple: failed to set launch at login: {e}") }
     // Versions before Rune's login items wrote this LaunchAgent. It goes once SMAppService reports
     // Enabled, and stays while it can't (an unbundled binary, macOS before 13) or awaits approval
-    // in System Settings. A file that's already gone is the usual case.
+    // in System Settings. Approving there while Ripple runs leaves both for one login, until the
+    // next start removes the plist. A file that's already gone is the usual case.
     #[cfg(target_os = "macos")]
     if (matches!(set, Ok(status) if status.is_enabled()) || !enable) && let Some(old) = rune::dirs::home().map(|h| h.join("Library/LaunchAgents/com.topmyster.ripple.plist")) { std::fs::remove_file(old).ok(); }
 }
