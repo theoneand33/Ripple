@@ -688,6 +688,11 @@ impl Default for Config {
 }
 
 impl Config {
+    /// How the Island's layer surface treats panels' exclusive zones (Wayland layer-shell).
+    pub fn exclusive_zone(&self) -> rune::ExclusiveZone {
+        if self.overlap_panels { rune::ExclusiveZone::Ignore } else { rune::ExclusiveZone::Auto }
+    }
+
     /// Repairs what a hand-edited or older file can get wrong.
     fn normalized(mut self) -> Self {
         let mut seen = Vec::new();
