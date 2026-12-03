@@ -449,6 +449,10 @@ pub struct Config {
     pub dashboard: Vec<Tile>,
     /// Seconds Large Mode stays open after the pointer leaves, once its tab was changed.
     pub tab_linger: f32,
+    /// Large Mode closes once the pointer leaves the Island. Off, it stays open until a click or the shortcut closes it.
+    pub close_on_leave: bool,
+    /// Points around the open Island the pointer may cross without leaving it.
+    pub safe_zone: f32,
     pub battery_alerts: bool,
     /// 20-20-20: every 20 minutes, look 20 feet away for 20 seconds.
     pub eye_breaks: bool,
@@ -595,6 +599,8 @@ impl Default for Config {
             open_default_tab: true,
             dashboard: [Widget::Clock, Widget::Weather, Widget::Media, Widget::Today, Widget::Battery, Widget::Quote].map(Tile::new).into(),
             tab_linger: 1.0,
+            close_on_leave: true,
+            safe_zone: 16.0,
             battery_alerts: true,
             eye_breaks: false,
             hourly_breaks: false,
@@ -708,6 +714,7 @@ impl Config {
         self.island_x = self.island_x.clamp(0.0, 100.0);
         self.island_y = self.island_y.clamp(0.0, 1000.0);
         self.tab_linger = self.tab_linger.clamp(0.0, 10.0);
+        self.safe_zone = self.safe_zone.clamp(0.0, 60.0);
         self.island_scale = if self.island_scale.is_finite() { self.island_scale.clamp(80.0, 200.0) } else { 100.0 };
         for o in [&mut self.compact_opacity, &mut self.large_opacity] { *o = if o.is_finite() { o.clamp(10.0, 100.0) } else { 100.0 } }
         if !SEARCH_ENGINES.iter().any(|e| e.0 == self.search_engine) { self.search_engine = "google".into() }

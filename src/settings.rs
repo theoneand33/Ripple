@@ -800,6 +800,10 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                 setting(s, "When an app is full screen", pick(s, k, layer, "fullscreen", "When an app is full screen",
                     &FullscreenRule::ALL, cfg.fullscreen, FullscreenRule::label, |c, v| c.fullscreen = v)),
                 toggle(s, k, "Show info when idle", cfg.show_info_idle, |c| c.show_info_idle = !c.show_info_idle),
+                toggle(s, k, "Close Large Mode when the pointer leaves", cfg.close_on_leave, |c| c.close_on_leave = !c.close_on_leave),
+                col().key("safe-zone-row").w_full().gap(8.0).py(6.0)
+                    .child(text(format!("Safe zone around the Island ({:.0}pt)", cfg.safe_zone)).font(cfg.font(14.0, 500.0)).color(fg.alpha(0.85)))
+                    .child(slider(s, "safe-zone", "Safe zone around the Island", (0.0, 60.0, 4.0), |c| c.safe_zone, |c, v| c.safe_zone = v)),
             ]));
             let hour = |h: u32| if cfg.hour12 { format!("{}{}", (h + 11) % 12 + 1, if h % 24 < 12 { " AM" } else { " PM" }) } else { format!("{:02}:00", h % 24) };
             let mut quiet = vec![

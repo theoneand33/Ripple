@@ -324,8 +324,8 @@ pub struct Island {
     pub hovered: bool,
     /// Large was opened on purpose (a click, Cmd+number, the Shelf), not resting there.
     large_by_hand: bool,
-    /// Over the Island, over the dock, over a bubble, over the edge strip (`edge_strip`).
-    over: [bool; 4],
+    /// Over the Island, over the dock, over a bubble, over the edge strip (`edge_strip`), over the safe zones (`safe_zones`).
+    over: [bool; 6],
     /// The pointer left both; the next poll lets the Island rest.
     left: bool,
 
@@ -498,7 +498,7 @@ impl Island {
             tab: cfg.default_tab,
             hovered: false,
             large_by_hand: false,
-            over: [false; 4],
+            over: [false; 6],
             left: false,
             time: String::new(),
             today: (1970, 1, 1),
@@ -852,6 +852,38 @@ impl Island {
         Some([left, if self.placement.top { y + ih } else { y - gap - h }, w, gap + h])
     }
 
+    /// What the pointer can be over: the Island at its hover scale with the edge strip and the
+    /// bubbles beside it, then the dock under Large. Apart, as the dock is wider than the Island.
+    fn parts(&self) -> Vec<[f32; 4]> {
+        let [x, y, w, h] = self.rect();
+        let grow = (HOVER_SCALE - 1.0) / 2.0;
+        let (mx, my) = (w * grow + 2.0, h * grow + 2.0);
+        let [x, y, w, h] = [x - mx, y - my, w + 2.0 * mx, h + 2.0 * my];
+        let [x, y, w, h] = if self.edge_strip().is_some() { [x, 0.0, w, y + h] } else { [x, y, w, h] };
+        let bubbles = self.bubbles();
+        let l = bubbles.iter().map(|b| b.1[0]).fold(x, f32::min);
+        let r = bubbles.iter().map(|b| b.1[0] + b.1[2]).fold(x + w, f32::max);
+        let mut parts = vec![[l, y, r - l, h]];
+        parts.extend(self.dock_rect());
+        parts
+    }
+
+    /// Room around each of the open Island's parts (`cfg.safe_zone`) that counts as the Island,
+    /// so a pointer that strays just past an edge doesn't close it. Only while the pointer is on
+    /// it: clicks beside an Island resting open (standby) pass through to what is under it.
+    fn safe_zones(&self) -> Vec<[f32; 4]> {
+        let m = self.cfg.safe_zone;
+        if m <= 0.0 || self.mode == Mode::Still || !self.hovered || self.open_select.is_some() { return Vec::new() }
+        self.parts().into_iter().map(|[x, y, w, h]| [x - m, y - m, w + 2.0 * m, h + 2.0 * m]).collect()
+    }
+
+    /// A press in the safe zone is a press beside the Island: it closes, as leaving would.
+    fn press_beside(&mut self, tx: &mut Tx) {
+        tx.blur();
+        self.set_mode(Mode::Still);
+        self.give_focus_back();
+    }
+
     // --- Tabs ---
 
     /// The dock's tabs: the saved order without the hidden ones and those with nothing to show.
@@ -926,6 +958,11 @@ impl Island {
     /// The pointer stayed off the Island and its dock.
     fn leave(&mut self, tx: &mut Tx) -> bool {
         if self.hovered { return false }
+        // Kept open by choice: Large waits for a click or the shortcut.
+        if self.mode == Mode::Large && !self.cfg.close_on_leave {
+            self.close_at = None;
+            return std::mem::take(&mut self.left);
+        }
         let now = tx.clock();
         let left = std::mem::take(&mut self.left);
         if left && self.mode == Mode::Large && let Some(at) = self.linger_until && now < at {
@@ -1174,7 +1211,8 @@ impl Island {
     /// Picks up settings another window changed.
     pub fn reload(&mut self) {
         let old = std::mem::replace(&mut self.cfg, self.store.get());
-        if self.mode != Mode::Large || !self.hovered { self.set_mode(Mode::Still) }
+        // A Large kept open after the pointer left (`close_on_leave` off) stays through a settings change.
+        if self.mode != Mode::Large || (!self.hovered && self.cfg.close_on_leave) { self.set_mode(Mode::Still) }
         if !self.visible_tabs().contains(&self.tab) {
             self.set_tab(self.first_tab());
         }
@@ -1640,6 +1678,8 @@ impl Island {
         }
         // Likewise the edge strip goes when the Island rests (an alert ending, say) with the pointer on it.
         if self.over[3] && self.edge_strip().is_none() { self.set_over(3, false, tx) }
+        let zones = self.safe_zones().len();
+        for part in 4 + zones..self.over.len() { if self.over[part] { self.set_over(part, false, tx) } }
         changed |= self.leave(tx);
         // Armed from the state, not the hover's start, so an Island that tucks under a resting pointer still comes out.
         if self.hovered && self.tucked() {
@@ -1674,25 +1714,13 @@ impl Island {
         }
 
         // A select's menu opens outside the Island: the whole window takes clicks while one is open.
+        // The dock, the bubbles and the safe zone take clicks too: the region spans them all.
         let region = if self.open_select.is_some() { [0.0, 0.0, self.placement.canvas_w, CANVAS.1] } else {
-            let [x, y, w, h] = self.rect();
-            let grow = (HOVER_SCALE - 1.0) / 2.0;
-            let (mx, my) = (w * grow + 2.0, h * grow + 2.0);
-            let [x, y, w, h] = [x - mx, y - my, w + 2.0 * mx, h + 2.0 * my];
-            let [x, y, w, h] = if self.edge_strip().is_some() { [x, 0.0, w, y + h] } else { [x, y, w, h] };
-            // The dock and the bubbles take clicks too: the region spans them all.
-            match self.dock_rect().or_else(|| {
-                let bubbles = self.bubbles();
-                let l = bubbles.iter().map(|b| b.1[0]).fold(x, f32::min);
-                let r = bubbles.iter().map(|b| b.1[0] + b.1[2]).fold(x + w, f32::max);
-                (!bubbles.is_empty()).then_some([l, y, r - l, h])
-            }) {
-                Some([dx, dy, dw, dh]) => {
-                    let (l, t) = (x.min(dx), y.min(dy));
-                    [l, t, (x + w).max(dx + dw) - l, (y + h).max(dy + dh) - t]
-                }
-                None => [x, y, w, h],
-            }
+            let zones = self.safe_zones();
+            let rects = if zones.is_empty() { self.parts() } else { zones };
+            let (l, t) = rects.iter().fold((f32::MAX, f32::MAX), |(l, t), r| (l.min(r[0]), t.min(r[1])));
+            let (r, b) = rects.iter().fold((f32::MIN, f32::MIN), |(r, b), p| (r.max(p[0] + p[2]), b.max(p[1] + p[3])));
+            [l, t, r - l, b - t]
         };
         let screen = self.screen();
         // The window's points are the Island's times its zoom.
@@ -1954,6 +1982,12 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     // The border draws over the content, as a CSS border does.
     island = island.child(border(s, radii, hidden));
     let mut canvas = el().key("canvas").w_full().h_full();
+    // Behind everything, so the Island, its dock and bubbles still take their own presses.
+    for (i, [x, y, w, h]) in s.safe_zones().into_iter().enumerate() {
+        canvas = canvas.child(el().key(format!("safe-zone-{i}")).hit().absolute(x, y).size(w, h).a11y_hidden()
+            .on_press_tx(Island::press_beside)
+            .on_hover_change(move |s: &mut Island, hovered, tx| s.set_over(4 + i, hovered, tx)));
+    }
     // Windows lets the window take a held drag near the Island (platform::DROP_NEAR); this catches it there, behind the Island.
     if shelf && cfg!(windows) {
         let near = platform::DROP_NEAR;
@@ -2634,6 +2668,59 @@ mod tests {
         assert!(s.hidden() && s.rect()[1] + s.rect()[3] == s.placement.y);
         let s = island(Config { hide_inactive: true, position_mode: Position::Free, island_y: 200.0, ..Config::default() });
         assert!(s.hidden() && s.rect()[1] == s.placement.y);
+    }
+
+    #[test]
+    fn the_safe_zone_keeps_the_island_open_until_the_pointer_leaves_it() {
+        let mut s = island(Config { standby: false, ..Config::default() });
+        assert!(s.safe_zones().is_empty(), "resting, clicks around it pass through");
+        s.hover(true, &mut Tx::default());
+        assert_eq!(s.mode, Mode::Quick);
+        let [x, y, w, h] = s.safe_zones()[0];
+        let [ix, iy, iw, ih] = s.rect();
+        let m = s.cfg.safe_zone;
+        assert!(x <= ix - m && y <= iy - m && x + w >= ix + iw + m && y + h >= iy + ih + m);
+        // Just past the Island's edge, still in the zone.
+        s.set_over(4, true, &mut Tx::default());
+        s.hover(false, &mut Tx::default());
+        s.poll(1.0, &mut Tx::default());
+        assert_eq!(s.mode, Mode::Quick);
+        s.set_over(4, false, &mut Tx::default());
+        s.poll(1.1, &mut Tx::default());
+        assert!(s.mode == Mode::Still && s.safe_zones().is_empty());
+        // A press beside the open Island closes it, and the zone goes with it.
+        s.set_mode(Mode::Large);
+        s.hover(true, &mut Tx::default());
+        s.set_over(4, true, &mut Tx::default());
+        s.hover(false, &mut Tx::default());
+        s.press_beside(&mut Tx::default());
+        s.poll(2.0, &mut Tx::default());
+        assert!(s.mode == Mode::Still && !s.hovered);
+        // Set to 0, there is none.
+        s.cfg.safe_zone = 0.0;
+        s.hover(true, &mut Tx::default());
+        assert!(s.safe_zones().is_empty());
+    }
+
+    #[test]
+    fn large_can_stay_open_after_the_pointer_leaves() {
+        let mut s = island(Config { standby: false, close_on_leave: false, ..Config::default() });
+        s.hover(true, &mut Tx::default());
+        s.toggle(&mut Tx::default());
+        s.hover(false, &mut Tx::default());
+        s.poll(1.0, &mut Tx::default());
+        s.poll(60.0, &mut Tx::default());
+        assert_eq!(s.mode, Mode::Large);
+        s.reload();
+        assert_eq!(s.mode, Mode::Large, "a settings change keeps it open");
+        s.toggle(&mut Tx::default());
+        s.poll(61.0, &mut Tx::default());
+        assert_eq!(s.mode, Mode::Quick, "a click closes it");
+        // Quick, the hover's glance, still closes on leaving.
+        s.hover(true, &mut Tx::default());
+        s.hover(false, &mut Tx::default());
+        s.poll(62.0, &mut Tx::default());
+        assert_eq!(s.mode, Mode::Still);
     }
 
     #[test]
