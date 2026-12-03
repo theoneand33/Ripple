@@ -1,0 +1,23 @@
+name: Drop probe
+on:
+  push:
+    branches: [ 'probe/**' ]
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-msvc
+          save-if: false
+      - run: cargo build --release --locked --target x86_64-pc-windows-msvc
+      - shell: pwsh
+        run: .github/probe/drop.ps1 -exe target/x86_64-pc-windows-msvc/release/ripple.exe
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe
+          path: out/
