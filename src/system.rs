@@ -221,7 +221,10 @@ pub fn player_name(id: &str) -> String {
     let id = id.split('!').next().unwrap_or(id);
     let id = id.split(".instance").next().unwrap_or(id);
     let id = id.split('_').next().unwrap_or(id);
-    let id = if id.len() > 4 && id[id.len() - 4..].eq_ignore_ascii_case(".exe") { &id[..id.len() - 4] } else { id };
+    let id = match id.len().checked_sub(4).and_then(|i| Some(i).zip(id.get(i..))) {
+        Some((i, ext)) if i > 0 && ext.eq_ignore_ascii_case(".exe") => &id[..i],
+        _ => id,
+    };
     let id = id.rsplit('.').next().unwrap_or(id);
     let mut chars = id.chars();
     chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
@@ -1827,6 +1830,8 @@ mod tests {
         assert_eq!(player_name("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"), "ZuneMusic");
         assert_eq!(player_name("firefox.instance_1_23"), "Firefox");
         assert_eq!(player_name(""), "");
+        assert_eq!(player_name("音楽"), "音楽");
+        assert_eq!(player_name("C:\\Music\\音楽.exe"), "C:\\Music\\音楽");
     }
 
     #[test]
