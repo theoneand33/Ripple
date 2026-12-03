@@ -178,6 +178,8 @@ fn group(files: &[PathBuf]) -> io::Result<PathBuf> {
     std::fs::create_dir(&out)?;
     for (i, (file, name)) in files.iter().zip(&names).enumerate() {
         if let Err(e) = std::fs::rename(file, out.join(name)) {
+            // shortcut: a move across drives would be a copy and delete; it is refused instead.
+            let e = if e.kind() == io::ErrorKind::CrossesDevices { io::Error::other("Files on different drives can't share a folder") } else { e };
             for (back, name) in files[..i].iter().zip(&names) { let _ = std::fs::rename(out.join(name), back); }
             let _ = std::fs::remove_dir(&out);
             return Err(e);
