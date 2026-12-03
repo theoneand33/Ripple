@@ -1122,11 +1122,10 @@ impl Island {
 
     /// Dropped files go on top of the Shelf; one already there moves up.
     pub fn drop_files(&mut self, files: &[std::path::PathBuf], _: &mut Tx) {
-        self.save(|c| {
-            c.shelf.retain(|f| !files.contains(f));
-            c.shelf.splice(0..0, files.iter().cloned());
+        self.shelf_put(files, |shelf| {
+            shelf.retain(|f| !files.contains(f));
+            shelf.splice(0..0, files.iter().cloned());
         });
-        self.shelf_new_files(files);
         self.shelf.dropping = false;
         self.shelf.desktop_drag = false;
         self.open_by_hand(Tab::Shelf);
@@ -3059,6 +3058,18 @@ mod tests {
         rt.drag_files_leave();
         rt.frame(4.0 / 60.0);
         assert_eq!(rt.state.mode, Mode::Still);
+    }
+
+    #[test]
+    fn a_drop_forgets_the_sync_record_only_of_files_new_to_the_shelf() {
+        let rec = |p: &str| crate::config::ShelfSynced { remote: format!("Ripple Shelf/{p}"), path: p.into(), ..Default::default() };
+        let mut nc = crate::config::Nextcloud::default();
+        nc.shelf_record = vec![rec("/on"), rec("/off")];
+        let mut s = island(Config { standby: false, shelf: vec!["/on".into()], nextcloud: nc, ..Config::default() });
+        // /on moves up and stays paired, so an edit goes over its copy; /off, back on, is a new file.
+        s.drop_files(&["/off".into(), "/on".into()], &mut Tx::default());
+        assert_eq!(s.cfg.shelf, [std::path::PathBuf::from("/off"), "/on".into()]);
+        assert_eq!(s.cfg.nextcloud.shelf_record, [rec("/on")]);
     }
 
     #[test]

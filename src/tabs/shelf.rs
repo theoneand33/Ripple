@@ -40,14 +40,13 @@ fn close_menu(s: &mut Island) {
 
 /// Swaps `old` for `new` in place on the Shelf, or puts `new` on top when `old` stays.
 fn shelve(s: &mut Island, old: Option<&Path>, new: PathBuf) {
-    s.save(|c| {
-        c.shelf.retain(|f| *f != new);
-        match old.and_then(|o| c.shelf.iter().position(|f| f == o)) {
-            Some(i) => c.shelf[i] = new.clone(),
-            None => c.shelf.insert(0, new.clone()),
+    s.shelf_put(&[new.clone()], |shelf| {
+        shelf.retain(|f| *f != new);
+        match old.and_then(|o| shelf.iter().position(|f| f == o)) {
+            Some(i) => shelf[i] = new,
+            None => shelf.insert(0, new),
         }
     });
-    s.shelf_new_files(&[new]);
 }
 
 /// Runs a blocking file job off the UI thread; its result goes on top of the Shelf.

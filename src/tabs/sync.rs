@@ -113,11 +113,16 @@ impl Island {
         me.spawn(move || sync_shelf(&nc, &files, &base, &cache), move |s, out| s.nextcloud_shelf_synced(&account, out));
     }
 
-    /// Files just put on the Shelf (dropped, renamed, compressed, extracted), then a sync. A path
-    /// the sync record knows is a new file now, not one Nextcloud since removed.
-    pub fn shelf_new_files(&mut self, files: &[PathBuf]) {
-        self.save(|c| c.nextcloud.shelf_record.retain(|e| !files.contains(&e.path)));
-        if self.shelf.sync.running { self.shelf.sync.dropped.extend_from_slice(files) }
+    /// Puts `files` on the Shelf (dropped, renamed, compressed, extracted) where `place` says, then
+    /// syncs. One not on it before is a new file, even at a path the sync record knows, not one
+    /// Nextcloud since removed. One already on it keeps its record, so an edit is sent over its copy.
+    pub fn shelf_put(&mut self, files: &[PathBuf], place: impl FnOnce(&mut Vec<PathBuf>)) {
+        let fresh: Vec<PathBuf> = files.iter().filter(|f| !self.cfg.shelf.contains(f)).cloned().collect();
+        self.save(|c| {
+            place(&mut c.shelf);
+            c.nextcloud.shelf_record.retain(|e| !fresh.contains(&e.path));
+        });
+        if self.shelf.sync.running { self.shelf.sync.dropped.extend(fresh) }
         self.nextcloud_shelf_sync();
     }
 
