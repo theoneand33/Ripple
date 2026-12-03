@@ -454,6 +454,11 @@ pub struct Config {
     /// Points around the open Island the pointer may cross without leaving it.
     pub safe_zone: f32,
     pub battery_alerts: bool,
+    /// An alert when a VPN connects or drops, and its exit country and IP as a live activity.
+    pub vpn_alerts: bool,
+    /// The user's own service for a VPN's exit IP and country; empty for ipinfo.io, which also
+    /// stands in when this one fails.
+    pub vpn_lookup: String,
     /// 20-20-20: every 20 minutes, look 20 feet away for 20 seconds.
     pub eye_breaks: bool,
     /// A reminder to get up once an hour.
@@ -602,6 +607,8 @@ impl Default for Config {
             close_on_leave: true,
             safe_zone: 16.0,
             battery_alerts: true,
+            vpn_alerts: true,
+            vpn_lookup: String::new(),
             eye_breaks: false,
             hourly_breaks: false,
             island_border: false,

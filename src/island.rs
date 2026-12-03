@@ -64,6 +64,10 @@ pub enum Alert {
     Charging,
     Battery,
     Bluetooth,
+    /// A VPN connected, or reconnected with other addresses (and so, likely, another exit).
+    Vpn,
+    /// A VPN dropped.
+    VpnOff,
     /// A task fell due, an event starts, or a script's or agent's alert.
     Reminder,
     Camera,
@@ -78,6 +82,8 @@ impl Alert {
             Alert::Charging => Some(accent::charge()),
             Alert::Battery => Some(accent::low()),
             Alert::Bluetooth => Some(accent::bluetooth()),
+            Alert::Vpn => Some(accent::green()),
+            Alert::VpnOff => Some(accent::low()),
             Alert::Camera => Some(accent::camera()),
             Alert::Microphone => Some(accent::mic()),
             Alert::Reminder => Some(accent::orange()),
@@ -90,6 +96,8 @@ impl Alert {
         match self {
             Alert::Charging | Alert::Battery => &icons::ZAP,
             Alert::Bluetooth => &icons::HEADPHONES,
+            Alert::Vpn => &icons::SHIELD,
+            Alert::VpnOff => &icons::SHIELD_OFF,
             Alert::Camera => &icons::CAMERA,
             Alert::Microphone => &icons::MIC,
             Alert::Volume => &icons::VOLUME,
@@ -105,6 +113,8 @@ impl Alert {
             Alert::Charging => "charging",
             Alert::Battery => "battery",
             Alert::Bluetooth => "bluetooth",
+            Alert::Vpn => "vpn",
+            Alert::VpnOff => "vpn-off",
             Alert::Camera => "camera",
             Alert::Microphone => "microphone",
             Alert::Volume => "volume",
@@ -127,13 +137,15 @@ pub enum Bubble {
     Agents,
     /// The plugin at this index in `Plugins::list`, by its `live` function.
     Plugin(usize),
+    /// A VPN is up: its exit country and IP.
+    Vpn,
     CapsLock,
 }
 
 impl Bubble {
     /// The tab a press opens, when the activity has one.
     fn tab(self) -> Option<Tab> {
-        match self { Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(Tab::Discord), Bubble::Agents => Some(Tab::Agents), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::CapsLock => None }
+        match self { Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(Tab::Discord), Bubble::Agents => Some(Tab::Agents), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
     }
 }
 
@@ -364,6 +376,8 @@ pub struct Island {
     bluetooth: bool,
     /// The last Bluetooth poll found nothing connected; a disconnect needs two in a row.
     bluetooth_missed: bool,
+    /// The VPN's exit while one is up (`vpn::watch`).
+    pub vpn: Option<crate::vpn::Exit>,
     pub camera: bool,
     pub microphone: bool,
     /// Percent; None until the first reading, or where the OS doesn't say.
@@ -522,6 +536,7 @@ impl Island {
             background: None,
             bluetooth: false,
             bluetooth_missed: false,
+            vpn: None,
             camera: false,
             microphone: false,
             volume: None,
@@ -653,7 +668,7 @@ impl Island {
             (tabs::agents_live(self).is_some(), Bubble::Agents),
         ].into_iter()
             .chain((0..plugins).map(|i| (tabs::plugin_live(self, i).is_some(), Bubble::Plugin(i))))
-            .chain([(self.caps_lock, Bubble::CapsLock)])
+            .chain([(self.cfg.vpn_alerts && self.vpn.is_some(), Bubble::Vpn), (self.caps_lock, Bubble::CapsLock)])
             .filter_map(|(on, kind)| on.then_some(kind)).collect()
     }
 
@@ -665,6 +680,7 @@ impl Island {
             Bubble::Call => tabs::discord_live(self).map(|l| l.label),
             Bubble::Agents => tabs::agents_live(self).map(|l| l.label),
             Bubble::Plugin(i) => tabs::plugin_live(self, *i).map(|l| l.label),
+            Bubble::Vpn => self.vpn.as_ref().map(crate::vpn::Exit::label),
             Bubble::CapsLock => None,
         }
     }
@@ -743,6 +759,12 @@ impl Island {
             Alert::Charging | Alert::Battery => self.percent_label(),
             // It shows on connect and on disconnect.
             Alert::Bluetooth => if self.bluetooth { "Connected" } else { "Disconnected" }.into(),
+            // The country it exits from; the live activity after it shows the IP. Fits the alert's width.
+            Alert::Vpn => match &self.vpn {
+                Some(exit) if !exit.country.is_empty() => tabs::clip(&exit.country, 13),
+                _ => "VPN on".into(),
+            },
+            Alert::VpnOff => "VPN off".into(),
             Alert::Camera => "Camera".into(),
             Alert::Microphone => "Microphone".into(),
             Alert::Volume | Alert::Brightness => String::new(),
@@ -1427,6 +1449,19 @@ impl Island {
         true
     }
 
+    /// A VPN coming up, moving to another exit or dropping shows its alert for 3 s; while it is
+    /// up its exit is a live activity. Off in Settings, neither shows.
+    pub fn set_vpn(&mut self, exit: Option<crate::vpn::Exit>, tx: &mut Tx) -> bool {
+        if exit == self.vpn { return false }
+        self.vpn = exit;
+        if !self.cfg.vpn_alerts { return false }
+        self.set_mode(Mode::Quick);
+        let alert = if self.vpn.is_some() { Alert::Vpn } else { Alert::VpnOff };
+        self.show_alert(alert, tx.clock() + 3.0, &[Alert::Vpn, Alert::VpnOff]);
+        self.schedule(tx);
+        true
+    }
+
     /// A volume or brightness change shows its ring for 1.5 s, from the latest change. The first
     /// reading only sets the level. Large stays as it is: the ring shows only when compact.
     pub fn set_levels(&mut self, volume: Option<u8>, brightness: Option<u8>, tx: &mut Tx) -> bool {
@@ -1792,6 +1827,11 @@ impl Island {
         let h = me.clone();
         std::thread::spawn(move || crate::downloads::watch(|d| h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_download(d, tx)))));
         let h = me.clone();
+        std::thread::spawn({
+            let store = self.store.clone();
+            move || crate::vpn::watch(move || { let c = store.get(); c.vpn_alerts.then_some(c.vpn_lookup) }, |e| h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_vpn(e, tx))))
+        });
+        let h = me.clone();
         std::thread::spawn(move || crate::games::watch(|g| h.update_if(move |s, tx| s.report(tx, |s, _| s.set_game(g)))));
         self.discord_watch();
         let h = me.clone();
@@ -2046,6 +2086,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Call => ("bubble-call".into(), tabs::discord_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Agents => ("bubble-agents".into(), tabs::agents_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Plugin(i) => (format!("bubble-plugin-{i}"), tabs::plugin_live(s, i).map_or_else(el, |l| l.bubble(h))),
+        Bubble::Vpn => ("bubble-vpn".into(), s.vpn.as_ref().map_or_else(el, |exit| vpn_bubble(cfg, exit, h))),
         Bubble::CapsLock => ("bubble-caps-lock".into(), el().role("img").label("Caps Lock").child(icon(Alert::CapsLock.icon(), h * 0.45).color(fg).a11y_hidden())),
     };
     let enter = Transition::blur_replace();
@@ -2055,6 +2096,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Call => "Discord call: open its tab".into(),
         Bubble::Agents => "Coding agents: open their tab".into(),
         Bubble::Plugin(i) => format!("{}: open its plugin", s.plugins.list.get(i).map_or("Plugin", |p| p.name.as_str())),
+        Bubble::Vpn => s.vpn.as_ref().map_or_else(|| "VPN".into(), |e| format!("VPN, {}: open Ripple", vpn_spoken(e))),
         Bubble::CapsLock => "Caps Lock is on: open Ripple".into(),
     }).hit().absolute(x, y).size(w, h).center()
         .fill(cfg.bg()).radius(cfg.radius(h / 2.0)).border(1.0, fg.alpha(0.12 * fg.a))
@@ -2139,6 +2181,9 @@ fn glance(s: &Island, fg: Color) -> El {
             Bubble::Call => tabs::discord_live(s).map_or_else(el, |l| l.view(style)),
             Bubble::Agents => tabs::agents_live(s).map_or_else(el, |l| l.view(style)),
             Bubble::Plugin(i) => tabs::plugin_live(s, *i).map_or_else(el, |l| l.view(style)),
+            Bubble::Vpn => s.vpn.as_ref().map_or_else(el, |exit| row().key("vpn").role("img").label(format!("VPN, {}", vpn_spoken(exit))).gap(6.0).center_y()
+                .child(icon(&icons::SHIELD, 14.0).color(accent::green()).a11y_hidden())
+                .child(text(exit.label()).font(style.features("'tnum' 1")).color(fg).a11y_hidden())),
             Bubble::CapsLock => el(),
         },
         None if cfg.standby && s.percent.is_some() => battery(),
@@ -2156,6 +2201,17 @@ fn glance(s: &Island, fg: Color) -> El {
         return row.justify_center().child(left);
     }
     row.justify_between().child(left).child(right)
+}
+
+/// A VPN's exit read aloud: the country name, not its code, and the IP.
+fn vpn_spoken(exit: &crate::vpn::Exit) -> String {
+    [exit.country.as_str(), exit.ip.as_str()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+/// A VPN's bubble: its exit's country code, or the shield while the lookup found none.
+fn vpn_bubble(cfg: &Config, exit: &crate::vpn::Exit, h: f32) -> El {
+    if exit.code.is_empty() { return icon(&icons::SHIELD, h * 0.45).color(accent::green()).a11y_hidden() }
+    text(&exit.code).font(cfg.font(h * 0.34, 700.0)).color(accent::green()).a11y_hidden()
 }
 
 /// A green button at the alert's right end, labelled for screen readers with what it acts on.
@@ -2946,6 +3002,33 @@ mod tests {
         // A hidden Plugins tab stops their ticks, so their activities go with it.
         s.cfg.hidden_tabs.push(Tab::Plugins);
         assert!(s.activities().is_empty());
+    }
+
+    #[test]
+    fn a_vpn_alerts_with_its_country_then_shows_its_exit_as_a_live_activity() {
+        let mut s = island(Config { hide_inactive: true, ..Config::default() });
+        let mut tx = Tx::default();
+        let exit = |code: &str, country: &str| Some(crate::vpn::Exit { ip: "185.65.135.1".into(), country: country.into(), code: code.into() });
+        assert!(s.set_vpn(exit("SE", "Sweden"), &mut tx));
+        assert!(!s.set_vpn(exit("SE", "Sweden"), &mut tx), "no change, no alert");
+        assert_eq!((s.alert(), s.alert_label(Alert::Vpn), s.mode), (Some(Alert::Vpn), "Sweden".into(), Mode::Quick));
+        s.poll(4.0, &mut tx);
+        assert_eq!((s.alert(), s.mode), (None, Mode::Still));
+        assert!(!s.hidden(), "a VPN shows even when the Island hides");
+        assert_eq!(s.live().as_deref(), Some("SE 185.65.135.1"));
+        // Beside a track it takes a bubble.
+        s.set_track(Some(Track { name: "Song".into(), playing: true, ..Default::default() }), &mut tx);
+        assert_eq!(s.bubbles().iter().map(|b| b.0).collect::<Vec<_>>(), [Bubble::Vpn]);
+        // Another exit alerts again; dropping says so and ends the activity.
+        assert!(s.set_vpn(exit("NL", "The Netherlands of a long name"), &mut tx));
+        assert_eq!(s.alert_label(Alert::Vpn), "The Netherla…");
+        assert!(s.set_vpn(None, &mut tx));
+        assert_eq!((s.alert(), s.activities()), (Some(Alert::VpnOff), vec![]));
+
+        // Off in Settings: no alert, no activity.
+        let mut s = island(Config { vpn_alerts: false, ..Config::default() });
+        assert!(!s.set_vpn(exit("SE", "Sweden"), &mut tx));
+        assert_eq!((s.alert(), s.activities()), (None, vec![]));
     }
 
     #[test]
