@@ -114,17 +114,20 @@ pub fn watch(lookup: impl Fn() -> Option<String>, on: impl Fn(Option<Exit>)) {
     let mut last: Vec<String> = Vec::new();
     // Lookups for this tunnel that failed in a row, and when to try again.
     let (mut failures, mut retry_at) = (0, None::<Instant>);
+    // The lookup URL last used: a new one in Settings looks the exit up again.
+    let mut used: Option<String> = None;
     loop {
         // Off, it forgets the tunnel, so turning it on reports the one up then.
         let url = lookup();
         let now = if url.is_some() { tunnels(&mut nets) } else { Vec::new() };
         if now.is_empty() {
             if !last.is_empty() { on(None) }
-        } else if now != last || retry_at.is_some_and(|at| Instant::now() >= at) {
+        } else if now != last || url != used || retry_at.is_some_and(|at| Instant::now() >= at) {
             // The tunnel's routes may land a moment after its address does.
             let new = now != last;
             if new { std::thread::sleep(Duration::from_secs(1)); failures = 0 }
             let found = exit(url.as_deref().unwrap_or_default());
+            used = url.clone();
             (failures, retry_at) = match found {
                 Some(_) => (0, new.then(|| Instant::now() + CONFIRM)),
                 None => (failures + 1, Some(Instant::now() + retry_after(failures + 1))),
