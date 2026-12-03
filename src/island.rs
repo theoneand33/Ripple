@@ -3006,7 +3006,8 @@ mod tests {
 
     #[test]
     fn a_vpn_alerts_with_its_country_then_shows_its_exit_as_a_live_activity() {
-        let mut s = island(Config { hide_inactive: true, ..Config::default() });
+        assert!(!Config::default().vpn_alerts, "off until the user opts in: it sends the exit IP to a lookup");
+        let mut s = island(Config { hide_inactive: true, vpn_alerts: true, ..Config::default() });
         let mut tx = Tx::default();
         let exit = |code: &str, country: &str| Some(crate::vpn::Exit { ip: "185.65.135.1".into(), country: country.into(), code: code.into() });
         assert!(s.set_vpn(exit("SE", "Sweden"), &mut tx));
@@ -3026,7 +3027,7 @@ mod tests {
         assert_eq!((s.alert(), s.activities()), (Some(Alert::VpnOff), vec![]));
 
         // Off in Settings: no alert, no activity.
-        let mut s = island(Config { vpn_alerts: false, ..Config::default() });
+        let mut s = island(Config::default());
         assert!(!s.set_vpn(exit("SE", "Sweden"), &mut tx));
         assert_eq!((s.alert(), s.activities()), (None, vec![]));
     }

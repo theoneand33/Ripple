@@ -3,8 +3,8 @@
 //! A tunnel is a network interface named like one (WireGuard, OpenVPN, IPsec, PPP, the big
 //! providers' own) holding an IPv4 address. macOS keeps idle `utun` interfaces for its own use;
 //! those hold only IPv6 link-local addresses, so the IPv4 rule leaves them out. Mesh networks
-//! (Tailscale, ZeroTier) are no VPN here: traffic leaves from the usual IP. Tailscale's 100.64/10
-//! addresses keep its macOS `utun` out too.
+//! (Tailscale, ZeroTier) are no VPN here: traffic leaves from the usual IP. On macOS Tailscale
+//! is a `utun` too, so there a `utun` holding only 100.64/10 addresses (Tailscale's) is left out.
 //!
 //! The exit comes from the user's own lookup service when one is set (Settings, `vpn_lookup`),
 //! else, or when it fails, from ipinfo.io.
@@ -34,11 +34,13 @@ impl Exit {
 /// Name parts of tunnel interfaces across the three OSes (Windows shows adapter names).
 const TUNNEL: [&str; 12] = ["tun", "utun", "tap", "wg", "ppp", "ipsec", "vpn", "wireguard", "wintun", "nordlynx", "proton", "mullvad"];
 
-/// An interface called `name` with an IPv4 address (`has_v4`) is a VPN tunnel.
-pub fn is_tunnel(name: &str, has_v4: bool) -> bool {
+/// An interface called `name` holding the IPv4 addresses `v4` is a VPN tunnel.
+pub fn is_tunnel(name: &str, v4: &[std::net::Ipv4Addr]) -> bool {
     let name = name.to_ascii_lowercase();
+    // macOS names Tailscale's interface like any other `utun`; its addresses give it away.
+    let addressed = if name.starts_with("utun") { v4.iter().any(|a| !is_cgnat(*a)) } else { !v4.is_empty() };
     // `tunl` is Linux's IP-in-IP device (Calico and the like), not a VPN.
-    has_v4 && !name.starts_with("tunl") && TUNNEL.iter().any(|t| name.starts_with(t) || name.contains(&format!(" {t}")) || (t.len() > 3 && name.contains(t)))
+    addressed && !name.starts_with("tunl") && TUNNEL.iter().any(|t| name.starts_with(t) || name.contains(&format!(" {t}")) || (t.len() > 3 && name.contains(t)))
 }
 
 /// Tailscale's range (RFC 6598 shared address space).
@@ -48,8 +50,8 @@ fn is_cgnat(a: std::net::Ipv4Addr) -> bool { a.octets()[0] == 100 && (64..128).c
 fn tunnels(nets: &mut sysinfo::Networks) -> Vec<String> {
     nets.refresh(true);
     let mut up: Vec<String> = nets.list().iter().filter_map(|(name, data)| {
-        let v4: Vec<String> = data.ip_networks().iter().filter(|n| matches!(n.addr, std::net::IpAddr::V4(a) if !is_cgnat(a))).map(|n| n.addr.to_string()).collect();
-        is_tunnel(name, !v4.is_empty()).then(|| format!("{name} {}", v4.join(",")))
+        let v4: Vec<std::net::Ipv4Addr> = data.ip_networks().iter().filter_map(|n| match n.addr { std::net::IpAddr::V4(a) => Some(a), _ => None }).collect();
+        is_tunnel(name, &v4).then(|| format!("{name} {}", v4.iter().map(|a| a.to_string()).collect::<Vec<_>>().join(",")))
     }).collect();
     up.sort();
     up
@@ -146,13 +148,18 @@ mod tests {
 
     #[test]
     fn tunnels_are_named_like_one_and_hold_an_ipv4_address() {
+        let ip = |s: &str| s.parse::<std::net::Ipv4Addr>().unwrap();
         for name in ["wg0", "tun0", "ppp0", "nordlynx", "proton0", "utun4", "WireGuard Tunnel", "Mullvad", "OpenVPN Wintun", "ProtonVPN TUN"] {
-            assert!(is_tunnel(name, true), "{name}");
+            assert!(is_tunnel(name, &[ip("10.2.0.2")]), "{name}");
         }
         for name in ["eth0", "wlan0", "en0", "Ethernet", "Wi-Fi", "lo", "docker0", "virbr0", "bluetooth-pan", "Intel(R) Wi-Fi 6 AX201", "tailscale0", "ztabc123", "tunl0"] {
-            assert!(!is_tunnel(name, true), "{name}");
+            assert!(!is_tunnel(name, &[ip("10.2.0.2")]), "{name}");
         }
-        assert!(!is_tunnel("wg0", false), "no IPv4 address, no tunnel");
+        assert!(!is_tunnel("wg0", &[]), "no IPv4 address, no tunnel");
+        // 100.64/10 rules out only a macOS utun (Tailscale there); a named VPN on such an address counts.
+        assert!(!is_tunnel("utun3", &[ip("100.101.2.3")]));
+        assert!(is_tunnel("utun3", &[ip("100.101.2.3"), ip("10.8.0.2")]));
+        assert!(is_tunnel("wg0", &[ip("100.64.0.5")]) && is_tunnel("WireGuard Tunnel", &[ip("100.64.0.5")]));
         assert!(is_cgnat("100.101.2.3".parse().unwrap()) && !is_cgnat("100.128.0.1".parse().unwrap()) && !is_cgnat("10.2.0.2".parse().unwrap()));
     }
 

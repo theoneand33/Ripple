@@ -505,9 +505,9 @@ fn island_spec() -> AppSpec<Island> {
                 s.poll(8.0, &mut tx); // both icons stay
             }),
             ("bluetooth-off", |s| { let mut tx = rune::Tx::default(); s.set_bluetooth(true, &mut tx); s.set_bluetooth(false, &mut tx); s.set_bluetooth(false, &mut tx); }),
-            ("vpn", |s| { let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); }),
-            ("vpn-live", |s| { let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); s.poll(4.0, &mut tx); }),
-            ("vpn-off", |s| { let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); s.poll(4.0, &mut tx); s.set_vpn(None, &mut tx); }),
+            ("vpn", |s| { s.cfg.vpn_alerts = true; let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); }),
+            ("vpn-live", |s| { s.cfg.vpn_alerts = true; let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); s.poll(4.0, &mut tx); }),
+            ("vpn-off", |s| { s.cfg.vpn_alerts = true; let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); s.poll(4.0, &mut tx); s.set_vpn(None, &mut tx); }),
             ("notch", |s| { s.cfg.notch_mode = true; s.placement = island::Placement::of(&s.cfg, (1920.0, 1080.0)) }),
             ("notch-large", |s| { s.cfg.notch_mode = true; s.placement = island::Placement::of(&s.cfg, (1920.0, 1080.0)); s.mode = Mode::Large }),
             ("mini-notch", |s| { s.cfg.notch_mode = true; s.cfg.notch_mini = true; s.placement = island::Placement::of(&s.cfg, (1920.0, 1080.0)) }),
