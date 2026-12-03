@@ -459,7 +459,7 @@ fn sections(tab: Tab) -> &'static [Section] {
         Tab::Shelf => &[Section::Nextcloud(NextcloudList::Shelf)],
         Tab::Stocks => &[Section::Sure],
         Tab::Discord => &[Section::Discord],
-        Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Pomodoro | Tab::Calculator | Tab::Habits | Tab::Clocks | Tab::Colors | Tab::Agents | Tab::Controls => &[],
+        Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Pomodoro | Tab::Calculator | Tab::Habits | Tab::Clocks | Tab::Colors | Tab::ScreenText | Tab::Agents | Tab::Controls => &[],
     }
 }
 

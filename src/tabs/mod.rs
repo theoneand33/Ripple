@@ -17,6 +17,7 @@ mod notes;
 mod overview;
 mod plugins;
 mod pomodoro;
+mod screentext;
 mod search;
 mod shelf;
 mod stocks;
@@ -38,6 +39,7 @@ pub use clocks::Clocks;
 pub use discord::{Discord, live as discord_live, widget as discord_widget};
 pub use controls::Controls;
 pub use colors::Colors;
+pub use screentext::{ScreenText, Step as ScreenTextStep};
 pub use habits::Habits;
 pub use limits::Limits;
 pub use notes::{Notes, width as notes_width};
@@ -86,6 +88,7 @@ fn panel(s: &Island, tab: Tab, layer: &mut Vec<El>) -> El {
         Tab::Discord => discord::view(s),
         Tab::Controls => controls::view(s),
         Tab::Colors => colors::view(s),
+        Tab::ScreenText => screentext::view(s),
     }
 }
 
@@ -110,6 +113,7 @@ pub const fn size(tab: Tab) -> (f32, f32) {
         Tab::Clocks => (480.0, 300.0),
         Tab::Controls => (440.0, 230.0),
         Tab::Colors => (520.0, 240.0),
+        Tab::ScreenText => (480.0, 260.0),
     }
 }
 
@@ -140,6 +144,7 @@ pub fn icon_of(tab: Tab) -> &'static rune::Icon {
         Tab::Discord => &icons::HEADPHONES,
         Tab::Controls => &icons::POWER,
         Tab::Colors => &icons::PIPETTE,
+        Tab::ScreenText => &icons::SCAN_TEXT,
     }
 }
 
