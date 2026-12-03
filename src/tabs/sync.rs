@@ -119,9 +119,10 @@ impl Island {
         if nc.synced_with == nc.account() { &nc.shelf_record } else { &[] }
     }
 
-    /// Whether `file` is on Nextcloud too, so taking it off the Shelf deletes it there.
+    /// Whether `file` is on Nextcloud too, so taking it off the Shelf deletes it there, now or
+    /// when sync is turned back on: any record counts, whatever the account settings say now.
     pub fn shelf_synced(&self, file: &Path) -> bool {
-        self.cfg.nextcloud.enabled() && self.shelf_base().iter().any(|e| e.path == file)
+        self.cfg.nextcloud.shelf_record.iter().any(|e| e.path == file)
     }
 
     /// Puts `files` on the Shelf (dropped, renamed, compressed, extracted) where `place` says, then

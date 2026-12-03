@@ -383,6 +383,12 @@ mod tests {
         std::fs::write(dir.join("b.txt"), "b").unwrap();
         new_folder(&mut s, vec![dir.join("c.txt"), dir.join("b.txt")]);
         assert!(!s.shelf.status.is_empty() && dir.join("b.txt").exists());
+        // Still so with sync turned off: turned back on, it would delete the moved file there.
+        let mut cfg = s.cfg.clone();
+        cfg.nextcloud.url.clear();
+        let mut s = Island::new(Store::memory(cfg), Vec::new());
+        new_folder(&mut s, vec![dir.join("b.txt")]);
+        assert!(!s.shelf.status.is_empty() && dir.join("b.txt").exists(), "sync off");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
