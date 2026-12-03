@@ -113,9 +113,9 @@ fn need(s: &Island, widget: Widget, w: f32, h: f32) -> Need {
         }
         Widget::Quote => {
             let (words, _) = quote_of(crate::date::days_from_civil(s.today.0, s.today.1, s.today.2));
-            // shortcut: about 8pt a character at 15pt; measure the text if a quote cuts off early.
-            let needs = (words.chars().count() as f32 * 8.0 / (w - 28.0).max(1.0)).ceil() as usize;
-            clipped(short(h) || needs > quote_room(h))
+            // The quote's lines as the tile wraps it: its width less the 14pt padding each side.
+            let (_, tall) = rune::text::measure(&quoted(words), &[], quote_font(s), Some((w - 28.0).max(1.0)));
+            clipped(short(h) || (tall / QUOTE_LINE).round() as usize > quote_room(h))
         }
         Widget::Voice => Grows,
     }
@@ -700,8 +700,15 @@ const QUOTES: [(&str, &str); 30] = [
 /// The day's quote: the same all day, the next one tomorrow.
 fn quote_of(day: i64) -> (&'static str, &'static str) { QUOTES[day.rem_euclid(QUOTES.len() as i64) as usize] }
 
+/// The height of one wrapped line of quote.
+const QUOTE_LINE: f32 = 20.0;
+
 /// The 20pt lines of quote a tall tile holds, less its padding and the author.
-fn quote_room(h: f32) -> usize { lines(h - 28.0 - 22.0, 20.0).max(1) }
+fn quote_room(h: f32) -> usize { lines(h - 28.0 - 22.0, QUOTE_LINE).max(1) }
+
+/// The quote as a tall tile sets it.
+fn quoted(words: &str) -> String { format!("“{words}”") }
+fn quote_font(s: &Island) -> rune::tok::TextStyle { s.cfg.font(15.0, 600.0).lh(QUOTE_LINE) }
 
 fn quote(s: &Island, h: f32) -> El {
     let fg = s.cfg.text();
@@ -709,7 +716,7 @@ fn quote(s: &Island, h: f32) -> El {
     let c = col().key("quote").role("group").label(format!("Quote of the day: {words} {author}")).w_full().h_full().px(14.0).py(if short(h) { 0.0 } else { 14.0 }).gap(6.0).justify_center();
     // One row holds a line of the quote, not its author; taller tiles a 20pt line each, less the author's.
     if short(h) { return c.child(text(format!("“{words}”")).font(s.cfg.font(15.0, 600.0)).color(fg).truncate().a11y_hidden()) }
-    c.child(text(format!("“{words}”")).font(s.cfg.font(15.0, 600.0).lh(20.0)).color(fg).wrap().max_lines(quote_room(h)).a11y_hidden())
+    c.child(text(quoted(words)).font(quote_font(s)).color(fg).wrap().max_lines(quote_room(h)).a11y_hidden())
         .child(text(format!("— {author}")).font(s.cfg.font(12.0, 500.0)).color(fg.alpha(0.6 * fg.a)).truncate().a11y_hidden())
 }
 
@@ -854,6 +861,18 @@ mod tests {
         assert_ne!(quote_of(10), quote_of(11));
         assert_eq!(quote_of(0), quote_of(QUOTES.len() as i64));
         assert_eq!(quote_of(-1), QUOTES[QUOTES.len() - 1]);
+    }
+
+    #[test]
+    fn a_quote_tile_grows_only_when_its_measured_lines_overflow() {
+        use crate::config::{Config, Store};
+        let mut s = Island::new(Store::memory(Config::default()), Vec::new());
+        // The day this month with the shortest quote (30 days, 30 quotes): two rows hold it at full width, not in a sliver.
+        let day = (1..=30).min_by_key(|&d| quote_of(crate::date::days_from_civil(2026, 1, d)).0.len()).unwrap();
+        s.today = (2026, 1, day);
+        let h = span(2, CELL.1);
+        assert!(matches!(need(&s, Widget::Quote, WIDTH, h), Need::Blank));
+        assert!(matches!(need(&s, Widget::Quote, 60.0, h), Need::Clipped));
     }
 
     #[test]

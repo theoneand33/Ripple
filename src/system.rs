@@ -728,6 +728,22 @@ impl Toggle {
     pub const ALL: [Toggle; 3] = [Toggle::Wifi, Toggle::Bluetooth, Toggle::Mute];
 }
 
+/// The Wi-Fi adapter's device name (`en0` on most Macs, another with extra adapters).
+#[cfg(target_os = "macos")]
+fn wifi_device() -> Option<String> { wifi_device_in(&output("networksetup", &["-listallhardwareports"])?) }
+
+/// The device under the Wi-Fi (or older AirPort) port in `networksetup -listallhardwareports`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn wifi_device_in(ports: &str) -> Option<String> {
+    let mut lines = ports.lines().map(str::trim);
+    while let Some(line) = lines.next() {
+        if matches!(line, "Hardware Port: Wi-Fi" | "Hardware Port: AirPort") {
+            return lines.next()?.strip_prefix("Device: ").map(str::to_string);
+        }
+    }
+    None
+}
+
 /// Whether a toggle is on; None where the OS (or a missing tool) can't say, so it can't be switched either.
 pub fn toggle(t: Toggle) -> Option<bool> {
     #[cfg(target_os = "linux")]
@@ -741,8 +757,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
     #[cfg(target_os = "macos")]
     {
         match t {
-            // shortcut: assumes Wi-Fi is en0, as on every Mac without extra adapters; look it up with -listallhardwareports if users ask.
-            Toggle::Wifi => output("networksetup", &["-getairportpower", "en0"]).map(|o| o.ends_with("On")),
+            Toggle::Wifi => output("networksetup", &["-getairportpower", &wifi_device()?]).map(|o| o.ends_with("On")),
             // macOS has no Bluetooth CLI of its own: blueutil (Homebrew) when installed.
             Toggle::Bluetooth => output("blueutil", &["-p"]).map(|o| o == "1"),
             Toggle::Mute => output("osascript", &["-e", "output muted of (get volume settings)"]).map(|o| o == "true"),
@@ -772,7 +787,7 @@ pub fn set_toggle(t: Toggle, on: bool) {
     #[cfg(target_os = "macos")]
     {
         match t {
-            Toggle::Wifi => { output("networksetup", &["-setairportpower", "en0", if on { "on" } else { "off" }]); }
+            Toggle::Wifi => if let Some(dev) = wifi_device() { output("networksetup", &["-setairportpower", &dev, if on { "on" } else { "off" }]); },
             Toggle::Bluetooth => { output("blueutil", &["-p", if on { "1" } else { "0" }]); }
             Toggle::Mute => { output("osascript", &["-e", &format!("set volume output muted {on}")]); }
         }
@@ -1576,6 +1591,14 @@ mod tests {
         assert!(!openable("file:///C:/x/addin.xll"));
         assert!(!openable("javascript:alert(1)"));
         assert!(!openable("file://"));
+    }
+
+    #[test]
+    fn finds_the_wifi_device_whatever_its_name() {
+        let ports = "\nHardware Port: Ethernet\nDevice: en0\nEthernet Address: aa\n\nHardware Port: Wi-Fi\nDevice: en1\nEthernet Address: bb\n";
+        assert_eq!(wifi_device_in(ports).as_deref(), Some("en1"));
+        assert_eq!(wifi_device_in("Hardware Port: AirPort\nDevice: en2").as_deref(), Some("en2"));
+        assert_eq!(wifi_device_in("Hardware Port: Ethernet\nDevice: en0"), None);
     }
 
     #[test]
