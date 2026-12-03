@@ -105,6 +105,7 @@ fn island_spec() -> AppSpec<Island> {
             ("volume", |s| { let tx = &mut rune::Tx::default(); s.set_levels(Some(40), None, tx); s.set_levels(Some(70), None, tx); }),
             ("brightness", |s| { let tx = &mut rune::Tx::default(); s.set_levels(None, Some(40), tx); s.set_levels(None, Some(85), tx); }),
             ("caps-lock", |s| { s.set_caps_lock(true); }),
+            ("offline", |s| { s.set_online(Some(false)); s.set_online(Some(false)); }),
             ("hidden", |s| { s.cfg.hide_inactive = true; s.mode = Mode::Still }),
             ("large", |s| s.mode = Mode::Large),
             ("weather-empty", |s| { s.mode = Mode::Large; s.tab = Tab::Weather }),
@@ -232,12 +233,12 @@ fn island_spec() -> AppSpec<Island> {
                 let city = |name: &str, offset: i64| Some(net::City { name: name.into(), offset, sun: Some((now - 4 * 3600, now + 5 * 3600)) });
                 s.clocks.cities = [("London", city("London", 0)), ("New York", city("New York", -5 * 3600)), ("Tokyo", city("Tokyo", 9 * 3600))].map(|(n, c)| (n.to_string(), c)).into();
             }),
-            ("controls", |s| { s.mode = Mode::Large; s.tab = Tab::Controls; s.controls.toggles = [Some(true), Some(false), None]; s.controls.armed = Some(system::Power::Restart) }),
+            ("controls", |s| { s.mode = Mode::Large; s.tab = Tab::Controls; s.controls.toggles = [Some(true), Some(false), None, Some(true)]; s.controls.armed = Some(system::Power::Restart) }),
             ("overview-controls", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Overview;
                 s.cfg.dashboard = [config::Widget::Clock, config::Widget::Panel(Tab::Controls)].map(config::Tile::new).into();
-                s.controls.toggles = [Some(true), Some(true), Some(false)];
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false)];
             }),
             ("colors", |s| { s.mode = Mode::Large; s.tab = Tab::Colors; s.colors.color = [0xe8, 0x5d, 0x75] }),
             ("pomodoro", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.left = 18.0 * 60.0 + 42.0; s.pomodoro.rounds = 2 }),
@@ -376,6 +377,11 @@ fn island_spec() -> AppSpec<Island> {
             ("plugins-empty", |s| { s.mode = Mode::Large; s.tab = Tab::Plugins; s.plugins = Default::default() }),
             ("shelf-drop", |s| { s.mode = Mode::Large; s.tab = Tab::Shelf; s.shelf.dropping = true }),
             ("shelf", |s| { s.mode = Mode::Large; s.tab = Tab::Shelf; s.cfg.shelf = vec!["/home/me/Report final.pdf".into(), "/home/me/photo.png".into()] }),
+            ("shelf-selected", |s| {
+                s.mode = Mode::Large; s.tab = Tab::Shelf;
+                s.cfg.shelf = ["/home/me/Report final.pdf", "/home/me/photo.png", "/home/me/notes.txt"].map(Into::into).into();
+                s.shelf.selected = ["/home/me/Report final.pdf", "/home/me/notes.txt"].map(Into::into).into();
+            }),
             ("shelf-sync-error", |s| { s.mode = Mode::Large; s.tab = Tab::Shelf; s.cfg.shelf = vec!["/home/me/photo.png".into()]; s.shelf.sync.error = Some("Nextcloud refused the user or app password".into()) }),
             ("shelf-menu", |s| {
                 s.mode = Mode::Large;
@@ -484,6 +490,11 @@ fn island_spec() -> AppSpec<Island> {
                 s.mode = Mode::Large; s.tab = Tab::Overview;
                 // Too tall for four columns: side by side in five.
                 s.cfg.dashboard = [(config::Widget::Media, 3), (config::Widget::Clock, 2), (config::Widget::Quote, 3), (config::Widget::Battery, 2)].map(|(w, n)| config::Tile::new(w).sized(n, 3)).into();
+            }),
+            ("overview-players", |s| {
+                s.mode = Mode::Large; s.tab = Tab::Overview;
+                s.cfg.dashboard = [config::Tile::new(config::Widget::Media).sized(2, 3)].into();
+                s.track = Some(system::Track { name: "Song".into(), artist: "Band".into(), playing: true, player: "spotify".into(), players: vec!["firefox.instance_1_2".into(), "spotify".into()], ..Default::default() });
             }),
             ("overview-full", |s| {
                 s.cfg.notch_mode = true; s.placement = island::Placement::of(&s.cfg, (1920.0, 1080.0)); s.mode = Mode::Large; s.tab = Tab::Overview;

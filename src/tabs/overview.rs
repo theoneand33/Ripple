@@ -7,11 +7,11 @@ use rune::{Color, Drag, El, Key, KeyEvent, Phase, Transition, Tx, col, el, icon,
 use super::{Scrolls, accent, card, empty, pill, ring, tool};
 use crate::config::{Tab, Tile, Widget};
 use crate::icons;
-use crate::island::{Island, SPRING, control, cover, estimate_width, marquee, visualizer};
+use crate::island::{Island, SPRING, control, cover, estimate_width, marquee, next_player, visualizer};
 use crate::ics::leading_time;
 use crate::net::Graph;
 use crate::task::Task;
-use crate::system::MediaCommand;
+use crate::system::{MediaCommand, player_name};
 
 const GAP: f32 = 10.0;
 /// The Overview's content width: the Island's, less its edges.
@@ -813,10 +813,19 @@ fn media(s: &Island, w: f32, h: f32) -> El {
     let line = |key: &str, text: El, text_width: f32, height: f32| marquee(s, key, text, text_width, title_w, 10.0).w(title_w).h(height);
     let mut head = row().key("track-head").w_full().gap(12.0).center_y().child(cover(s, art, 12.0, 24.0, 1.06));
     if narrow(w) { head = head.role("group").label(format!("{name} by {artist}")) } else {
+        // Several players playing: the artist line names the one shown, and a button in the
+        // visualizer's place shows the next.
+        let next = track.next_player().map(player_name);
+        let artist = if next.is_some() { format!("{artist} · {}", player_name(&track.player)) } else { artist.to_string() };
         head = head.child(col().key("details").grow(1.0).min_w(0.0)
             .child(line("track-name", text(name).font(s.cfg.font(17.0, 700.0)).color(fg).single_line(), estimate_width(name, 17.0), 22.0))
-            .child(line("track-artist", text(artist).font(s.cfg.font(14.0, 500.0)).color(muted).single_line(), estimate_width(artist, 14.0), 18.0)))
-            .child(visualizer(track.playing, accent::pink()));
+            .child(line("track-artist", text(&artist).font(s.cfg.font(14.0, 500.0)).color(muted).single_line(), estimate_width(&artist, 14.0), 18.0)))
+            .child(if let Some(next) = next {
+                el().key("next-player").role("button").label(format!("Show {next}")).focusable(true)
+                    .size(25.0, 25.0).center().radius(s.cfg.radius(8.0)).hover(fg.alpha(0.1 * fg.a)).press(fg.alpha(0.2 * fg.a)).press_scale(0.97)
+                    .child(icon(&icons::ARROW_LEFT_RIGHT, 16.0).color(fg).a11y_hidden())
+                    .on_press(next_player)
+            } else { visualizer(track.playing, accent::pink()) });
     }
     let mut body = col().key(key).w_full().h_full().padding(12.0).gap(10.0)
         .opacity(if track.playing { 1.0 } else { 0.5 })
