@@ -150,44 +150,77 @@ fn mac() -> Option<[u8; 3]> {
     rx.recv_timeout(LIMIT).ok().flatten()
 }
 
-/// Windows has no system sampler and no notice of clicks outside Ripple's windows, so this
-/// watches the mouse buttons: the next left click picks, a right click or Escape cancels.
-/// shortcut: the click also reaches the window under it; cover the screen with a transparent window if that bites.
+/// Windows has no system sampler, so this covers every screen with a nearly transparent window
+/// that takes the clicks: the next left click picks, a right click or Escape cancels. The click
+/// lands on that window, never on the one under it.
 #[cfg(windows)]
 fn windows() -> Option<[u8; 3]> {
     use std::time::{Duration, Instant};
-    #[repr(C)]
-    #[derive(Default)]
-    struct Point { x: i32, y: i32 }
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn GetAsyncKeyState(key: i32) -> i16;
-        fn GetCursorPos(point: *mut Point) -> i32;
-        fn GetDC(window: isize) -> isize;
-        fn ReleaseDC(window: isize, dc: isize) -> i32;
-    }
-    #[link(name = "gdi32")]
-    unsafe extern "system" { fn GetPixel(dc: isize, x: i32, y: i32) -> u32; }
-    // SAFETY: plain virtual-key queries: VK_LBUTTON, VK_RBUTTON, VK_ESCAPE.
+    use windows_sys::Win32::Graphics::{Dwm::DwmFlush, Gdi::{GetDC, GetPixel, ReleaseDC}};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows_sys::Win32::UI::WindowsAndMessaging::*;
+    // SAFETY: plain virtual-key queries: VK_LBUTTON, VK_ESCAPE.
     let down = |key: i32| (unsafe { GetAsyncKeyState(key) }) < 0;
     let start = Instant::now();
     let tick = || std::thread::sleep(Duration::from_millis(10));
     // The press on Pick itself.
     while down(1) && start.elapsed() < LIMIT { tick() }
-    loop {
-        if down(2) || down(0x1b) || start.elapsed() > LIMIT { return None }
-        if down(1) { break }
+    let class: Vec<u16> = "RipplePick\0".encode_utf16().collect();
+    // SAFETY: the class and window live on this thread, which pumps their messages and destroys
+    // the window before returning; every pointer passed outlives its call.
+    let window = unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(DefWindowProcW),
+            hInstance: instance,
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_CROSS),
+            lpszClassName: class.as_ptr(),
+            ..std::mem::zeroed()
+        };
+        // Fails harmlessly once the class exists from an earlier pick.
+        RegisterClassW(&wc);
+        let (x, y) = (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN));
+        let (w, h) = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+        let window = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            class.as_ptr(), std::ptr::null(), WS_POPUP, x, y, w, h,
+            std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null(),
+        );
+        if window.is_null() { return None }
+        // Alpha 1, not 0: a fully transparent layered window lets clicks through.
+        SetLayeredWindowAttributes(window, 0, 1, LWA_ALPHA);
+        ShowWindow(window, SW_SHOWNOACTIVATE);
+        window
+    };
+    let mut at = None;
+    'wait: loop {
+        if down(0x1b) || start.elapsed() > LIMIT { break }
+        let mut msg: MSG = Default::default();
+        // SAFETY: `msg` is a valid MSG for this thread's queue.
+        while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
+            match msg.message {
+                WM_LBUTTONDOWN if msg.hwnd == window => { at = Some(msg.pt); break 'wait }
+                WM_RBUTTONDOWN if msg.hwnd == window => break 'wait,
+                // SAFETY: a message just taken from this thread's queue.
+                _ => unsafe { TranslateMessage(&msg); DispatchMessageW(&msg); },
+            }
+        }
         tick();
     }
-    let mut p = Point::default();
-    // SAFETY: `p` is a valid POINT; the screen DC is released once read. CLR_INVALID is all ones.
+    // Hold the cover until the button is up, so the release doesn't reach the window under it.
+    while (down(1) || down(2)) && start.elapsed() < LIMIT { tick() }
+    // SAFETY: our window, destroyed on its own thread. DwmFlush waits for the screen to be
+    // recomposed without it, so its faint tint isn't sampled. The screen DC is released once read.
     let c = unsafe {
-        if GetCursorPos(&mut p) == 0 { return None }
-        let dc = GetDC(0);
+        DestroyWindow(window);
+        let p = at?;
+        DwmFlush();
+        let dc = GetDC(std::ptr::null_mut());
         let c = GetPixel(dc, p.x, p.y);
-        ReleaseDC(0, dc);
+        ReleaseDC(std::ptr::null_mut(), dc);
         c
     };
-    // COLORREF is 0x00BBGGRR.
+    // COLORREF is 0x00BBGGRR; CLR_INVALID is all ones.
     (c != u32::MAX).then(|| [c as u8, (c >> 8) as u8, (c >> 16) as u8])
 }
