@@ -419,8 +419,20 @@ pub struct Nextcloud {
     pub deleted_events: Vec<String>,
     /// The Nextcloud Files folder the Shelf syncs with; empty means `Ripple Shelf`.
     pub shelf_folder: String,
-    /// Shelf files both sides had at the last sync, as `folder/name`. One missing from a side since was removed there.
-    pub shelf_synced: Vec<String>,
+    /// Shelf files both sides had at the last sync. One missing from a side since was removed there.
+    pub shelf_record: Vec<ShelfSynced>,
+}
+
+/// A Shelf file and the Nextcloud file it synced with.
+#[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShelfSynced {
+    /// The Nextcloud file, as `folder/name`. The name differs from the Shelf file's when two share one.
+    pub remote: String,
+    pub path: std::path::PathBuf,
+    /// The Shelf file's size and modified time (ms since 1970) when it last synced; others mean it changed since.
+    pub size: u64,
+    pub modified: u64,
 }
 
 impl Nextcloud {

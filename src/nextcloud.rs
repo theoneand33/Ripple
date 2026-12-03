@@ -9,7 +9,7 @@ use std::time::Duration;
 use base64::Engine;
 use serde_json::{Value, json};
 
-use crate::config::{Config, Item, Nextcloud, Remote};
+use crate::config::{Config, Item, Nextcloud, Remote, ShelfSynced};
 use crate::url::{percent_decode, percent_encode};
 use crate::ics::{completed, edited_event, edited_task, event, event_day, event_reaches, new_event, new_task, open_task};
 
@@ -117,11 +117,11 @@ pub fn adopt(c: &mut Config, account: &str) {
         for i in items { i.remote = None }
         pending.clear();
     }
-    c.nextcloud.shelf_synced.clear();
+    c.nextcloud.shelf_record.clear();
     c.nextcloud.synced_with = account.to_string();
 }
 
-/// The file name a `shelf_synced` entry has in `folder`, if it is in that folder.
+/// The file name a `shelf_record` entry has in `folder`, if it is in that folder.
 pub fn in_folder<'a>(entry: &'a str, folder: &str) -> Option<&'a str> {
     entry.strip_prefix(folder)?.strip_prefix('/').filter(|n| !n.contains('/'))
 }
@@ -448,40 +448,29 @@ const FOLDER: &str = r#"<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop>
 
 #[derive(Debug, Default, PartialEq)]
 pub struct ShelfOutcome {
-    /// The names both sides have now; None when the folder couldn't be read.
-    pub both: Option<Vec<String>>,
-    /// Shelf files removed on Nextcloud, so off the Shelf here too. The files themselves stay.
+    /// The record of the files both sides have now, and of those in `gone`; None when the folder couldn't be read.
+    pub synced: Option<Vec<ShelfSynced>>,
+    /// Shelf files removed on Nextcloud, so off the Shelf here too.
     pub gone: Vec<PathBuf>,
     /// Files new on Nextcloud, downloaded into the cache folder.
     pub downloaded: Vec<PathBuf>,
     pub error: Option<String>,
 }
 
-/// Two-way sync of the Shelf with `folder`, by file name, against `base`, what both had at the
-/// last sync: a name one side lacks is new on the other, unless it is in `base`, when it was removed.
-/// shortcut: a file changed on one side after it synced isn't sent again; compare ETags if people ask.
-pub fn sync_shelf(nc: &Nextcloud, files: &[PathBuf], base: &[String], cache: &Path) -> ShelfOutcome {
+/// Two-way sync of the Shelf with its Nextcloud folder against `base`, the record of the last
+/// sync: a file one side lacks is new on the other, unless the record has it, when it was removed.
+/// A Shelf file changed since it synced is sent again. A record the sync never reached (it stopped
+/// partway) is kept, so the next sync still knows what was removed.
+/// shortcut: a file changed on Nextcloud after it synced isn't fetched again; compare ETags if people ask.
+pub fn sync_shelf(nc: &Nextcloud, files: &[PathBuf], base: &[ShelfSynced], cache: &Path) -> ShelfOutcome {
     let c = Client::new(nc);
-    let folder = &nc.shelf_folder();
     let mut out = ShelfOutcome::default();
-    out.error = match shelf(&c, folder, files, base, cache, &mut out) {
-        Ok(skipped) => skipped,
-        // Stopped partway: a Shelf file not reached keeps its place in `base`, so the next sync still
-        // knows Nextcloud removed it. (Names Nextcloud lists are in `both` already; one on neither side goes.)
-        Err(e) => {
-            let name = |f: &PathBuf| f.file_name().map(|n| n.to_string_lossy().into_owned());
-            let (gone, here): (Vec<_>, Vec<_>) = (out.gone.iter().filter_map(name).collect(), files.iter().filter_map(name).collect());
-            if let Some(both) = &mut out.both {
-                for b in base { if !both.contains(b) && here.contains(b) && !gone.contains(b) { both.push(b.clone()) } }
-            }
-            Some(e)
-        }
-    };
+    out.error = shelf(&c, &nc.shelf_folder(), files, base, cache, &mut out).unwrap_or_else(Some);
     out
 }
 
 /// Ok with a file that was skipped, or Err when the sync stopped partway.
-fn shelf(c: &Client, folder: &str, files: &[PathBuf], base: &[String], cache: &Path, out: &mut ShelfOutcome) -> Result<Option<String>, String> {
+fn shelf(c: &Client, folder: &str, files: &[PathBuf], base: &[ShelfSynced], cache: &Path, out: &mut ShelfOutcome) -> Result<Option<String>, String> {
     let mut url = format!("{}/remote.php/dav/files/{}/", c.base, percent_encode(&c.user));
     let mut made = Vec::new();
     for part in folder.split('/') {
@@ -501,70 +490,108 @@ fn shelf(c: &Client, folder: &str, files: &[PathBuf], base: &[String], cache: &P
         }
         s => return Err(failed(s)),
     };
-    let listed: Vec<String> = sizes.iter().map(|(n, _)| n.clone()).collect();
-    // shortcut: of two Shelf files with one name, the first syncs; the other stays here only.
-    let mut local: Vec<(String, &PathBuf)> = Vec::new();
-    for f in files {
-        let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-        if !local.iter().any(|(n, _)| *n == name) { local.push((name, f)) }
-    }
-    let here = |name: &String| local.iter().any(|(n, _)| n == name);
-    // A name met for the first time on both sides is one file only if the bytes match. Otherwise
-    // it is two: neither is taken for the other, so removing one never deletes the other.
-    let mut clashes = Vec::new();
-    for (name, path) in &local {
-        let Some((_, theirs)) = sizes.iter().find(|(n, _)| n == name).filter(|_| !base.contains(name)) else { continue };
-        let mine = std::fs::metadata(path).ok().filter(|m| m.is_file()).map(|m| m.len());
-        let same = theirs.is_some() && *theirs == mine && {
-            let mut res = c.transfer("GET", &format!("{url}{}", percent_encode(name)), ())?;
-            signed_in(res.status().as_u16())?;
-            ok(res.status().as_u16()) && std::fs::File::open(path).is_ok_and(|f| same_bytes(res.body_mut().as_reader(), f))
-        };
-        if !same { clashes.push(name.clone()) }
-    }
-    let clash = |name: &String| clashes.contains(name);
-    let removed_here: Vec<&String> = listed.iter().filter(|n| !here(n) && base.contains(n)).collect();
+    let listed = |name: &str| sizes.iter().any(|(n, _)| n == name);
+    let record = |name: &str, path: &Path, (size, modified): (u64, u64)| ShelfSynced { remote: format!("{folder}/{name}"), path: path.to_path_buf(), size, modified };
+    // The record's files in this folder; one on neither side any more is forgotten.
+    let base: Vec<(&str, &ShelfSynced)> = base.iter().filter_map(|e| Some((in_folder(&e.remote, folder)?, e))).filter(|(n, e)| files.contains(&e.path) || listed(n)).collect();
+    let synced = out.synced.insert(base.iter().map(|(_, e)| (*e).clone()).collect());
+    // Names there that a Shelf file has: the rest are new there.
+    let mut claimed: Vec<String> = base.iter().map(|(n, _)| n.to_string()).collect();
     // One file that fails (too big, a name this OS can't save) doesn't hold up the rest; its error still shows.
     let mut skipped = None;
-    let both = out.both.insert(listed.iter().filter(|n| here(n) && !clash(n)).chain(removed_here.iter().copied()).cloned().collect());
-    for name in removed_here {
-        let (status, ..) = c.call("DELETE", &format!("{url}{}", percent_encode(name)), &[], "")?;
-        signed_in(status)?;
-        // Still there, so still in `both`: the next sync tries again.
-        if !ok(status) && status != 404 { skipped.get_or_insert(format!("Couldn't remove {name}: {}", failed(status))); continue }
-        both.retain(|n| n != name);
+    for (name, e) in &base {
+        if !files.contains(&e.path) {
+            let (status, ..) = c.call("DELETE", &format!("{url}{}", percent_encode(name)), &[], "")?;
+            signed_in(status)?;
+            // Still there, so still in the record: the next sync tries again.
+            if !ok(status) && status != 404 { skipped.get_or_insert(format!("Couldn't remove {name}: {}", failed(status))); continue }
+            synced.retain(|s| s.remote != e.remote);
+        } else if !listed(name) {
+            // Its record goes when the Island takes it off the Shelf.
+            out.gone.push(e.path.clone());
+        } else if let Some(now) = stamp(&e.path).filter(|s| *s != (e.size, e.modified)) {
+            match upload(c, &url, name, &e.path)? {
+                Ok(()) => synced.iter_mut().filter(|s| s.remote == e.remote).for_each(|s| (s.size, s.modified) = now),
+                Err(m) => { skipped.get_or_insert(m); }
+            }
+        }
     }
-    for (name, path) in &local {
-        if listed.contains(name) {
-            if clash(name) { skipped.get_or_insert(format!("Nextcloud already has another {name}; rename one to sync it")); }
+    let paired: Vec<&PathBuf> = base.iter().map(|(_, e)| &e.path).collect();
+    for path in files.iter().filter(|f| !paired.contains(f)) {
+        // shortcut: folders and missing files stay here only.
+        let (Some(now), Some(name)) = (stamp(path), path.file_name().map(|n| n.to_string_lossy().into_owned())) else { continue };
+        // A name new on both sides is one file only if the bytes match. Otherwise it is two, so
+        // removing one never deletes the other, and this one takes a free name there.
+        let size = sizes.iter().find(|(n, _)| *n == name).and_then(|(_, s)| *s);
+        if !claimed.contains(&name) && size == Some(now.0) && same_file(c, &format!("{url}{}", percent_encode(&name)), path)? {
+            synced.push(record(&name, path, now));
+            claimed.push(name);
             continue;
         }
-        if base.contains(name) { out.gone.push((*path).clone()); continue }
-        // shortcut: folders and files that are missing or unreadable stay here only.
-        if !path.is_file() { continue }
-        let Ok(file) = std::fs::File::open(path) else { continue };
-        let status = c.transfer("PUT", &format!("{url}{}", percent_encode(name)), file)?.status().as_u16();
-        signed_in(status)?;
-        if !ok(status) { skipped.get_or_insert(format!("Couldn't upload {name}: {}", failed(status))); continue }
-        both.push(name.clone());
+        let name = free_name(&name, |n| listed(n) || claimed.iter().any(|c| c == n));
+        claimed.push(name.clone());
+        match upload(c, &url, &name, path)? {
+            Ok(()) => synced.push(record(&name, path, now)),
+            Err(m) => { skipped.get_or_insert(m); }
+        }
     }
-    for name in listed.iter().filter(|n| !here(n) && !base.contains(n) && savable(n)) {
+    for name in sizes.iter().map(|(n, _)| n).filter(|n| !claimed.contains(n) && savable(n)) {
         let mut res = c.transfer("GET", &format!("{url}{}", percent_encode(name)), ())?;
         let status = res.status().as_u16();
         signed_in(status)?;
         if !ok(status) { skipped.get_or_insert(format!("Couldn't download {name}: {}", failed(status))); continue }
         // Written beside, then renamed, so a broken download never sits on the Shelf.
-        // shortcut: a downloaded file stays in the cache after it leaves the Shelf; prune it if the folder grows.
-        // A file kept from before (it left the Shelf, not the disk) is never overwritten: the new one
-        // goes in a numbered folder, keeping its name so it still matches Nextcloud's.
+        // A Shelf file already there is never overwritten: the new one goes in a numbered folder,
+        // keeping its name so it still matches Nextcloud's.
         let dir = (1..).map(|i| if i == 1 { cache.to_path_buf() } else { cache.join(i.to_string()) }).find(|d| !d.join(name).exists()).unwrap_or_default();
         let (path, part) = (dir.join(name), dir.join(format!(".{name}.ripple-download")));
         let copied = std::fs::create_dir_all(&dir).and_then(|_| std::fs::File::create(&part)).and_then(|mut f| std::io::copy(&mut res.body_mut().as_reader(), &mut f)).and_then(|_| std::fs::rename(&part, &path));
         if let Err(e) = copied { let _ = std::fs::remove_file(&part); skipped.get_or_insert(format!("Couldn't save {name}: {e}")); continue }
+        synced.push(record(name, &path, stamp(&path).unwrap_or_default()));
         out.downloaded.push(path);
-        both.push(name.clone());
     }
     Ok(skipped)
+}
+
+/// Sends a Shelf file as `name` in the folder at `url`: Ok(Err) when only this file failed.
+fn upload(c: &Client, url: &str, name: &str, path: &Path) -> Result<Result<(), String>, String> {
+    let Ok(file) = std::fs::File::open(path) else { return Ok(Err(format!("Couldn't read {name}"))) };
+    let status = c.transfer("PUT", &format!("{url}{}", percent_encode(name)), file)?.status().as_u16();
+    signed_in(status)?;
+    Ok(if ok(status) { Ok(()) } else { Err(format!("Couldn't upload {name}: {}", failed(status))) })
+}
+
+/// Whether the file at `url` holds the same bytes as `path`.
+fn same_file(c: &Client, url: &str, path: &Path) -> Result<bool, String> {
+    let mut res = c.transfer("GET", url, ())?;
+    signed_in(res.status().as_u16())?;
+    Ok(ok(res.status().as_u16()) && std::fs::File::open(path).is_ok_and(|f| same_bytes(res.body_mut().as_reader(), f)))
+}
+
+/// A file's size and modified time (ms since 1970); None for a folder or a missing file.
+fn stamp(path: &Path) -> Option<(u64, u64)> {
+    let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
+    let modified = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+    Some((m.len(), modified))
+}
+
+/// `name`, or the first of `stem (2).ext`, `stem (3).ext`… that isn't `taken`.
+fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
+    let (stem, ext) = name.rfind('.').filter(|&i| i > 0).map_or((name, ""), |i| name.split_at(i));
+    std::iter::once(name.to_string()).chain((2..).map(|i| format!("{stem} ({i}){ext}"))).find(|n| !taken(n)).unwrap_or_default()
+}
+
+/// Removes what the Shelf's download cache `dir` holds that isn't on the Shelf: downloads that
+/// left it and broken downloads. Shelf files inside a folder there (an extracted archive) stay.
+/// Call it only while no sync runs, or it takes a download not yet on the Shelf.
+pub fn prune_shelf_cache(dir: &Path, shelf: &[PathBuf]) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if shelf.contains(&path) { continue }
+        if shelf.iter().any(|f| f.starts_with(&path)) { prune_shelf_cache(&path, shelf); continue }
+        let _ = if entry.file_type().is_ok_and(|t| t.is_dir()) { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+    }
 }
 
 /// Whether two readers hold the same bytes, read a piece at a time.
@@ -805,65 +832,114 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         let dir = "/remote.php/dav/files/me/Ripple%20Shelf/";
+        // The folder on Nextcloud: encoded names and their bytes.
+        let there: Vec<(String, String)> = [("kept.txt", "kept.txt"), ("their%20file.txt", "hello"), ("dropped.txt", "d"), ("%2E%2E%2Fevil", "x"), ("clash.txt", "theirs"), ("a%3Ab", "x"), ("nul.txt", "x"), ("COM1", "x"), ("twin.txt", "twin.txt"), ("same.txt", "SAME.TXT"), ("edited.txt", "old")]
+            .map(|(n, b)| (n.to_string(), b.to_string())).into();
+        let there = Arc::new(Mutex::new(there));
         let base = serve(move |r| {
             log.lock().unwrap().push((r.method.clone(), r.path.clone(), r.body.clone()));
-            let res = |status, body: &str| Response { status, headers: vec![], body: body.into() };
-            let file = |name: &str, size: u64| format!("<d:response><d:href>{dir}{name}</d:href><d:propstat><d:prop><d:getcontentlength>{size}</d:getcontentlength></d:prop></d:propstat></d:response>");
-            match (r.method.as_str(), r.path.as_str()) {
-                ("PROPFIND", p) if p == dir => res(207, &format!("<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>{dir}</d:href></d:response>{}{}{}{}{}{}{}{}{}{}<d:response><d:href>{dir}sub/</d:href></d:response></d:multistatus>", file("kept.txt", 8), file("their%20file.txt", 5), file("dropped.txt", 1), file("%2E%2E%2Fevil", 1), file("clash.txt", 99), file("a%3Ab", 1), file("nul.txt", 1), file("COM1", 1), file("twin.txt", 8), file("same.txt", 8))),
-                ("PROPFIND", _) => res(404, ""),
-                ("GET", p) if p == format!("{dir}their%20file.txt") => res(200, "hello"),
-                ("GET", p) if p == format!("{dir}twin.txt") => res(200, "twin.txt"),
-                ("GET", p) if p == format!("{dir}same.txt") => res(200, "SAME.TXT"),
-                ("PUT", p) if p.ends_with("big.txt") => res(507, ""),
-                ("PUT" | "DELETE" | "MKCOL", _) => res(201, ""),
-                _ => res(500, ""),
+            let res = |status, body: String| Response { status, headers: vec![], body };
+            let mut there = there.lock().unwrap();
+            let name = r.path.strip_prefix(dir).unwrap_or_default().to_string();
+            let file = |(n, b): &(String, String)| format!("<d:response><d:href>{dir}{n}</d:href><d:propstat><d:prop><d:getcontentlength>{}</d:getcontentlength></d:prop></d:propstat></d:response>", b.len());
+            match r.method.as_str() {
+                "PROPFIND" if r.path == dir => res(207, format!("<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>{dir}</d:href></d:response>{}<d:response><d:href>{dir}sub/</d:href></d:response></d:multistatus>", there.iter().map(file).collect::<String>())),
+                "PROPFIND" => res(404, String::new()),
+                "GET" => there.iter().find(|(n, _)| *n == name).map_or(res(404, String::new()), |(_, b)| res(200, b.clone())),
+                "PUT" if name == "big.txt" => res(507, String::new()),
+                "PUT" => { there.retain(|(n, _)| *n != name); there.push((name, r.body.clone())); res(201, String::new()) }
+                "DELETE" => { there.retain(|(n, _)| *n != name); res(204, String::new()) }
+                "MKCOL" => res(201, String::new()),
+                _ => res(500, String::new()),
             }
         });
         let nc = Nextcloud { url: base, user: "me".into(), password: "pw".into(), ..Nextcloud::default() };
         let tmp = std::env::temp_dir().join(format!("ripple-shelf-{}", std::process::id()));
-        let cache = tmp.join("cache");
+        let (t, cache) = (|n: &str| tmp.join(n), tmp.join("cache"));
         std::fs::create_dir_all(&cache).unwrap();
-        // Downloaded once, then off the Shelf: kept on disk, so the new download goes beside it.
+        std::fs::create_dir_all(t("sub")).unwrap();
+        // A Shelf file already in the cache: the new download goes beside it.
         std::fs::write(cache.join("their file.txt"), "kept").unwrap();
-        let names = ["big.txt", "kept.txt", "mine.txt", "old.txt", "clash.txt", "twin.txt", "same.txt"];
-        for name in names { std::fs::write(tmp.join(name), name).unwrap() }
+        let names = ["big.txt", "kept.txt", "mine.txt", "old.txt", "clash.txt", "twin.txt", "same.txt", "edited.txt", "sub/mine.txt"];
+        for name in names { std::fs::write(t(name), name).unwrap() }
+        let rec = |name: &str, path: PathBuf| {
+            let (size, modified) = stamp(&path).unwrap_or_default();
+            ShelfSynced { remote: format!("Ripple Shelf/{name}"), path, size, modified }
+        };
+        // dropped.txt left the Shelf here and old.txt left Nextcloud since the last sync; edited.txt
+        // changed here; forgotten.txt is on neither side.
+        let base = [rec("dropped.txt", t("dropped.txt")), rec("old.txt", t("old.txt")), rec("kept.txt", t("kept.txt")), ShelfSynced { size: 0, ..rec("edited.txt", t("edited.txt")) }, rec("forgotten.txt", t("forgotten.txt"))];
         // The server has no room for big.txt: it's skipped, and the rest still syncs. Its clash.txt
-        // and same.txt (same size, other bytes) are other files: neither is uploaded nor in `both`.
-        // twin.txt has the same bytes there, so it is that file.
-        let files = names.map(|n| tmp.join(n));
-        // dropped.txt left the Shelf here and old.txt left Nextcloud since the last sync.
-        let out = sync_shelf(&nc, &files, &["dropped.txt".into(), "old.txt".into(), "kept.txt".into()], &cache);
+        // and same.txt (same size, other bytes) are other files: each side's is kept, the Shelf's
+        // under a free name there. twin.txt has the same bytes there, so it is that file. The two
+        // mine.txt are two files there too.
+        let files = names.map(t);
+        let out = sync_shelf(&nc, &files, &base, &cache);
         assert_eq!(out.error.as_deref(), Some("Couldn't upload big.txt: Nextcloud answered 507"));
-        assert_eq!(out.both.unwrap(), ["kept.txt", "twin.txt", "mine.txt", "their file.txt"]);
-        assert_eq!(out.gone, [tmp.join("old.txt")]);
-        assert_eq!(out.downloaded, [cache.join("2").join("their file.txt")]);
+        let pairs = |s: &[ShelfSynced]| s.iter().map(|e| (e.remote.strip_prefix("Ripple Shelf/").unwrap().to_string(), e.path.clone())).collect::<Vec<_>>();
+        let p = |n: &str, path: PathBuf| (n.to_string(), path);
+        let synced = out.synced.unwrap();
+        assert_eq!(pairs(&synced), [
+            p("old.txt", t("old.txt")), p("kept.txt", t("kept.txt")), p("edited.txt", t("edited.txt")),
+            p("mine.txt", t("mine.txt")), p("clash (2).txt", t("clash.txt")), p("twin.txt", t("twin.txt")), p("same (2).txt", t("same.txt")), p("mine (2).txt", t("sub/mine.txt")),
+            p("their file.txt", cache.join("2").join("their file.txt")), p("clash.txt", cache.join("clash.txt")), p("same.txt", cache.join("same.txt")),
+        ]);
+        assert_eq!(synced[2], rec("edited.txt", t("edited.txt")), "the edit sent, its record is up to date");
+        assert_eq!(out.gone, [t("old.txt")]);
+        assert_eq!(out.downloaded, [cache.join("2").join("their file.txt"), cache.join("clash.txt"), cache.join("same.txt")]);
         assert_eq!(std::fs::read_to_string(&out.downloaded[0]).unwrap(), "hello");
         assert_eq!(std::fs::read_to_string(cache.join("their file.txt")).unwrap(), "kept");
-        let first = std::mem::take(&mut *seen.lock().unwrap());
-        let sent: Vec<_> = first.iter().filter(|r| r.0 == "PUT" || r.0 == "DELETE").map(|r| (r.0.as_str(), r.1.as_str(), r.2.as_str())).collect();
-        assert_eq!(sent, [("DELETE", &*format!("{dir}dropped.txt"), ""), ("PUT", &*format!("{dir}big.txt"), "big.txt"), ("PUT", &*format!("{dir}mine.txt"), "mine.txt")]);
+        let sent = |seen: &Mutex<Vec<(String, String, String)>>| {
+            let seen = std::mem::take(&mut *seen.lock().unwrap());
+            seen.into_iter().filter(|r| r.0 == "PUT" || r.0 == "DELETE").map(|r| (r.0, r.1.strip_prefix(dir).map(percent_decode).unwrap_or_default(), r.2)).collect::<Vec<_>>()
+        };
+        let s = |m: &str, n: &str, b: &str| (m.to_string(), n.to_string(), b.to_string());
+        assert_eq!(sent(&seen), [s("DELETE", "dropped.txt", ""), s("PUT", "edited.txt", "edited.txt"), s("PUT", "big.txt", "big.txt"), s("PUT", "mine.txt", "mine.txt"), s("PUT", "clash (2).txt", "clash.txt"), s("PUT", "same (2).txt", "same.txt"), s("PUT", "mine (2).txt", "sub/mine.txt")]);
+        // Next time, as the Island leaves it: only big.txt, still new, and mine.txt, edited since, are sent.
+        std::fs::write(t("mine.txt"), "mine, edited").unwrap();
+        let files: Vec<PathBuf> = files.into_iter().filter(|f| *f != t("old.txt")).chain(out.downloaded).collect();
+        let base: Vec<ShelfSynced> = synced.into_iter().filter(|e| e.path != t("old.txt")).collect();
+        let out = sync_shelf(&nc, &files, &base, &cache);
+        assert_eq!((out.gone, out.downloaded), (Vec::new(), Vec::new()));
+        assert_eq!(pairs(&out.synced.unwrap()), pairs(&base));
+        assert_eq!(sent(&seen), [s("PUT", "mine.txt", "mine, edited"), s("PUT", "big.txt", "big.txt")]);
         // A folder not made yet is made, level by level, and counts as empty.
         let out = sync_shelf(&Nextcloud { shelf_folder: "/A/../B/".into(), ..nc.clone() }, &[], &[], &cache);
-        assert_eq!((out.error, out.both), (None, Some(Vec::new())));
+        assert_eq!((out.error, out.synced), (None, Some(Vec::new())));
         let made: Vec<_> = seen.lock().unwrap().iter().filter(|r| r.0 == "MKCOL").map(|r| r.1.clone()).collect();
         assert_eq!(made, ["/remote.php/dav/files/me/A/", "/remote.php/dav/files/me/A/B/"], "'..' is dropped, not followed");
-        // A delete refused partway stops the sync; old.txt, not yet reached, stays known as synced.
+        // A delete refused stops the sync; x.txt's record, not resolved, stays, and gone.txt, on
+        // neither side any more, is forgotten: a new gone.txt there later isn't taken as removed here.
         let base = serve(move |r| match r.method.as_str() {
             "PROPFIND" => Response { status: 207, headers: vec![], body: format!("<d:multistatus xmlns:d=\"DAV:\"><d:response><d:href>{dir}x.txt</d:href></d:response></d:multistatus>") },
             _ => Response { status: 401, headers: vec![], body: String::new() },
         });
         let nc = Nextcloud { url: base, user: "me".into(), password: "pw".into(), ..Nextcloud::default() };
-        // gone.txt, on neither side any more, is forgotten: a new gone.txt there later isn't taken as removed here.
-        let out = sync_shelf(&nc, &[tmp.join("old.txt")], &["old.txt".into(), "x.txt".into(), "gone.txt".into()], &cache);
+        let out = sync_shelf(&nc, &[t("old.txt")], &[rec("old.txt", t("old.txt")), rec("x.txt", t("x.txt")), rec("gone.txt", t("gone.txt"))], &cache);
         assert_eq!(out.error.as_deref(), Some("Nextcloud refused the user or app password"));
-        assert_eq!((out.both.unwrap(), out.gone), (vec!["x.txt".to_string(), "old.txt".into()], Vec::new()));
+        assert_eq!((pairs(&out.synced.unwrap()), out.gone), (vec![p("old.txt", t("old.txt")), p("x.txt", t("x.txt"))], vec![t("old.txt")]));
         let names = ["a:b", "nul.txt", "COM1", "con", "COM", "console.log", "..", "../x"];
         assert_eq!(names.map(savable), [false, false, false, false, true, true, false, false], "devices, streams and '..' aren't downloaded");
+        assert_eq!(["a.txt", "a", ".env", "a.tar.gz"].map(|n| free_name(n, |n| !n.contains('3'))), ["a (3).txt", "a (3)", ".env (3)", "a.tar (3).gz"]);
         let folder = |f: &str| Nextcloud { shelf_folder: f.into(), ..Nextcloud::default() }.shelf_folder();
         assert_eq!([folder(""), folder(".."), folder(" /./ "), folder("/A/../ B /")], ["Ripple Shelf", "Ripple Shelf", "Ripple Shelf", "A/B"]);
         assert_eq!([in_folder("A/x", "A"), in_folder("A/B/x", "A"), in_folder("AB/x", "A")], [Some("x"), None, None]);
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn the_shelf_cache_holds_only_shelf_files() {
+        let cache = std::env::temp_dir().join(format!("ripple-shelf-cache-{}", std::process::id()));
+        let names = ["on.txt", "off.txt", "2/off.txt", "3/on.txt", "3/off.txt", ".on.txt.ripple-download", "out/in.txt", "out/off.txt"];
+        for n in names {
+            std::fs::create_dir_all(cache.join(n).parent().unwrap()).unwrap();
+            std::fs::write(cache.join(n), n).unwrap();
+        }
+        // out/ is on the Shelf as a folder (an extracted archive): all of it stays.
+        prune_shelf_cache(&cache, &["on.txt", "3/on.txt", "out"].map(|n| cache.join(n)));
+        assert_eq!(names.map(|n| cache.join(n).exists()), [true, false, false, true, false, false, true, true]);
+        assert!(!cache.join("2").exists());
+        std::fs::remove_dir_all(&cache).ok();
     }
 
     #[test]

@@ -6,15 +6,15 @@ use std::path::PathBuf;
 use super::Undo;
 use crate::config::Item;
 use crate::island::Island;
-use crate::nextcloud::{self, Kind, Outcome, ShelfOutcome, adopt, apply, in_folder, sync, sync_shelf};
+use crate::nextcloud::{self, Kind, Outcome, ShelfOutcome, adopt, apply, prune_shelf_cache, sync, sync_shelf};
 
 /// One kind's sync: whether one runs, whether another was asked for meanwhile, and the last error.
 #[derive(Default)]
 pub struct SyncState {
     pub running: bool,
     again: bool,
-    /// Shelf only: names dropped while a sync ran.
-    pub dropped: Vec<String>,
+    /// Shelf only: files dropped while a sync ran.
+    pub dropped: Vec<PathBuf>,
     pub error: Option<String>,
 }
 
@@ -96,55 +96,70 @@ impl Island {
 
     /// Syncs the Shelf with its Nextcloud folder in the background, as `nextcloud_sync` does a kind.
     pub fn nextcloud_shelf_sync(&mut self) {
-        if !self.cfg.nextcloud.enabled() { self.shelf.sync.error = None; return }
-        let (Some(me), Some(dir)) = (self.me.clone(), self.store.dir()) else { return };
-        if self.shelf.sync.running { self.shelf.sync.again = true; return }
+        let enabled = self.cfg.nextcloud.enabled();
+        if self.shelf.sync.running {
+            if enabled { self.shelf.sync.again = true } else { self.shelf.sync.error = None }
+            return;
+        }
+        let Some(cache) = self.shelf_prune() else { return };
+        if !enabled { self.shelf.sync.error = None; return }
+        let Some(me) = self.me.clone() else { return };
         self.shelf.sync.running = true;
         let account = self.cfg.nextcloud.account();
         let nc = self.cfg.nextcloud.clone();
-        let folder = nc.shelf_folder();
         // Another account's folder says nothing of this one's: nothing counts as removed.
-        let base: Vec<String> = if nc.synced_with == account { nc.shelf_synced.iter().filter_map(|e| in_folder(e, &folder)).map(str::to_string).collect() } else { Vec::new() };
+        let base = if nc.synced_with == account { nc.shelf_record.clone() } else { Vec::new() };
         let files = self.cfg.shelf.clone();
-        me.spawn(move || sync_shelf(&nc, &files, &base, &dir.join("Shelf")), move |s, out| s.nextcloud_shelf_synced(&account, &folder, out));
+        me.spawn(move || sync_shelf(&nc, &files, &base, &cache), move |s, out| s.nextcloud_shelf_synced(&account, out));
     }
 
-    /// Files just put on the Shelf (dropped, renamed, compressed, extracted), then a sync. A name
-    /// the sync record knows is a new file now, not one Nextcloud since removed.
-    pub fn shelf_new_files(&mut self, files: &[PathBuf]) {
-        let names: Vec<_> = files.iter().filter_map(|f| f.file_name().map(|n| n.to_string_lossy().into_owned())).collect();
-        self.save(|c| c.nextcloud.shelf_synced.retain(|e| !names.iter().any(|n| e.rsplit('/').next() == Some(n.as_str()))));
-        if self.shelf.sync.running { self.shelf.sync.dropped.extend(names) }
+    /// Puts `files` on the Shelf (dropped, renamed, compressed, extracted) where `place` says, then
+    /// syncs. One not on it before is a new file, even at a path the sync record knows, not one
+    /// Nextcloud since removed. One already on it keeps its record, so an edit is sent over its copy.
+    pub fn shelf_put(&mut self, files: &[PathBuf], place: impl FnOnce(&mut Vec<PathBuf>)) {
+        let fresh: Vec<PathBuf> = files.iter().filter(|f| !self.cfg.shelf.contains(f)).cloned().collect();
+        self.save(|c| {
+            place(&mut c.shelf);
+            c.nextcloud.shelf_record.retain(|e| !fresh.contains(&e.path));
+        });
+        if self.shelf.sync.running { self.shelf.sync.dropped.extend(fresh) }
         self.nextcloud_shelf_sync();
     }
 
-    fn nextcloud_shelf_synced(&mut self, account: &str, folder: &str, out: ShelfOutcome) {
+    fn nextcloud_shelf_synced(&mut self, account: &str, out: ShelfOutcome) {
         self.shelf.sync.running = false;
         let current = self.cfg.nextcloud.account() == account;
         if current { self.shelf.sync.error = out.error }
         let changed = self.shelf.sync.again;
-        // Dropped while it ran: new files whose names this run's record would wrongly mark as synced.
+        // Dropped while it ran: new files this run's record would wrongly mark as synced.
         let dropped = std::mem::take(&mut self.shelf.sync.dropped);
-        if current && let Some(mut both) = out.both {
+        // Only this folder's records: a stale record of another would make its files look removed on a switch back.
+        if current && let Some(mut synced) = out.synced {
             self.save(|c| {
                 adopt(c, account);
-                if changed {
-                    // The Shelf changed while it ran, so a file it found gone may have been dropped
-                    // again: it stays on, and the rerun decides.
-                    for f in &out.gone {
-                        let Some(name) = f.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
-                        both.push(name);
-                    }
-                }
-                both.retain(|n| !dropped.contains(n));
+                synced.retain(|e| !dropped.contains(&e.path));
+                // The Shelf changed while it ran, so a file it found gone may have been dropped
+                // again: it stays on, with its record, and the rerun decides.
                 if !changed {
                     c.shelf.retain(|f| !out.gone.contains(f));
+                    synced.retain(|e| !out.gone.contains(&e.path));
                 }
                 for f in out.downloaded { if !c.shelf.contains(&f) { c.shelf.push(f) } }
-                // Only this folder's: a stale record of another would make its files look removed on a switch back.
-                c.nextcloud.shelf_synced = both.into_iter().map(|n| format!("{folder}/{n}")).collect();
+                c.nextcloud.shelf_record = synced;
             });
         }
         if std::mem::take(&mut self.shelf.sync.again) && current { self.nextcloud_shelf_sync() }
+        else { self.shelf_prune(); }
+    }
+
+    /// Empties the Shelf's download cache of files that left the Shelf, then gives its folder.
+    /// Call it only while no sync runs. Files Undo can bring back stay until it can't, and
+    /// nothing goes while a file job may be writing its result there.
+    fn shelf_prune(&self) -> Option<PathBuf> {
+        let cache = self.store.dir()?.join("Shelf");
+        let mut keep = self.cfg.shelf.clone();
+        if let Some(Undo::Shelf(files)) = &self.undo { keep.extend_from_slice(files) }
+        if self.shelf.jobs == 0 { prune_shelf_cache(&cache, &keep) }
+        Some(cache)
     }
 }

@@ -31,6 +31,9 @@ pub struct Shelf {
     pub dropping: bool,
     /// A drag started elsewhere on the desktop opened the Shelf; it rests when the drag ends.
     pub desktop_drag: bool,
+    /// File jobs running. Each writes beside its source, maybe in the download cache, and its
+    /// result joins the Shelf only when it ends.
+    pub jobs: usize,
 }
 
 fn close_menu(s: &mut Island) {
@@ -40,23 +43,26 @@ fn close_menu(s: &mut Island) {
 
 /// Swaps `old` for `new` in place on the Shelf, or puts `new` on top when `old` stays.
 fn shelve(s: &mut Island, old: Option<&Path>, new: PathBuf) {
-    s.save(|c| {
-        c.shelf.retain(|f| *f != new);
-        match old.and_then(|o| c.shelf.iter().position(|f| f == o)) {
-            Some(i) => c.shelf[i] = new.clone(),
-            None => c.shelf.insert(0, new.clone()),
+    s.shelf_put(&[new.clone()], |shelf| {
+        shelf.retain(|f| *f != new);
+        match old.and_then(|o| shelf.iter().position(|f| f == o)) {
+            Some(i) => shelf[i] = new,
+            None => shelf.insert(0, new),
         }
     });
-    s.shelf_new_files(&[new]);
 }
 
 /// Runs a blocking file job off the UI thread; its result goes on top of the Shelf.
 fn job(s: &mut Island, busy: &str, work: impl FnOnce() -> io::Result<PathBuf> + Send + 'static) {
     let Some(me) = s.me.clone() else { return };
     s.shelf.status = busy.into();
-    me.spawn(work, |s, out| match out {
-        Ok(path) => { s.shelf.status.clear(); shelve(s, None, path) }
-        Err(e) => s.shelf.status = e.to_string(),
+    s.shelf.jobs += 1;
+    me.spawn(work, |s, out| {
+        s.shelf.jobs -= 1;
+        match out {
+            Ok(path) => { s.shelf.status.clear(); shelve(s, None, path) }
+            Err(e) => s.shelf.status = e.to_string(),
+        }
     });
 }
 
