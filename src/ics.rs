@@ -1,8 +1,12 @@
 //! iCalendar text: reading and writing the to-dos and events Ripple keeps as one line of text
-//! each (`task::Task`, and `YYYY-MM-DD [HH:MM ]title` for events), and editing a calendar
-//! object in place so what Ripple doesn't show survives.
+//! each (`task::Task`, and `YYYY-MM-DD [HH:MM ]title` plus its `Schedule` for events), and
+//! editing a calendar object in place so what Ripple doesn't show survives.
 
-use crate::date::days_from_civil;
+use std::fmt;
+
+use crate::date::{add_days, days_from_civil, parse_ymd};
+
+type Date = (i32, u32, u32);
 use crate::task::{Every, Task};
 
 /// The calendar object with its first `comp`'s properties named in `drop` taken out and `add`
@@ -84,10 +88,7 @@ pub(crate) fn edited_event(ics: &str, text: &str) -> Option<String> {
     if (oday, otime) != (day, time) {
         // Ripple shows a series once, on its first day: moving that would move every occurrence.
         if property(ics, "VEVENT", "RRULE").is_some() || property(ics, "VEVENT", "RECURRENCE-ID").is_some() { return None }
-        // DTEND, or DURATION's days and hours; an all-day event without either lasts a day.
-        let length = property(ics, "VEVENT", "DTEND").and_then(|(_, v)| Some(minutes(ics_time(&v)?) - minutes(old_start)))
-            .or_else(|| property(ics, "VEVENT", "DURATION").and_then(|(_, v)| duration(&v)))
-            .or(otime.is_none().then_some(1440));
+        let length = length(ics, old_start);
         let timed = time.is_some() && otime.is_some();
         let tz = start.0.split(';').find(|p| p.to_ascii_uppercase().starts_with("TZID=")).filter(|_| timed && !start.1.ends_with('Z'));
         let params = tz.map_or(String::new(), |tz| format!(";{tz}"));
@@ -110,6 +111,14 @@ pub(crate) fn edited_event(ics: &str, text: &str) -> Option<String> {
         }
     }
     Some(rewrite(ics, "VEVENT", &drop, &add))
+}
+
+/// An event's length in minutes from its `start`: DTEND, or DURATION's days and hours; an
+/// all-day event without either lasts a day.
+fn length(ics: &str, start: ((i32, u32, u32), Option<(u32, u32)>)) -> Option<i64> {
+    property(ics, "VEVENT", "DTEND").and_then(|(_, v)| Some(minutes(ics_time(&v)?) - minutes(start)))
+        .or_else(|| property(ics, "VEVENT", "DURATION").and_then(|(_, v)| duration(&v)))
+        .or(start.1.is_none().then_some(1440))
 }
 
 /// A DURATION's length in minutes: weeks, days, hours and minutes (`P1DT2H`, `PT45M`).
@@ -254,40 +263,178 @@ pub(crate) fn completed(ics: &str, stamp: &str) -> String {
     out
 }
 
-/// An event's day and title: its text is `YYYY-MM-DD title`, where the title starts with the
-/// time (`HH:MM`) when the event has one.
-pub fn event_day(text: &str) -> Option<((i32, u32, u32), &str)> {
-    let (date, title) = text.split_once(' ')?;
-    Some((crate::date::parse_ymd(date)?, title))
+/// When an event happens past its first day: the last words of its text, `until:YYYY-MM-DD`
+/// for its last day, `repeat:RRULE`, `skip:YYYY-MM-DD,…` for the starts its rule skips and
+/// `also:YYYY-MM-DD,…` for the starts it adds.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Schedule {
+    /// The first occurrence's last day, when it runs past its first.
+    pub until: Option<Date>,
+    /// The RRULE value, its UNTIL a day on this clock.
+    pub repeat: Option<String>,
+    pub skip: Vec<Date>,
+    /// Starts besides the rule's: RDATEs, and occurrences moved to another day.
+    pub also: Vec<Date>,
 }
 
-/// Every event of an ICS file, as events' texts, from `since` (`YYYY-MM-DD`) on.
+impl Schedule {
+    /// The title without its schedule words, and the schedule they give.
+    fn split(title: &str) -> (&str, Schedule) {
+        let (mut rest, mut schedule) = (title, Schedule::default());
+        // From the end: a word that reads as no setting is the title's.
+        while let Some((head, word)) = rest.rsplit_once(' ') {
+            let set = if let Some(v) = word.strip_prefix("until:") { parse_ymd(v).map(|d| schedule.until = Some(d)) }
+                else if let Some(v) = word.strip_prefix("repeat:") { (!v.is_empty()).then(|| schedule.repeat = Some(v.to_string())) }
+                else if let Some(v) = word.strip_prefix("skip:") { v.split(',').map(parse_ymd).collect::<Option<Vec<_>>>().map(|d| schedule.skip = d) }
+                else if let Some(v) = word.strip_prefix("also:") { v.split(',').map(parse_ymd).collect::<Option<Vec<_>>>().map(|d| schedule.also = d) }
+                else { None };
+            if set.is_none() { break }
+            rest = head;
+        }
+        (rest, schedule)
+    }
+
+    /// Moved `days` later, as its event is.
+    pub fn moved(mut self, days: i64) -> Schedule {
+        self.until = self.until.map(|d| add_days(d, days));
+        self
+    }
+}
+
+/// The schedule's words, each after a space, as an event's text ends.
+impl fmt::Display for Schedule {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let ymd = |(y, m, d): Date| format!("{y:04}-{m:02}-{d:02}");
+        if let Some(d) = self.until { write!(f, " until:{}", ymd(d))? }
+        if let Some(r) = &self.repeat { write!(f, " repeat:{r}")? }
+        let days = |ds: &[Date]| ds.iter().map(|&d| ymd(d)).collect::<Vec<_>>().join(",");
+        if !self.skip.is_empty() { write!(f, " skip:{}", days(&self.skip))? }
+        if !self.also.is_empty() { write!(f, " also:{}", days(&self.also))? }
+        Ok(())
+    }
+}
+
+/// An event's first day, title and schedule: its text is `YYYY-MM-DD title`, where the title
+/// starts with the time (`HH:MM`) when the event has one, then the schedule's words.
+pub fn event_parts(text: &str) -> Option<(Date, &str, Schedule)> {
+    let (date, title) = text.split_once(' ')?;
+    let (title, schedule) = Schedule::split(title);
+    Some((parse_ymd(date)?, title, schedule))
+}
+
+/// An event's first day and title.
+pub fn event_day(text: &str) -> Option<(Date, &str)> {
+    event_parts(text).map(|(day, title, _)| (day, title))
+}
+
+/// The days from `from` to `to` an event's occurrences start on, in order. A rule `recur`
+/// can't follow starts on its first day only.
+pub fn event_starts(text: &str, from: Date, to: Date) -> Vec<Date> {
+    let Some((first, _, schedule)) = event_parts(text) else { return Vec::new() };
+    let mut starts = schedule.repeat.as_deref().and_then(|r| crate::recur::starts(r, first, to)).unwrap_or_else(|| vec![first]);
+    starts.extend(schedule.also.iter().copied());
+    starts.retain(|d| (from..=to).contains(d) && !schedule.skip.contains(d));
+    starts.sort_unstable();
+    starts.dedup();
+    starts
+}
+
+/// The days from `from` to `to` an event's text covers: each day of each occurrence.
+pub fn event_days(text: &str, from: Date, to: Date) -> Vec<Date> {
+    let Some((first, _, schedule)) = event_parts(text) else { return Vec::new() };
+    let day = |d: Date| days_from_civil(d.0, d.1, d.2);
+    let len = schedule.until.map_or(0, |u| (day(u) - day(first)).max(0));
+    let (lo, hi) = (day(from), day(to));
+    let mut days: Vec<i64> = event_starts(text, add_days(from, -len), to).into_iter()
+        .flat_map(|s| (day(s)..=day(s) + len).filter(|d| (lo..=hi).contains(d)))
+        .collect();
+    days.sort_unstable();
+    days.dedup();
+    days.into_iter().map(|d| add_days((1970, 1, 1), d)).collect()
+}
+
+/// Whether an event may still be on `day` or after: it repeats, or an occurrence it names ends then or later.
+pub fn event_reaches(text: &str, day: Date) -> bool {
+    event_parts(text).is_some_and(|(first, _, s)| s.repeat.is_some() || s.until.unwrap_or(first) >= day || s.also.iter().any(|d| *d >= day))
+}
+
+/// Every event of an ICS file, as events' texts, that reaches `since` (`YYYY-MM-DD`). An
+/// occurrence changed on its own is an event of its own, so its series skips that start.
 pub fn feed_events(ics: &str, since: &str) -> Vec<String> {
-    let mut events: Vec<String> = ics.split("BEGIN:VEVENT").skip(1).filter_map(|e| event(&format!("BEGIN:VEVENT{e}"))).filter(|t| t.as_str() >= since).collect();
+    let Some(since) = parse_ymd(since) else { return Vec::new() };
+    let objects: Vec<String> = ics.split("BEGIN:VEVENT").skip(1).map(|e| format!("BEGIN:VEVENT{e}")).collect();
+    let changed: Vec<(String, Date)> = objects.iter().filter_map(|e| {
+        let uid = property(e, "VEVENT", "UID")?.1;
+        Some((uid, ics_time(&property(e, "VEVENT", "RECURRENCE-ID")?.1)?.0))
+    }).collect();
+    let mut events: Vec<String> = objects.iter().filter_map(|e| {
+        let uid = property(e, "VEVENT", "UID").map(|p| p.1);
+        let mine: Vec<Date> = changed.iter().filter(|(u, _)| Some(u) == uid.as_ref()).map(|c| c.1).collect();
+        let own_change = property(e, "VEVENT", "RECURRENCE-ID").is_some();
+        event_with(e, if own_change { &[] } else { &mine }, &[])
+    }).filter(|t| event_reaches(t, since)).collect();
     events.sort();
     events
 }
 
-/// The calendar object's first event as an event's text, unless it was cancelled.
-/// shortcut: a recurring event shows on its first day only; expand RRULEs if people ask.
+/// The calendar object's first event as an event's text, unless it was cancelled. Its series'
+/// occurrences changed on their own, later in the object, change its starts: a cancelled one is
+/// skipped, and one moved to another day starts there, with the series' title and time.
 pub(crate) fn event(ics: &str) -> Option<String> {
-    let (mut summary, mut start, mut open) = (String::new(), None, true);
+    let (mut skip, mut also) = (Vec::new(), Vec::new());
+    for e in ics.split("BEGIN:VEVENT").skip(2).map(|e| format!("BEGIN:VEVENT{e}")) {
+        let day = |name: &str| property(&e, "VEVENT", name).and_then(|(_, v)| Some(ics_time(&v)?.0));
+        let Some(was) = day("RECURRENCE-ID") else { continue };
+        let cancelled = property(&e, "VEVENT", "STATUS").is_some_and(|(_, v)| v.trim().eq_ignore_ascii_case("CANCELLED"));
+        match day("DTSTART").filter(|now| *now != was) {
+            _ if cancelled => skip.push(was),
+            Some(now) => { skip.push(was); also.push(now) }
+            None => {}
+        }
+    }
+    event_with(ics, &skip, &also)
+}
+
+/// `event` without the rest of its object: its series also skips the starts `more_skip` and
+/// adds `more_also`.
+fn event_with(ics: &str, more_skip: &[Date], more_also: &[Date]) -> Option<String> {
+    let (mut summary, mut start, mut open, mut repeat, mut skip, mut also) = (String::new(), None, true, None, Vec::new(), Vec::new());
     for (name, _, value) in props(ics, "VEVENT") {
         let value = value.as_str();
         match name.as_str() {
             "SUMMARY" => summary = unescape_text(value),
             "DTSTART" => start = Some(value.trim().to_string()),
             "STATUS" => open = !value.trim().eq_ignore_ascii_case("CANCELLED"),
+            "RRULE" => repeat = Some(value.trim().to_string()),
+            "EXDATE" => skip.extend(value.split(',').filter_map(|v| Some(ics_time(v)?.0))),
+            "RDATE" => also.extend(value.split(',').filter_map(|v| Some(ics_time(v)?.0))),
             _ => {}
         }
     }
-    let ((y, m, d), time) = ics_time(&start?)?;
+    let start = ics_time(&start?)?;
+    let ((y, m, d), time) = start;
     let summary = if summary.trim().is_empty() { "Untitled".to_string() } else { summary };
+    // The day of its last minute, so one ending at midnight ends the day before.
+    let until = length(ics, start).filter(|l| *l > 0).map(|l| add_days((1970, 1, 1), (minutes(start) + l - 1).div_euclid(1440))).filter(|u| *u > (y, m, d));
+    // Skipped and added starts matter only to a series.
+    let series = repeat.is_some() || !also.is_empty();
+    for (days, more) in [(&mut skip, more_skip), (&mut also, more_also)] {
+        if series { days.extend(more); days.sort_unstable(); days.dedup() } else { days.clear() }
+    }
+    let schedule = Schedule { until, repeat: repeat.map(|r| local_until(&r)), skip, also };
     let text = match time {
-        None => format!("{y:04}-{m:02}-{d:02} {summary}"),
-        Some((h, min)) => format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02} {summary}"),
+        None => format!("{y:04}-{m:02}-{d:02} {summary}{schedule}"),
+        Some((h, min)) => format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02} {summary}{schedule}"),
     };
     open.then_some(text)
+}
+
+/// An RRULE with its UNTIL as a day on this clock, as `recur` reads it.
+fn local_until(rule: &str) -> String {
+    rule.split(';').map(|part| match part.split_once('=') {
+        Some((k, v)) if k.eq_ignore_ascii_case("UNTIL") => ics_time(v).map_or(part.to_string(), |((y, m, d), _)| format!("UNTIL={y:04}{m:02}{d:02}")),
+        _ => part.to_string(),
+    }).collect::<Vec<_>>().join(";")
 }
 
 /// An event on `day`: at the title's leading `HH:MM`, on this clock, else all day. `event` reads
@@ -335,6 +482,38 @@ mod tests {
     fn a_feed_lists_its_events_from_a_day_on() {
         let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20260105\r\nSUMMARY:Dentist\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20260102T093000\r\nSUMMARY:Stand\r\n up\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20250101T100000\r\nSUMMARY:Old\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART:20260103T100000\r\nSUMMARY:Off\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
         assert_eq!(feed_events(ics, "2026-01-01"), ["2026-01-02 09:30 Standup", "2026-01-05 Dentist"]);
+    }
+
+    #[test]
+    fn spans_and_series_read_into_their_texts_and_cover_their_days() {
+        let ics = "BEGIN:VCALENDAR\r\n BEGIN:VEVENT\r\nUID:gym\r\nDTSTART:20251204T080000\r\nDTEND:20251204T090000\r\nRRULE:FREQ=WEEKLY;BYDAY=TH\r\nEXDATE:20251225T080000\r\nSUMMARY:Gym\r\nEND:VEVENT\r\n BEGIN:VEVENT\r\nUID:gym\r\nRECURRENCE-ID:20260108T080000\r\nDTSTART:20260109T080000\r\nSUMMARY:Gym\r\nEND:VEVENT\r\n BEGIN:VEVENT\r\nUID:ski\r\nDTSTART;VALUE=DATE:20251230\r\nDTEND;VALUE=DATE:20260103\r\nSUMMARY:Ski trip\r\nEND:VEVENT\r\n BEGIN:VEVENT\r\nUID:late\r\nDTSTART:20251231T220000\r\nDURATION:PT3H\r\nSUMMARY:Party\r\nEND:VEVENT\r\n BEGIN:VEVENT\r\nUID:old\r\nDTSTART;VALUE=DATE:20250101\r\nSUMMARY:Gone\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let texts = feed_events(ics, "2025-12-01");
+        assert_eq!(texts, [
+            "2025-12-04 08:00 Gym repeat:FREQ=WEEKLY;BYDAY=TH skip:2025-12-25,2026-01-08",
+            "2025-12-30 Ski trip until:2026-01-02",
+            "2025-12-31 22:00 Party until:2026-01-01",
+            "2026-01-09 08:00 Gym",
+        ], "a moved occurrence is skipped in its series");
+        let days = |t: &str| event_days(t, (2025, 12, 18), (2026, 1, 16)).into_iter().map(|(_, m, d)| format!("{m}/{d}")).collect::<Vec<_>>();
+        assert_eq!(days(&texts[0]), ["12/18", "1/1", "1/15"]);
+        assert_eq!(days(&texts[1]), ["12/30", "12/31", "1/1", "1/2"]);
+        assert_eq!(event_day(&texts[1]), Some(((2025, 12, 30), "Ski trip")), "the schedule isn't the title");
+        assert!(event_reaches(&texts[0], (2030, 1, 1)) && event_reaches(&texts[1], (2026, 1, 2)) && !event_reaches(&texts[1], (2026, 1, 3)));
+        assert!(!event("BEGIN:VEVENT\r\nDTSTART:20260101T220000\r\nDTEND:20260102T000000\r\nSUMMARY:X\r\nEND:VEVENT").unwrap().contains("until:"), "one ending at midnight ends that day");
+        let until = event("BEGIN:VEVENT\r\nDTSTART:20260101T000000Z\r\nRRULE:FREQ=DAILY;UNTIL=20260103T000000Z\r\nSUMMARY:X\r\nEND:VEVENT").unwrap();
+        assert!(until.contains("repeat:FREQ=DAILY;UNTIL=202601"), "UNTIL becomes a day on this clock: {until}");
+        assert_eq!(event_days("2026-01-01 Odd repeat:FREQ=HOURLY", (2026, 1, 1), (2026, 1, 9)), [(2026, 1, 1)], "a rule it can't follow shows once");
+        assert_eq!(event_day("2026-01-01 Read until:later"), Some(((2026, 1, 1), "Read until:later")), "what isn't a setting stays in the title");
+        let object = "BEGIN:VCALENDAR\r\n\
+            BEGIN:VEVENT\r\nUID:gym\r\nDTSTART:20260101T080000\r\nRRULE:FREQ=WEEKLY\r\nRDATE:20260103T080000\r\nSUMMARY:Gym\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:gym\r\nRECURRENCE-ID:20260108T080000\r\nDTSTART:20260109T080000\r\nSUMMARY:Gym\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:gym\r\nRECURRENCE-ID:20260115T080000\r\nDTSTART:20260115T080000\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:gym\r\nRECURRENCE-ID:20260122T080000\r\nDTSTART:20260122T100000\r\nSUMMARY:Gym later\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let series = event(object).unwrap();
+        assert_eq!(series, "2026-01-01 08:00 Gym repeat:FREQ=WEEKLY skip:2026-01-08,2026-01-15 also:2026-01-03,2026-01-09", "a moved occurrence starts on its new day; a cancelled one and one moved within its day don't change it");
+        assert_eq!(event_starts(&series, (2026, 1, 1), (2026, 1, 22)), [(2026, 1, 1), (2026, 1, 3), (2026, 1, 9), (2026, 1, 22)]);
+        let schedule = Schedule { until: Some((2026, 1, 3)), ..Schedule::default() };
+        assert_eq!(schedule.moved(2).to_string(), " until:2026-01-05");
     }
 
     #[test]

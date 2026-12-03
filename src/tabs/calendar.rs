@@ -11,7 +11,7 @@ use crate::config::{Item, Tab};
 use crate::icons;
 use crate::date::{days_in, format_date, shift_month, weekday};
 use crate::island::Island;
-use crate::ics::{event_day, feed_events, leading_time, meeting_link};
+use crate::ics::{event_day, event_days, event_parts, event_starts, feed_events, leading_time, meeting_link};
 use crate::nextcloud::Kind;
 use crate::reminders::{Reminder, Source};
 
@@ -62,16 +62,21 @@ const EVENT_GRACE: i64 = 15;
 
 /// The timed events to alert now (`now` and `lead` in minutes, since 1970 on this clock): those
 /// starting within `lead` minutes, or that started up to `EVENT_GRACE` minutes ago, and not in
-/// `alerted`. Each is its id for `alerted`, its title, and its meeting link.
+/// `alerted`. A repeating event alerts before each occurrence. Each is its id for `alerted`, its
+/// title, and its meeting link.
 pub fn due_events(events: &[Item], now: i64, lead: i64, alerted: &[String]) -> Vec<(String, String, Option<String>)> {
-    events.iter().filter_map(|e| {
-        let ((y, m, d), title) = event_day(&e.text)?;
-        let (Some((h, min)), rest) = leading_time(title) else { return None };
-        let start = crate::date::days_from_civil(y, m, d) * 1440 + i64::from(h * 60 + min);
-        let id = format!("{start} {rest}");
-        if !(start - lead..=start + EVENT_GRACE).contains(&now) || alerted.contains(&id) { return None }
-        let (link, title) = meeting_link(rest);
-        Some((id, if title.is_empty() { "Meeting".into() } else { title }, link))
+    let day = |minute: i64| crate::date::add_days((1970, 1, 1), minute.div_euclid(1440));
+    let (from, to) = (day(now - EVENT_GRACE), day(now + lead));
+    events.iter().flat_map(|e| {
+        let Some((_, title)) = event_day(&e.text) else { return Vec::new() };
+        let (Some((h, min)), rest) = leading_time(title) else { return Vec::new() };
+        event_starts(&e.text, from, to).into_iter().filter_map(|(y, m, d)| {
+            let start = crate::date::days_from_civil(y, m, d) * 1440 + i64::from(h * 60 + min);
+            let id = format!("{start} {rest}");
+            if !(start - lead..=start + EVENT_GRACE).contains(&now) || alerted.contains(&id) { return None }
+            let (link, title) = meeting_link(rest);
+            Some((id, if title.is_empty() { "Meeting".into() } else { title }, link))
+        }).collect()
     }).collect()
 }
 
@@ -98,7 +103,9 @@ impl Island {
     /// Whether the event a reminder `id` names may still alert: there, and not over
     /// `EVENT_GRACE` minutes past its start, whatever the lead is now.
     pub fn event_due(&self, id: &str) -> bool {
-        due_events(&self.cfg.events, this_minute(), i64::MAX / 2, &[]).iter().any(|d| d.0 == id)
+        // Its id starts with its start minute: a lead reaching it finds it, if it is still there.
+        let (now, Some(start)) = (this_minute(), id.split(' ').next().and_then(|m| m.parse::<i64>().ok())) else { return false };
+        due_events(&self.cfg.events, now, (start - now).max(0), &[]).iter().any(|d| d.0 == id)
     }
 }
 
@@ -108,21 +115,35 @@ fn this_minute() -> i64 {
     crate::date::days_from_civil(t.year, t.month, t.day) * 1440 + i64::from(t.hour * 60 + t.minute)
 }
 
-/// Adds the typed event on the picked day, or saves the one being edited there.
+/// Adds the typed event on the picked day, or saves the one being edited. An edited event picked
+/// on a day it covers keeps its first day and schedule; picked on another, it moves there.
 fn add_event(s: &mut Island, _: &mut Tx) {
     let title = s.calendar.event.text.trim().to_string();
     if title.is_empty() { return }
-    let (y, m, d) = s.calendar.day.unwrap_or(s.today);
-    let text = format!("{y:04}-{m:02}-{d:02} {title}");
+    let picked = s.calendar.day.unwrap_or(s.today);
     let editing = s.calendar.editing.take();
+    let old = editing.and_then(|key| s.cfg.events.iter().find(|e| e.key == key)).map(|e| e.text.as_str());
+    let ((y, m, d), schedule) = match old.and_then(|t| Some((t, event_parts(t)?))) {
+        Some((t, (first, _, schedule))) if !event_days(t, picked, picked).is_empty() => (first, schedule),
+        Some((_, (first, _, schedule))) => {
+            let days = |(y, m, d): (i32, u32, u32)| crate::date::days_from_civil(y, m, d);
+            (picked, schedule.moved(days(picked) - days(first)))
+        }
+        None => (picked, Default::default()),
+    };
+    let text = format!("{y:04}-{m:02}-{d:02} {title}{schedule}");
     s.calendar.event.clear();
     s.save_item(Kind::Events, editing, text);
 }
 
+/// Edits an event on the picked day if it covers it, else on its first day.
 fn start_edit(s: &mut Island, key: u64) {
-    let Some((day, title)) = s.cfg.events.iter().find(|e| e.key == key).and_then(|e| event_day(&e.text)) else { return };
+    let Some(text) = s.cfg.events.iter().find(|e| e.key == key).map(|e| e.text.clone()) else { return };
+    let Some((first, title)) = event_day(&text) else { return };
+    let picked = s.calendar.day.unwrap_or(s.today);
     s.calendar.event.replace_text(title.to_string());
     s.calendar.event.focused = true;
+    let day = if event_days(&text, picked, picked).is_empty() { first } else { picked };
     (s.calendar.editing, s.calendar.day) = (Some(key), Some(day));
 }
 
@@ -154,7 +175,8 @@ fn all_events(s: &Island) -> impl Iterator<Item = (Option<u64>, &str)> {
 impl Island {
     /// A day's events, own and the links', by title, so timed ones (`HH:MM title`) run in order.
     pub fn events_on(&self, day: (i32, u32, u32)) -> Vec<(Option<u64>, &str)> {
-        let mut events: Vec<_> = all_events(self).filter_map(|(key, text)| event_day(text).filter(|(d, _)| *d == day).map(|(_, title)| (key, title))).collect();
+        let mut events: Vec<_> = all_events(self).filter(|(_, text)| !event_days(text, day, day).is_empty())
+            .filter_map(|(key, text)| event_day(text).map(|(_, title)| (key, title))).collect();
         events.sort_by_key(|e| e.1);
         events
     }
@@ -188,8 +210,9 @@ pub fn view(s: &Island) -> El {
     // Six weeks always, so the Island keeps one height; days of the months around are dimmed.
     let first = weekday(year, month, 1) as i32;
     let picked = s.calendar.day.unwrap_or(s.today);
-    let busy_days: Vec<_> = all_events(s).filter_map(|(_, t)| Some(event_day(t)?.0)).collect();
     let (py, pm) = shift_month(year, month, -1);
+    let grid_first = crate::date::add_days((year, month, 1), -i64::from(first));
+    let busy_days: Vec<_> = all_events(s).flat_map(|(_, t)| event_days(t, grid_first, crate::date::add_days(grid_first, 41))).collect();
     let (len, prev_len) = (days_in(year, month) as i32, days_in(py, pm) as i32);
     let mut grid = col().key(format!("calendar-grid-{year}-{month}")).role("group").label(format!("{} {year}", MONTHS[month as usize - 1]))
         .w_full().gap(2.0).transition(Transition::opacity());
@@ -294,6 +317,10 @@ mod tests {
         assert_eq!((next[0].1.as_str(), next[0].2.as_deref()), ("Meeting", Some("https://meet.example.com/x")), "a link-only title");
         let http = super::due_events(&events, start + 1440 + 30, 0, &[]);
         assert_eq!((http[0].1.as_str(), http[0].2.as_deref()), ("Sync http://meet.example.com/y", None), "no Join for http");
+        let weekly = [Item::new("2025-12-04 09:30 Gym repeat:FREQ=WEEKLY;BYDAY=TH")];
+        let due = super::due_events(&weekly, start - 10, 10, &[]);
+        assert_eq!((due.len(), due[0].0.clone()), (1, format!("{start} Gym")), "a repeating event alerts before each occurrence");
+        assert!(super::due_events(&weekly, start + 1440 - 10, 10, &[]).is_empty(), "not on a day it skips");
     }
 
     #[test]
@@ -313,5 +340,28 @@ mod tests {
         super::add_event(&mut s, &mut rune::Tx::default());
         assert_eq!((s.cfg.events[0].text.as_str(), s.cfg.events[0].key), ("2026-01-01 New", synced_key));
         assert!(s.cfg.events[0].remote.is_some() && s.cfg.nextcloud.deleted_events.is_empty(), "it keeps its link, so sync writes over it");
+    }
+
+    #[test]
+    fn spanning_and_repeating_events_show_on_each_of_their_days() {
+        let trip = Item::new("2026-01-01 Trip until:2026-01-03");
+        let key = trip.key;
+        let mut s = Island::new(Store::memory(Config { events: vec![trip], ..Config::default() }), Vec::new());
+        s.calendar.feed_events = vec!["2025-12-04 08:00 Gym repeat:FREQ=WEEKLY;BYDAY=TH".into()];
+        assert_eq!(s.events_on((2026, 1, 1)), [(None, "08:00 Gym"), (Some(key), "Trip")]);
+        assert_eq!(s.events_on((2026, 1, 3)), [(Some(key), "Trip")]);
+        assert!(s.events_on((2026, 1, 4)).is_empty());
+        // Edited on its second day, it keeps its first day and length.
+        s.calendar.day = Some((2026, 1, 2));
+        super::start_edit(&mut s, key);
+        assert_eq!((s.calendar.event.text.as_str(), s.calendar.day), ("Trip", Some((2026, 1, 2))));
+        s.calendar.event.replace_text("Ski trip");
+        super::add_event(&mut s, &mut rune::Tx::default());
+        assert_eq!(s.cfg.events[0].text, "2026-01-01 Ski trip until:2026-01-03");
+        // Moved to a day it doesn't cover, it keeps its length.
+        super::start_edit(&mut s, key);
+        s.calendar.day = Some((2026, 1, 10));
+        super::add_event(&mut s, &mut rune::Tx::default());
+        assert_eq!(s.cfg.events[0].text, "2026-01-10 Ski trip until:2026-01-12");
     }
 }

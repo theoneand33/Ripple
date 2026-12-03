@@ -24,6 +24,7 @@ mod paths;
 mod pick;
 mod platform;
 mod plugins;
+mod recur;
 mod reminders;
 mod settings;
 mod stocks;
@@ -178,7 +179,7 @@ fn island_spec() -> AppSpec<Island> {
                 s.mode = Mode::Large;
                 s.tab = Tab::Calendar;
                 s.cfg.events = vec![config::Item::new("2026-01-01 09:30 Standup")];
-                s.calendar.feed_events = vec!["2026-01-01 12:00 Lunch (Google)".into(), "2026-01-01 Public holiday".into()];
+                s.calendar.feed_events = ["2025-12-04 08:00 Gym repeat:FREQ=WEEKLY;BYDAY=TH", "2025-12-30 Ski trip until:2026-01-02", "2026-01-01 12:00 Lunch (Google)"].map(String::from).into();
             }),
             ("calendar-edit", |s| {
                 s.mode = Mode::Large;
