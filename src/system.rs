@@ -266,16 +266,17 @@ fn players(out: &str) -> Vec<Vec<&str>> {
     out.lines().map(|l| l.split("||").collect::<Vec<_>>()).filter(|p| p.len() >= 5 && !p[2].trim().is_empty()).collect()
 }
 
-/// The player to show: `prefer` while it plays or is paused, else the first one playing, else
+/// The player to show: `prefer` while it plays, or is paused with nothing else playing, else the first one playing, else
 /// the first paused one, else any. `playerctl` alone takes the first player, often an idle tab.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 fn pick_player<'a>(players: &'a [Vec<&'a str>], prefer: &str) -> Option<&'a Vec<&'a str>> {
     let status = |want: &str| players.iter().find(|p| p[1].eq_ignore_ascii_case(want));
-    players.iter().find(|p| !prefer.is_empty() && p[0] == prefer && !p[1].eq_ignore_ascii_case("stopped"))
+    let paused_alone = |p: &&Vec<&str>| p[1].eq_ignore_ascii_case("paused") && status("playing").is_none();
+    players.iter().find(|p| !prefer.is_empty() && p[0] == prefer && (p[1].eq_ignore_ascii_case("playing") || paused_alone(p)))
         .or_else(|| status("playing")).or_else(|| status("paused")).or_else(|| players.first())
 }
 
-/// What plays now: in `prefer` (a `Track::player`) when it still plays or is paused.
+/// What plays now: in `prefer` (a `Track::player`) while it plays, or is paused with nothing else playing.
 #[cfg(target_os = "linux")]
 pub fn media(prefer: &str) -> Option<Track> {
     let out = playerctl_all()?;
@@ -316,9 +317,9 @@ if spotifyRunning and musicRunning then
     try
         tell application "Spotify" to set spotifyState to player state as string
         tell application "Music" to set musicState to player state as string
-        if "{prefer}" is "Music" and musicState is not "stopped" then
+        if "{prefer}" is "Music" and (musicState is "playing" or (musicState is "paused" and spotifyState is not "playing")) then
             set spotifyRunning to false
-        else if "{prefer}" is "Spotify" and spotifyState is not "stopped" then
+        else if "{prefer}" is "Spotify" and (spotifyState is "playing" or (spotifyState is "paused" and musicState is not "playing")) then
             set musicRunning to false
         else if musicState is "playing" and spotifyState is not "playing" then
             set spotifyRunning to false
@@ -395,11 +396,11 @@ end if"#;
 }
 
 /// PowerShell that sets `$session` to the media session the Island shows: `prefer`'s (an app id)
-/// while it plays or is paused, else one playing, else Windows' current one; and `$playing` to
+/// while it plays, or is paused with nothing else playing, else one playing, else Windows' current one; and `$playing` to
 /// the ids of those playing.
 #[cfg(windows)]
 fn windows_session(prefer: &str) -> String {
-    format!("Add-Type -AssemblyName System.Runtime.WindowsRuntime; $manager = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]::RequestAsync().GetAwaiter().GetResult(); $sessions = @($manager.GetSessions()); $playing = @($sessions | Where-Object {{ $_.GetPlaybackInfo().PlaybackStatus -eq 'Playing' }}); $session = $sessions | Where-Object {{ $_.SourceAppUserModelId -eq '{}' -and @('Playing', 'Paused') -contains \"$($_.GetPlaybackInfo().PlaybackStatus)\" }} | Select-Object -First 1; if (-not $session) {{ $session = $playing | Select-Object -First 1 }}; if (-not $session) {{ $session = $manager.GetCurrentSession() }}; ", ps_quote(prefer))
+    format!("Add-Type -AssemblyName System.Runtime.WindowsRuntime; $manager = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]::RequestAsync().GetAwaiter().GetResult(); $sessions = @($manager.GetSessions()); $playing = @($sessions | Where-Object {{ $_.GetPlaybackInfo().PlaybackStatus -eq 'Playing' }}); $session = $sessions | Where-Object {{ $_.SourceAppUserModelId -eq '{}' -and (\"$($_.GetPlaybackInfo().PlaybackStatus)\" -eq 'Playing' -or ($playing.Count -eq 0 -and \"$($_.GetPlaybackInfo().PlaybackStatus)\" -eq 'Paused')) }} | Select-Object -First 1; if (-not $session) {{ $session = $playing | Select-Object -First 1 }}; if (-not $session) {{ $session = $manager.GetCurrentSession() }}; ", ps_quote(prefer))
 }
 
 #[cfg(windows)]
@@ -1818,7 +1819,8 @@ mod tests {
         let both = "firefox||Playing||Video||A||||\nspotify||Playing||Song||B||||\nvlc||Paused||Film||||||";
         assert_eq!(pick(both, "").as_deref(), Some("firefox"));
         assert_eq!(pick(both, "spotify").as_deref(), Some("spotify"));
-        assert_eq!(pick(both, "vlc").as_deref(), Some("vlc"), "paused, the chosen one still shows");
+        assert_eq!(pick(both, "vlc").as_deref(), Some("firefox"), "paused, the choice gives way to one playing");
+        assert_eq!(pick("firefox||Paused||Video||A||||\nvlc||Paused||Film||||||", "vlc").as_deref(), Some("vlc"), "paused with nothing playing, it stays");
         assert_eq!(pick("vlc||Stopped||Film||||||\nspotify||Playing||Song||B||||", "vlc").as_deref(), Some("spotify"));
         assert_eq!(pick(both, "gone").as_deref(), Some("firefox"));
         let ids = |all: &[(&'static str, bool)], shown| choices(all.iter().copied(), shown);

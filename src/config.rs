@@ -509,7 +509,7 @@ pub struct Config {
     pub rain_alerts: bool,
     /// Synced lyrics under the Overview player, looked up on LRCLIB by title and artist.
     pub lyrics: bool,
-    /// The media player the Island shows while it plays or is paused (`Track::player`), chosen
+    /// The media player the Island shows while it plays, or is paused with nothing else playing (`Track::player`), chosen
     /// when several play; empty for the first one playing.
     pub player: String,
     /// World Clocks: the cities shown, as typed (Open-Meteo looks each one up).

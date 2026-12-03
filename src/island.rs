@@ -2386,7 +2386,7 @@ pub fn control(s: &mut Island, command: MediaCommand) {
     std::thread::spawn(move || system::media_control(command, &player));
 }
 
-/// Shows the next of the players playing (`Track::players`), and keeps to it while it plays or is paused.
+/// Shows the next of the players playing (`Track::players`), and keeps to it while it plays, or is paused with nothing else playing.
 pub fn next_player(s: &mut Island) {
     let Some(next) = s.track.as_ref().and_then(Track::next_player).map(str::to_string) else { return };
     s.save(|c| c.player = next.clone());
