@@ -34,6 +34,7 @@ mod t3;
 mod task;
 mod tabs;
 mod url;
+mod vpn;
 #[cfg(test)]
 mod testserver;
 
@@ -504,6 +505,9 @@ fn island_spec() -> AppSpec<Island> {
                 s.poll(8.0, &mut tx); // both icons stay
             }),
             ("bluetooth-off", |s| { let mut tx = rune::Tx::default(); s.set_bluetooth(true, &mut tx); s.set_bluetooth(false, &mut tx); s.set_bluetooth(false, &mut tx); }),
+            ("vpn", |s| { s.cfg.vpn_alerts = true; let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); }),
+            ("vpn-live", |s| { s.cfg.vpn_alerts = true; let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); s.poll(4.0, &mut tx); }),
+            ("vpn-off", |s| { s.cfg.vpn_alerts = true; let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); s.poll(4.0, &mut tx); s.set_vpn(None, &mut tx); }),
             ("notch", |s| { s.cfg.notch_mode = true; s.placement = island::Placement::of(&s.cfg, (1920.0, 1080.0)) }),
             ("notch-large", |s| { s.cfg.notch_mode = true; s.placement = island::Placement::of(&s.cfg, (1920.0, 1080.0)); s.mode = Mode::Large }),
             ("mini-notch", |s| { s.cfg.notch_mode = true; s.cfg.notch_mini = true; s.placement = island::Placement::of(&s.cfg, (1920.0, 1080.0)) }),
@@ -514,6 +518,9 @@ fn island_spec() -> AppSpec<Island> {
         ..AppSpec::new("Ripple", CANVAS, || unreachable!("state comes from App::init"), island::view)
     }
 }
+
+/// A scene's VPN exit.
+fn vpn_exit() -> vpn::Exit { vpn::Exit { ip: "185.65.135.1".into(), country: "Sweden".into(), code: "SE".into() } }
 
 /// A scene: every Overview widget at `w`×`h` cells, with something in each to show.
 fn sized_widgets(s: &mut Island, w: i32, h: i32) {

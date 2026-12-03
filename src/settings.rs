@@ -51,6 +51,7 @@ pub struct Settings {
     bg_color: TextEdit,
     text_color: TextEdit,
     bg_image: TextEdit,
+    vpn_lookup: TextEdit,
     location: TextEdit,
     ai_model: TextEdit,
     ai_url: TextEdit,
@@ -99,6 +100,7 @@ impl Settings {
             bg_color: edit(&cfg.bg_color),
             text_color: edit(&cfg.text_color),
             bg_image: edit(&cfg.bg_image),
+            vpn_lookup: edit(&cfg.vpn_lookup),
             location: edit(&cfg.location),
             ai_model: edit(&cfg.ai_model),
             ai_url: edit(&cfg.ai_url),
@@ -795,6 +797,9 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
         Page::Features => {
             sections.push(section(s, "features", "Alerts and standby", vec![
                 toggle(s, k, "Low battery alerts", cfg.battery_alerts, |c| c.battery_alerts = !c.battery_alerts),
+                toggle(s, k, "VPN alerts", cfg.vpn_alerts, |c| c.vpn_alerts = !c.vpn_alerts),
+                stacked(s, "VPN lookup URL (ipinfo.io when empty or down)", TextInput::new(&s.vpn_lookup).width(None).label("VPN lookup URL").placeholder("https://ipinfo.io/json")
+                    .binds(|s| &mut s.vpn_lookup, |c, v| c.vpn_lookup = v.into()).build(k)),
                 toggle(s, k, "Standby mode", cfg.standby, |c| c.standby = !c.standby),
                 toggle(s, k, "Large standby mode", cfg.large_standby, |c| c.large_standby = !c.large_standby),
                 setting(s, "When an app is full screen", pick(s, k, layer, "fullscreen", "When an app is full screen",
