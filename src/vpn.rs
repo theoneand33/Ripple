@@ -129,7 +129,8 @@ pub fn watch(lookup: impl Fn() -> Option<String>, on: impl Fn(Option<Exit>)) {
                 Some(_) => (0, new.then(|| Instant::now() + CONFIRM)),
                 None => (failures + 1, Some(Instant::now() + retry_after(failures + 1))),
             };
-            on(Some(found.unwrap_or_default()));
+            // A re-lookup that fails keeps the exit already shown; a new tunnel reports even with none.
+            if new || found.is_some() { on(Some(found.unwrap_or_default())) }
         }
         last = now;
         std::thread::sleep(Duration::from_secs(5));
