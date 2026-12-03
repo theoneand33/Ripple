@@ -573,11 +573,13 @@ pub fn watch_levels(on: impl Fn(Option<u8>, Option<u8>)) {
     // One process for good: starting one per poll costs too much CPU at this rate.
     #[cfg(windows)]
     let (program, args, from_stderr) = ("powershell", vec!["-NoProfile".to_string(), "-EncodedCommand".into(), ps_encode(&format!("{WINDOWS_AUDIO}{WINDOWS_LEVELS}"))], false);
-    // AppleScript's `log` writes to stderr. shortcut: no brightness, as macOS has no public CLI for it; read it through IOKit/DisplayServices if users ask.
+    // AppleScript's `log` writes to stderr. Brightness is read beside each volume line.
     #[cfg(target_os = "macos")]
     let (program, args, from_stderr) = ("osascript", MAC_LEVELS.iter().flat_map(|line| ["-e".to_string(), line.to_string()]).collect::<Vec<_>>(), true);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
     follow_lines(program, args.as_slice(), from_stderr, |line| { let (volume, brightness) = parse_levels(line); on(volume, brightness) });
+    #[cfg(target_os = "macos")]
+    follow_lines(program, args.as_slice(), from_stderr, |line| on(parse_levels(line).0, crate::mac::brightness()));
 }
 
 /// Runs `program` and calls `on_line` with each line it writes (to stderr with `from_stderr`),
