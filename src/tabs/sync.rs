@@ -1,10 +1,10 @@
 //! The Island's side of Nextcloud sync: starting a sync off the UI thread, one at a time per
 //! kind, and merging its outcome into the settings when it ends.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::Undo;
-use crate::config::Item;
+use crate::config::{Item, ShelfSynced};
 use crate::island::Island;
 use crate::nextcloud::{self, Kind, Outcome, ShelfOutcome, adopt, apply, prune_shelf_cache, sync, sync_shelf};
 
@@ -107,10 +107,21 @@ impl Island {
         self.shelf.sync.running = true;
         let account = self.cfg.nextcloud.account();
         let nc = self.cfg.nextcloud.clone();
-        // Another account's folder says nothing of this one's: nothing counts as removed.
-        let base = if nc.synced_with == account { nc.shelf_record.clone() } else { Vec::new() };
+        let base = self.shelf_base().to_vec();
         let files = self.cfg.shelf.clone();
         me.spawn(move || sync_shelf(&nc, &files, &base, &cache), move |s, out| s.nextcloud_shelf_synced(&account, out));
+    }
+
+    /// What the Shelf's last sync with this account left on both sides.
+    fn shelf_base(&self) -> &[ShelfSynced] {
+        let nc = &self.cfg.nextcloud;
+        // Another account's folder says nothing of this one's: nothing counts as removed.
+        if nc.synced_with == nc.account() { &nc.shelf_record } else { &[] }
+    }
+
+    /// Whether `file` is on Nextcloud too, so taking it off the Shelf deletes it there.
+    pub fn shelf_synced(&self, file: &Path) -> bool {
+        self.cfg.nextcloud.enabled() && self.shelf_base().iter().any(|e| e.path == file)
     }
 
     /// Puts `files` on the Shelf (dropped, renamed, compressed, extracted) where `place` says, then

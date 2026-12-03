@@ -61,6 +61,9 @@ fn select(s: &mut Island, path: &Path, mods: Mods) {
 /// Moves `files` into a new folder beside the first, which takes their place on the Shelf.
 fn new_folder(s: &mut Island, files: Vec<PathBuf>) {
     if files.is_empty() { return }
+    // Nextcloud syncs the Shelf's files, not folders: moving a synced file into one would delete
+    // it there and on every other device.
+    if files.iter().any(|f| s.shelf_synced(f)) { s.shelf.status = "Synced files stay out of folders: Nextcloud would delete them".into(); return }
     s.shelf.selected.clear();
     let moved = files.clone();
     job(s, "Making the folder…", files, move || group(&moved));
@@ -345,7 +348,7 @@ mod tests {
 
     #[test]
     fn a_press_selects_and_new_folder_moves_the_selection_in() {
-        use crate::config::{Config, Store};
+        use crate::config::{Config, ShelfSynced, Store};
         let mut s = Island::new(Store::memory(Config::default()), Vec::new());
         let (a, b) = (PathBuf::from("/a"), PathBuf::from("/b"));
         select(&mut s, &a, Mods::default());
@@ -368,6 +371,16 @@ mod tests {
         assert_eq!(out, dir.join("New Folder"));
         assert_eq!(std::fs::read_to_string(out.join("b.txt")).unwrap(), "b.txt");
         assert_eq!(group(&[dir.join("sub/a.txt")]).unwrap(), dir.join("sub/New Folder"));
+
+        // A file Nextcloud has too stays put: moved into a folder, the sync would delete it there.
+        let mut cfg = Config::default();
+        (cfg.nextcloud.url, cfg.nextcloud.user) = ("https://cloud.example".into(), "me".into());
+        cfg.nextcloud.synced_with = cfg.nextcloud.account();
+        cfg.nextcloud.shelf_record = vec![ShelfSynced { remote: format!("{}/b.txt", cfg.nextcloud.shelf_folder()), path: dir.join("b.txt"), ..ShelfSynced::default() }];
+        let mut s = Island::new(Store::memory(cfg), Vec::new());
+        std::fs::write(dir.join("b.txt"), "b").unwrap();
+        new_folder(&mut s, vec![dir.join("c.txt"), dir.join("b.txt")]);
+        assert!(!s.shelf.status.is_empty() && dir.join("b.txt").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
