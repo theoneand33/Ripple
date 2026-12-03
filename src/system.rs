@@ -965,6 +965,45 @@ fn top<T: Copy + PartialOrd + std::ops::Add<Output = T>>(values: impl Iterator<I
     sums
 }
 
+/// Whether a network card, by sysinfo's name for it, is physical hardware rather than a VPN,
+/// bridge, container or virtual-switch layer over one.
+#[cfg(target_os = "linux")]
+fn physical_nics() -> impl Fn(&str) -> bool {
+    // Only hardware cards have a device behind them in sysfs.
+    |name| std::path::Path::new("/sys/class/net").join(name).join("device").exists()
+}
+
+/// Whether a network card, by sysinfo's name for it, is physical hardware rather than a VPN,
+/// bridge, container or virtual-switch layer over one.
+#[cfg(target_os = "macos")]
+fn physical_nics() -> impl Fn(&str) -> bool {
+    // Ethernet and Wi-Fi are en0, en1, …; utun, bridge, awdl, llw and vmenet are layers.
+    |name| name.strip_prefix("en").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Whether a network card, by sysinfo's name for it (the interface alias), is physical hardware
+/// rather than a VPN, bridge, container or virtual-switch layer over one.
+#[cfg(windows)]
+fn physical_nics() -> impl Fn(&str) -> bool {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+    let mut aliases = Vec::new();
+    let mut table: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+    // SAFETY: GetIfTable2 hands back a table of NumEntries rows, read here and freed once.
+    unsafe {
+        if GetIfTable2(&mut table) == 0 {
+            let rows = std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+            // ConnectorPresent (bit 2) is what Get-NetAdapter -Physical checks: set only for a card
+            // with a real connector, not for Hyper-V's vEthernet or a VPN adapter.
+            for row in rows.iter().filter(|r| r.InterfaceAndOperStatusFlags._bitfield & 0b100 != 0) {
+                let len = row.Alias.iter().position(|&c| c == 0).unwrap_or(row.Alias.len());
+                aliases.push(String::from_utf16_lossy(&row.Alias[..len]));
+            }
+            FreeMibTable(table.cast());
+        }
+    }
+    move |name| aliases.iter().any(|a| a == name)
+}
+
 /// Keeps the previous sample: CPU load and network rates are deltas between two.
 pub struct Monitor {
     sys: sysinfo::System,
@@ -995,10 +1034,15 @@ impl Monitor {
         let disks = self.disks.list();
         let disk = disks.iter().filter(|d| home.starts_with(d.mount_point())).max_by_key(|d| d.mount_point().as_os_str().len())
             .or_else(|| disks.iter().max_by_key(|d| d.total_space()));
-        // VPN, container and Hyper-V layers repeat the physical NIC's bytes, so a sum counts them twice.
-        // shortcut: two NICs busy at once (Wi-Fi and Ethernet) show only the busier; sum physical NICs if that matters.
-        let nets = self.nets.list().iter().filter(|(name, _)| !(*name == "lo" || *name == "lo0" || name.contains("Loopback"))).map(|(_, n)| n);
-        let (down, up) = nets.fold((0, 0), |(d, u), n| (d.max(n.received()), u.max(n.transmitted())));
+        // VPN, container and Hyper-V layers repeat a physical card's bytes, so only physical cards
+        // are summed. Inside a container every card is virtual: then the busiest one stands in.
+        let physical = physical_nics();
+        let nets = self.nets.list();
+        let sum = nets.iter().filter(|(name, _)| physical(name)).fold((0, 0, 0), |(d, u, k), (_, n)| (d + n.received(), u + n.transmitted(), k + 1));
+        let (down, up) = match sum {
+            (d, u, 1..) => (d, u),
+            _ => nets.iter().filter(|(name, _)| !(*name == "lo" || *name == "lo0" || name.contains("Loopback"))).fold((0, 0), |(d, u), (_, n)| (d.max(n.received()), u.max(n.transmitted()))),
+        };
         let (mut top_cpu, mut top_mem) = (Vec::new(), Vec::new());
         if processes {
             use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
