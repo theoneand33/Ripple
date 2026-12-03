@@ -232,3 +232,34 @@ pub fn watch_progress(dir: &std::path::Path, put: impl Fn(Vec<crate::downloads::
         put(fractions);
     }
 }
+
+// --- Display brightness ---
+
+/// The first active display's brightness that reads, as a percent: the built-in panel, or an
+/// Apple display. DisplayServices is private, so it's loaded at run time; None where it's missing.
+pub fn brightness() -> Option<u8> {
+    type Get = unsafe extern "C" fn(display: u32, brightness: *mut f32) -> i32;
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" { fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32; }
+    static GET: OnceLock<usize> = OnceLock::new();
+    let get = *GET.get_or_init(|| {
+        let path = c"/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices";
+        // SAFETY: dlopen and dlsym with NUL-terminated names; the library stays loaded for good.
+        unsafe {
+            let lib = libc::dlopen(path.as_ptr(), libc::RTLD_LAZY);
+            if lib.is_null() { 0 } else { libc::dlsym(lib, c"DisplayServicesGetBrightness".as_ptr()) as usize }
+        }
+    });
+    if get == 0 { return None }
+    // SAFETY: a non-null address of DisplayServicesGetBrightness, which has this signature.
+    let get: Get = unsafe { std::mem::transmute(get) };
+    let mut ids = [0u32; 16];
+    let mut count = 0;
+    // SAFETY: `ids` holds 16 entries and `count` receives how many were filled.
+    if unsafe { CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut count) } != 0 { return None }
+    ids[..count as usize].iter().find_map(|&d| {
+        let mut level = 0f32;
+        // SAFETY: a display id from the list and a place for the 0-1 level; 0 means it was read.
+        (unsafe { get(d, &mut level) } == 0).then(|| (level * 100.0).round().clamp(0.0, 100.0) as u8)
+    })
+}
