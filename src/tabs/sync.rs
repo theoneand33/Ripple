@@ -153,12 +153,13 @@ impl Island {
     }
 
     /// Empties the Shelf's download cache of files that left the Shelf, then gives its folder.
-    /// Call it only while no sync runs. Files Undo can bring back stay until it can't.
+    /// Call it only while no sync runs. Files Undo can bring back stay until it can't, and
+    /// nothing goes while a file job may be writing its result there.
     fn shelf_prune(&self) -> Option<PathBuf> {
         let cache = self.store.dir()?.join("Shelf");
         let mut keep = self.cfg.shelf.clone();
         if let Some(Undo::Shelf(files)) = &self.undo { keep.extend_from_slice(files) }
-        prune_shelf_cache(&cache, &keep);
+        if self.shelf.jobs == 0 { prune_shelf_cache(&cache, &keep) }
         Some(cache)
     }
 }

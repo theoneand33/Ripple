@@ -31,6 +31,9 @@ pub struct Shelf {
     pub dropping: bool,
     /// A drag started elsewhere on the desktop opened the Shelf; it rests when the drag ends.
     pub desktop_drag: bool,
+    /// File jobs running. Each writes beside its source, maybe in the download cache, and its
+    /// result joins the Shelf only when it ends.
+    pub jobs: usize,
 }
 
 fn close_menu(s: &mut Island) {
@@ -53,9 +56,13 @@ fn shelve(s: &mut Island, old: Option<&Path>, new: PathBuf) {
 fn job(s: &mut Island, busy: &str, work: impl FnOnce() -> io::Result<PathBuf> + Send + 'static) {
     let Some(me) = s.me.clone() else { return };
     s.shelf.status = busy.into();
-    me.spawn(work, |s, out| match out {
-        Ok(path) => { s.shelf.status.clear(); shelve(s, None, path) }
-        Err(e) => s.shelf.status = e.to_string(),
+    s.shelf.jobs += 1;
+    me.spawn(work, |s, out| {
+        s.shelf.jobs -= 1;
+        match out {
+            Ok(path) => { s.shelf.status.clear(); shelve(s, None, path) }
+            Err(e) => s.shelf.status = e.to_string(),
+        }
     });
 }
 
