@@ -64,6 +64,8 @@ fn new_folder(s: &mut Island, files: Vec<PathBuf>) {
     // Nextcloud syncs the Shelf's files, not folders: moving a synced file into one would delete
     // it there and on every other device.
     if files.iter().any(|f| s.shelf_synced(f)) { s.shelf.status = "Synced files stay out of folders: Nextcloud would delete them".into(); return }
+    // A running sync may be uploading them now, with no record yet to say so.
+    if s.shelf.sync.running { s.shelf.status = "Wait for the Nextcloud sync to finish".into(); return }
     s.shelf.selected.clear();
     let moved = files.clone();
     job(s, "Making the folder…", files, move || group(&moved));
@@ -389,6 +391,12 @@ mod tests {
         let mut s = Island::new(Store::memory(cfg), Vec::new());
         new_folder(&mut s, vec![dir.join("b.txt")]);
         assert!(!s.shelf.status.is_empty() && dir.join("b.txt").exists(), "sync off");
+        // A running sync may be uploading a file it has no record of yet.
+        let mut s = Island::new(Store::memory(Config::default()), Vec::new());
+        s.shelf.sync.running = true;
+        std::fs::write(dir.join("c.txt"), "c").unwrap();
+        new_folder(&mut s, vec![dir.join("c.txt")]);
+        assert!(!s.shelf.status.is_empty() && dir.join("c.txt").exists(), "sync running");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
