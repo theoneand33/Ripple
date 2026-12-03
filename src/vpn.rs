@@ -9,7 +9,7 @@
 //! The exit comes from the user's own lookup service when one is set (Settings, `vpn_lookup`),
 //! else, or when it fails, from ipinfo.io.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Where the tunnel exits, as a geolocation service sees the connection.
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
@@ -94,26 +94,32 @@ fn country_name(code: &str) -> &'static str {
     COUNTRIES.split('|').find_map(|e| e.strip_prefix(code)).unwrap_or_default()
 }
 
+/// How long to wait after `failures` failed lookups in a row: each retry may reach ipinfo.io, so
+/// a lookup that keeps failing (the user's own service down, say) asks it rarely.
+fn retry_after(failures: u32) -> Duration {
+    Duration::from_secs(match failures { 0 | 1 => 60, 2 => 300, _ => 900 })
+}
+
 /// Calls `on` with the tunnel's exit when one comes up or changes, and None when it goes down.
-/// An exit the lookup can't find still reports, empty, and is looked up again each poll. `lookup` gives the user's lookup URL
-/// (empty for none), or None while VPN alerts are off: then nothing is looked up. Runs for good:
-/// call it on a thread of its own.
+/// An exit the lookup can't find still reports, empty, and is looked up again after `retry_after`.
+/// `lookup` gives the user's lookup URL (empty for none), or None while VPN alerts are off: then
+/// nothing is looked up. Runs for good: call it on a thread of its own.
 pub fn watch(lookup: impl Fn() -> Option<String>, on: impl Fn(Option<Exit>)) {
     let mut nets = sysinfo::Networks::new();
     let mut last: Vec<String> = Vec::new();
-    // The last lookup for this tunnel failed: try again.
-    let mut failed = false;
+    // Lookups for this tunnel that failed in a row, and when to try again.
+    let (mut failures, mut retry_at) = (0, None::<Instant>);
     loop {
         // Off, it forgets the tunnel, so turning it on reports the one up then.
         let url = lookup();
         let now = if url.is_some() { tunnels(&mut nets) } else { Vec::new() };
         if now.is_empty() {
             if !last.is_empty() { on(None) }
-        } else if now != last || failed {
+        } else if now != last || retry_at.is_some_and(|at| Instant::now() >= at) {
             // The tunnel's routes may land a moment after its address does.
-            if now != last { std::thread::sleep(Duration::from_secs(1)) }
+            if now != last { std::thread::sleep(Duration::from_secs(1)); failures = 0 }
             let found = exit(url.as_deref().unwrap_or_default());
-            failed = found.is_none();
+            (failures, retry_at) = match found { Some(_) => (0, None), None => (failures + 1, Some(Instant::now() + retry_after(failures + 1))) };
             on(Some(found.unwrap_or_default()));
         }
         last = now;
@@ -157,6 +163,7 @@ mod tests {
         assert_eq!(first_exit(&[&format!("{base}/down"), &format!("{base}/ipinfo")]).as_ref(), Some(&sweden));
         assert_eq!(first_exit(&[" ", &format!("{base}/worker")]).as_ref(), Some(&sweden));
         assert_eq!(first_exit(&["", &format!("{base}/failed")]), None);
+        assert_eq!([1, 2, 3, 9].map(|n| retry_after(n).as_secs()), [60, 300, 900, 900], "failed lookups back off");
         assert_eq!(sweden.label(), "SE 185.65.135.1");
         assert_eq!(Exit::default().label(), "VPN", "a failed lookup still names the tunnel");
         assert_eq!((country_name("NZ"), country_name("US"), country_name("ZZ"), country_name("")), ("New Zealand", "United States", "", ""));
