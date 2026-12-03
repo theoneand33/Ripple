@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::config::{Config, Item, Nextcloud, Remote};
 use crate::url::{percent_decode, percent_encode};
-use crate::ics::{completed, edited_event, edited_task, event, event_day, new_event, new_task, open_task};
+use crate::ics::{completed, edited_event, edited_task, event, event_day, event_reaches, new_event, new_task, open_task};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -615,17 +615,18 @@ fn sync_events(c: &Client, want: &str, items: &[Item], pending: &[String], out: 
     let (stamp, since) = (utc_stamp(0), utc_stamp(365));
     let query = events_query(&since);
     let listed = list_objects(c, &calendar, &query, event)?;
-    // An event before the listed window stays here only: uploaded, the next listing would miss it and drop it.
-    let listable = |(y, m, d): (i32, u32, u32)| format!("{y:04}{m:02}{d:02}").as_str() >= &since[..8];
-    let stranded = items.iter().any(|i| i.remote.as_ref().is_some_and(|r| r.text != i.text) && event_day(&i.text).is_some_and(|(day, _)| !listable(day)));
+    // An event ended before the listed window stays here only: uploaded, the next listing would miss it and drop it.
+    let window = crate::date::utc_days_ago(365);
+    let listable = |text: &str| event_reaches(text, (window.year, window.month, window.day));
+    let stranded = items.iter().any(|i| i.remote.as_ref().is_some_and(|r| r.text != i.text) && event_day(&i.text).is_some() && !listable(&i.text));
     let refused = std::cell::Cell::new(false);
     upload_edits(c, items, out, |ics, text| {
-        if !event_day(text).is_some_and(|(day, _)| listable(day)) { return None }
+        if !listable(text) { return None }
         let body = edited_event(ics, text);
         if body.is_none() { refused.set(true) }
         body
     })?;
-    upload_new(c, items, &listed, out, |uid, text| event_day(text).filter(|(day, _)| listable(*day)).map(|(day, title)| new_event(uid, day, title, &stamp)))?;
+    upload_new(c, items, &listed, out, |uid, text| event_day(text).filter(|_| listable(text)).map(|(day, title)| new_event(uid, day, title, &stamp)))?;
     out.server = Some(list_objects(c, &calendar, &query, event)?);
     // Written there, the next listing would miss it and drop it here, so it isn't: say so.
     if stranded { return Err("An event moved over a year back stays in Ripple only".into()) }
