@@ -1211,7 +1211,8 @@ impl Island {
     /// Picks up settings another window changed.
     pub fn reload(&mut self) {
         let old = std::mem::replace(&mut self.cfg, self.store.get());
-        if self.mode != Mode::Large || !self.hovered { self.set_mode(Mode::Still) }
+        // A Large kept open after the pointer left (`close_on_leave` off) stays through a settings change.
+        if self.mode != Mode::Large || (!self.hovered && self.cfg.close_on_leave) { self.set_mode(Mode::Still) }
         if !self.visible_tabs().contains(&self.tab) {
             self.set_tab(self.first_tab());
         }
@@ -2710,6 +2711,8 @@ mod tests {
         s.poll(1.0, &mut Tx::default());
         s.poll(60.0, &mut Tx::default());
         assert_eq!(s.mode, Mode::Large);
+        s.reload();
+        assert_eq!(s.mode, Mode::Large, "a settings change keeps it open");
         s.toggle(&mut Tx::default());
         s.poll(61.0, &mut Tx::default());
         assert_eq!(s.mode, Mode::Quick, "a click closes it");
