@@ -18,9 +18,9 @@ pub fn pick() -> Option<[u8; 3]> {
     { windows() }
 }
 
-/// How long a pick waits for the user before it gives up, so a pick left alone never keeps the
+/// How long a pick or a capture waits for the user before it gives up, so one left alone never keeps the
 /// pointer grabbed or the Pick button disabled.
-const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+pub const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// 0..1 channels to bytes.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -29,38 +29,8 @@ fn bytes(rgb: [f64; 3]) -> [u8; 3] { rgb.map(|c| (c.clamp(0.0, 1.0) * 255.0).rou
 /// xdg-desktop-portal's `Screenshot.PickColor`: the desktop shows its own sampler.
 #[cfg(target_os = "linux")]
 fn portal() -> zbus::Result<Option<[u8; 3]>> {
-    use std::collections::HashMap;
-    use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
-    let conn = zbus::blocking::Connection::session()?;
-    // Listen on the request's path before asking, so a quick answer isn't missed.
-    let token = format!("ripple_pick_{}", std::process::id());
-    let sender = conn.unique_name().map(|n| n.trim_start_matches(':').replace('.', "_")).unwrap_or_default();
-    let request = |path: String| -> zbus::Result<zbus::blocking::Proxy<'static>> {
-        zbus::blocking::proxy::Builder::new(&conn)
-            .destination("org.freedesktop.portal.Desktop")?
-            .path(path)?
-            .interface("org.freedesktop.portal.Request")?
-            .cache_properties(zbus::proxy::CacheProperties::No)
-            .build()
-    };
-    let expected = format!("/org/freedesktop/portal/desktop/request/{sender}/{token}");
-    let mut responses = request(expected.clone())?.receive_signal("Response")?;
-    let options = HashMap::from([("handle_token", Value::from(token.as_str()))]);
-    let handle: OwnedObjectPath = conn
-        .call_method(Some("org.freedesktop.portal.Desktop"), "/org/freedesktop/portal/desktop", Some("org.freedesktop.portal.Screenshot"), "PickColor", &("", options))?
-        .body().deserialize()?;
-    // Portals older than handle_token answer on a path of their own.
-    if handle.as_str() != expected { responses = request(handle.to_string())?.receive_signal("Response")? }
-    // The iterator has no timeout: wait on a thread, and on giving up close the connection,
-    // which ends the iterator and so the thread.
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || { let _ = tx.send(responses.next()); });
-    let answer = match rx.recv_timeout(LIMIT) {
-        Ok(Some(answer)) => answer,
-        _ => { let _ = conn.close(); return Ok(None) }
-    };
-    let (code, results): (u32, HashMap<String, OwnedValue>) = answer.body().deserialize()?;
-    let Some(color) = results.get("color").filter(|_| code == 0) else { return Ok(None) };
+    let Some(results) = crate::portal::screenshot("PickColor", Default::default(), LIMIT)? else { return Ok(None) };
+    let Some(color) = results.get("color") else { return Ok(None) };
     let (r, g, b): (f64, f64, f64) = color.try_clone()?.try_into()?;
     Ok(Some(bytes([r, g, b])))
 }
@@ -71,24 +41,10 @@ fn portal() -> zbus::Result<Option<[u8; 3]>> {
 fn x11() -> Result<Option<[u8; 3]>, Box<dyn std::error::Error>> {
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
-    use x11rb::protocol::xproto::{ConnectionExt as _, EventMask, GrabMode, GrabStatus, ImageFormat};
+    use x11rb::protocol::xproto::{ConnectionExt as _, EventMask, ImageFormat};
     let (conn, screen) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen].root;
-    let (font, cursor) = (conn.generate_id()?, conn.generate_id()?);
-    conn.open_font(font, b"cursor")?;
-    // Glyph 34 of the cursor font is the crosshair, 35 its mask.
-    conn.create_glyph_cursor(cursor, font, font, 34, 35, 0, 0, 0, 0xffff, 0xffff, 0xffff)?;
-    // The press on Pick may still hold Ripple's own grab for a moment; wait for it to end.
-    let mut tries = 0;
-    loop {
-        let grab = conn.grab_pointer(false, root, EventMask::BUTTON_PRESS, GrabMode::ASYNC, GrabMode::ASYNC, x11rb::NONE, cursor, x11rb::CURRENT_TIME)?.reply()?;
-        if grab.status == GrabStatus::SUCCESS { break }
-        tries += 1;
-        if tries == 40 { return Ok(None) }
-        std::thread::sleep(std::time::Duration::from_millis(25));
-    }
-    // The keyboard too, so Escape cancels; without it only a click ends the grab.
-    conn.grab_keyboard(false, root, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?.reply()?;
+    if !grab_x11(&conn, root, EventMask::BUTTON_PRESS)? { return Ok(None) }
     // Polled, as x11rb's wait has no deadline.
     let start = std::time::Instant::now();
     let at = loop {
@@ -107,6 +63,28 @@ fn x11() -> Result<Option<[u8; 3]>, Box<dyn std::error::Error>> {
     let image = conn.get_image(ImageFormat::Z_PIXMAP, root, x, y, 1, 1, !0)?.reply()?;
     // shortcut: reads a 24/32-bit TrueColor pixel (B, G, R, X), as current X servers use; decode visuals for 16-bit or big-endian servers.
     Ok(match image.data[..] { [b, g, r, ..] => Some([r, g, b]), _ => None })
+}
+
+/// Grabs the pointer, with a crosshair, and the keyboard, so Escape cancels; false when another
+/// grab holds on. Ungrab both when done.
+#[cfg(target_os = "linux")]
+pub fn grab_x11(conn: &impl x11rb::connection::Connection, root: u32, events: x11rb::protocol::xproto::EventMask) -> Result<bool, Box<dyn std::error::Error>> {
+    use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, GrabStatus};
+    let (font, cursor) = (conn.generate_id()?, conn.generate_id()?);
+    conn.open_font(font, b"cursor")?;
+    // Glyph 34 of the cursor font is the crosshair, 35 its mask.
+    conn.create_glyph_cursor(cursor, font, font, 34, 35, 0, 0, 0, 0xffff, 0xffff, 0xffff)?;
+    // The press on Ripple's button may still hold its own grab for a moment; wait for it to end.
+    let mut tries = 0;
+    loop {
+        let grab = conn.grab_pointer(false, root, events, GrabMode::ASYNC, GrabMode::ASYNC, x11rb::NONE, cursor, x11rb::CURRENT_TIME)?.reply()?;
+        if grab.status == GrabStatus::SUCCESS { break }
+        tries += 1;
+        if tries == 40 { return Ok(false) }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    conn.grab_keyboard(false, root, x11rb::CURRENT_TIME, GrabMode::ASYNC, GrabMode::ASYNC)?.reply()?;
+    Ok(true)
 }
 
 /// AppKit's `NSColorSampler`: the system magnifier, shown from the main thread; needs no

@@ -20,13 +20,17 @@ mod mac;
 mod net;
 mod nextcloud;
 mod notify;
+mod ocr;
 mod paths;
 mod pick;
 mod platform;
 mod plugins;
+#[cfg(target_os = "linux")]
+mod portal;
 mod recur;
 mod reminders;
 mod settings;
+mod shot;
 mod stocks;
 mod stremflix;
 mod system;
@@ -239,6 +243,13 @@ fn island_spec() -> AppSpec<Island> {
                 s.controls.toggles = [Some(true), Some(true), Some(false)];
             }),
             ("colors", |s| { s.mode = Mode::Large; s.tab = Tab::Colors; s.colors.color = [0xe8, 0x5d, 0x75] }),
+            ("screen-text", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText }),
+            ("screen-text-read", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::ScreenText;
+                s.screen_text.result = Some(Ok("PR review queue\nGitHub\n• PR #482 — notch profile switcher polish\n• PR #491 — Screen Time category colors\nLeave blocking comments only; merge green builds.".into()));
+            }),
+            ("screen-text-download", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText; s.screen_text.step = tabs::ScreenTextStep::Reading(true) }),
             ("pomodoro", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.left = 18.0 * 60.0 + 42.0; s.pomodoro.rounds = 2 }),
             // Ends on the app clock, which starts near zero in a headless render.
             ("timer", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Timer; s.pomodoro.timer.set(10.0, 0.0); s.pomodoro.timer.left = 4.0 * 60.0 + 12.0 }),

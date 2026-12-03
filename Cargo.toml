@@ -31,6 +31,8 @@ mlua = { version = "0.12", features = ["lua54", "vendored", "serde"] }
 zip = { version = "9.8.0", default-features = false, features = ["deflate-flate2"] }
 # Notes' live Markdown preview (already built for rune-kit's Markdown).
 pulldown-cmark = { version = "0.13", default-features = false }
+# Screen Text: PP-OCRv6 in pure Rust (tract), no ONNX Runtime to ship (src/ocr.rs).
+pure-onnx-ocr = "0.3.2"
 
 [target.'cfg(unix)'.dependencies]
 # Discord: the user's id, so the token goes only to a Discord socket they own (src/discord.rs).
@@ -40,7 +42,8 @@ libc = "0.2"
 # Discord: the pipe server's session, so the token goes only to a Discord in the user's own (src/discord.rs).
 # Games: the shell hook that hears a game window flash, and its exe (src/games.rs).
 # Pick: the window that covers the screen while sampling (src/pick.rs). System: which network cards are physical (src/system.rs).
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_System_LibraryLoader", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+# Screen Text: the snip Windows puts on the clipboard (src/shot.rs).
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_System_DataExchange", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The status-bar item and the Island's unconstrained frame (src/mac.rs).

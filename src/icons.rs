@@ -41,6 +41,7 @@ icons! {
         MINUS = Minus,
         PIPETTE = Pipette,
         COPY = Copy,
+        SCAN_TEXT = ScanText,
         CLOCK = Clock,
         MOON = Moon,
         SUNRISE = Sunrise,

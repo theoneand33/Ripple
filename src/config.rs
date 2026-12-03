@@ -48,6 +48,7 @@ tabs! {
     Clocks = 21,
     Controls = 23,
     Colors = 24,
+    ScreenText = 26,
     Plugins = 15,
     Weather = 19,
 }
@@ -80,6 +81,7 @@ impl Tab {
             Tab::Clocks => "World Clocks",
             Tab::Controls => "Controls",
             Tab::Colors => "Color Picker",
+            Tab::ScreenText => "Screen Text",
         }
     }
 }
