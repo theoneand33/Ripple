@@ -46,7 +46,8 @@ const STALE: Duration = Duration::from_secs(60);
 pub enum Report {
     /// Its share done; None while not known.
     Running(Option<f64>),
-    /// Done, not cancelled (macOS NSProgress says which).
+    /// Done, not cancelled: macOS NSProgress says which, and a LauncherEntry reaches full progress.
+    /// It says so wherever the file was saved.
     Finished,
 }
 
@@ -86,7 +87,7 @@ pub fn watch(on: impl Fn(Option<Progress>)) {
             r.retain(|_, (_, at)| at.elapsed() < STALE);
             r.values().map(|v| v.0).collect()
         };
-        // A source that calls a download complete (macOS NSProgress) ends it then, not when it unpublishes.
+        // A source that calls a download complete ends it then, not when it unpublishes or hides.
         let full = reported.contains(&Report::Finished);
         let shares: Vec<Option<f64>> = reported.iter().filter_map(|r| match r { Report::Running(share) => Some(*share), Report::Finished => None }).collect();
         let now = merge(&shares, partial);
@@ -95,8 +96,8 @@ pub fn watch(on: impl Fn(Option<Progress>)) {
             (None, Some(r)) => { running = None; Some((r.0, r.1, r.2 || full)) }
             (None, None) => None,
         };
-        // Not on macOS, which reads no folder: there NSProgress says it finished, not cancelled.
-        let done = ended.filter(|&(since, _, full)| scan.as_deref().map_or(full, |d| finished_file(d, since)));
+        // A source that saw it complete, or else a new file in Downloads: either way it wasn't cancelled.
+        let done = ended.filter(|&(since, _, full)| full || scan.as_deref().is_some_and(|d| finished_file(d, since)));
         on(done.map(|(_, count, _)| Progress { fraction: Some(1.0), count, done: true }).or(now));
         std::thread::sleep(Duration::from_secs(1));
     }
@@ -125,7 +126,6 @@ fn partial_files(dir: &Path, now: SystemTime) -> usize {
 
 /// A whole file in `dir` written since `since`: a download that finished, not one cancelled
 /// (its partial file is deleted and nothing takes its name).
-// shortcut: only the Downloads folder is checked, so a file saved elsewhere ends without a tick.
 fn finished_file(dir: &Path, since: SystemTime) -> bool {
     let Ok(entries) = std::fs::read_dir(dir) else { return false };
     // Filesystem times can be a moment coarse.
@@ -157,15 +157,21 @@ fn launcher_entries(reports: &Reports) {
 }
 
 /// Applies one LauncherEntry update: hidden drops the app; a progress without `progress-visible`
-/// updates an app whose bar is visible and keeps its last share when it has none.
+/// updates an app whose bar is visible and keeps its last share when it has none. A full bar is a
+/// finished download, which the app hides next; a cancelled one hides short of full.
 #[cfg(any(target_os = "linux", test))]
 fn apply(r: &mut HashMap<String, (Report, Instant)>, shown: &mut std::collections::HashSet<String>, (app, visible, progress): (String, Option<bool>, Option<f64>), now: Instant) {
     match visible {
         Some(false) => { shown.remove(&app); r.remove(&app); }
         _ if visible == Some(true) || shown.contains(&app) => {
             shown.insert(app.clone());
-            let known = progress.or_else(|| match r.get(&app) { Some((Report::Running(share), _)) => *share, _ => None });
-            r.insert(app, (Report::Running(known), now));
+            let report = match (progress, r.get(&app)) {
+                (Some(share), _) if share >= 1.0 => Report::Finished,
+                (Some(share), _) => Report::Running(Some(share)),
+                (None, Some((last, _))) => *last,
+                (None, None) => Report::Running(None),
+            };
+            r.insert(app, (report, now));
         }
         _ => {}
     }
@@ -218,6 +224,9 @@ mod tests {
         assert!(r.is_empty());
         apply(&mut r, &mut shown, up(None, Some(0.8)), now);
         assert!(r.is_empty(), "hidden stays hidden until shown again");
+        apply(&mut r, &mut shown, up(Some(true), Some(1.0)), now);
+        apply(&mut r, &mut shown, up(Some(true), None), now);
+        assert_eq!(r["app"].0, Report::Finished, "a full bar finished its download, wherever it was saved");
     }
 
     #[test]
