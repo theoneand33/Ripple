@@ -193,6 +193,41 @@ pub struct Track {
     pub source: String,
     /// Position and length in whole seconds, when the player reports a length.
     pub progress: Option<(u32, u32)>,
+    /// The player it plays in, as `media` and `media_control` name it: an MPRIS instance, an
+    /// app's id. Never launched; empty when unknown.
+    pub player: String,
+    /// Every player playing, and this one, when that makes more than one: the Island offers a choice.
+    pub players: Vec<String>,
+}
+
+impl Track {
+    /// The player after this one in `players`, round to the first; None with no choice.
+    pub fn next_player(&self) -> Option<&str> {
+        let at = self.players.iter().position(|p| *p == self.player).map_or(0, |i| i + 1);
+        self.players.get(at % self.players.len().max(1)).map(String::as_str)
+    }
+}
+
+/// The players to choose between: those playing, and the one shown, in the order given; none
+/// when that is only one.
+fn choices<'a>(players: impl IntoIterator<Item = (&'a str, bool)>, shown: &str) -> Vec<String> {
+    let list: Vec<String> = players.into_iter().filter(|(id, playing)| *playing || *id == shown).map(|(id, _)| id.to_string()).collect();
+    if list.len() > 1 { list } else { Vec::new() }
+}
+
+/// A player's name to show, from its id: `spotify`, `chromium.instance42`, `Spotify.exe`,
+/// `Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic`.
+pub fn player_name(id: &str) -> String {
+    let id = id.split('!').next().unwrap_or(id);
+    let id = id.split(".instance").next().unwrap_or(id);
+    let id = id.split('_').next().unwrap_or(id);
+    let id = match id.len().checked_sub(4).and_then(|i| Some(i).zip(id.get(i..))) {
+        Some((i, ext)) if i > 0 && ext.eq_ignore_ascii_case(".exe") => &id[..i],
+        _ => id,
+    };
+    let id = id.rsplit('.').next().unwrap_or(id);
+    let mut chars = id.chars();
+    chars.next().map_or_else(String::new, |c| c.to_uppercase().chain(chars).collect())
 }
 
 /// Position and length as the player gives them, in seconds, as `Track::progress`.
@@ -225,20 +260,28 @@ fn playerctl_all() -> Option<String> {
     })
 }
 
-/// The player to show from `playerctl -a` output: the first one playing, else the first paused
-/// one, else any with a title. `playerctl` alone takes the first player, often an idle tab.
+/// The players with a title in `playerctl -a` output, each as its fields.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn pick_player(out: &str) -> Option<Vec<&str>> {
-    let players: Vec<Vec<&str>> = out.lines().map(|l| l.split("||").collect::<Vec<_>>())
-        .filter(|p| p.len() >= 5 && !p[2].trim().is_empty()).collect();
-    let status = |want: &str| players.iter().find(|p| p[1].eq_ignore_ascii_case(want)).cloned();
-    status("playing").or_else(|| status("paused")).or_else(|| players.into_iter().next())
+fn players(out: &str) -> Vec<Vec<&str>> {
+    out.lines().map(|l| l.split("||").collect::<Vec<_>>()).filter(|p| p.len() >= 5 && !p[2].trim().is_empty()).collect()
 }
 
+/// The player to show: `prefer` while it plays, or is paused with nothing else playing, else the first one playing, else
+/// the first paused one, else any. `playerctl` alone takes the first player, often an idle tab.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn pick_player<'a>(players: &'a [Vec<&'a str>], prefer: &str) -> Option<&'a Vec<&'a str>> {
+    let status = |want: &str| players.iter().find(|p| p[1].eq_ignore_ascii_case(want));
+    let paused_alone = |p: &&Vec<&str>| p[1].eq_ignore_ascii_case("paused") && status("playing").is_none();
+    players.iter().find(|p| !prefer.is_empty() && p[0] == prefer && (p[1].eq_ignore_ascii_case("playing") || paused_alone(p)))
+        .or_else(|| status("playing")).or_else(|| status("paused")).or_else(|| players.first())
+}
+
+/// What plays now: in `prefer` (a `Track::player`) while it plays, or is paused with nothing else playing.
 #[cfg(target_os = "linux")]
-pub fn media() -> Option<Track> {
+pub fn media(prefer: &str) -> Option<Track> {
     let out = playerctl_all()?;
-    let p = pick_player(&out)?;
+    let all = players(&out);
+    let p = pick_player(&all, prefer)?;
     let status = p[1].to_lowercase();
     let micros = |i: usize| p.get(i).and_then(|v| v.trim().parse::<f64>().ok()).map(|v| v / 1e6);
     Some(Track {
@@ -251,13 +294,21 @@ pub fn media() -> Option<Track> {
         source: String::new(),
         // playerctl reports microseconds.
         progress: progress(micros(6), micros(7)),
+        player: p[0].into(),
+        players: choices(all.iter().map(|q| (q[0], q[1].eq_ignore_ascii_case("playing"))), p[0]),
     })
 }
 
 /// AppleScript that sets `spotifyRunning` and `musicRunning`, leaving at most one true while
-/// both run: Music wins only while Spotify is not playing.
+/// both run, and `spotifyState` and `musicState` then. `prefer` wins while it isn't stopped;
+/// otherwise Music wins only while Spotify is not playing.
 #[cfg(target_os = "macos")]
-const PICK_PLAYER: &str = r#"
+fn pick_player_script(prefer: &str) -> String {
+    // A fixed word, never the caller's text: it is spliced into the script.
+    let prefer = match prefer { "Spotify" => "Spotify", "Music" => "Music", _ => "" };
+    format!(r#"
+set spotifyState to ""
+set musicState to ""
 tell application "System Events"
     set spotifyRunning to (name of every process) contains "Spotify"
     set musicRunning to (name of every process) contains "Music"
@@ -266,13 +317,20 @@ if spotifyRunning and musicRunning then
     try
         tell application "Spotify" to set spotifyState to player state as string
         tell application "Music" to set musicState to player state as string
-        if musicState is "playing" and spotifyState is not "playing" then set spotifyRunning to false
+        if "{prefer}" is "Music" and (musicState is "playing" or (musicState is "paused" and spotifyState is not "playing")) then
+            set spotifyRunning to false
+        else if "{prefer}" is "Spotify" and (spotifyState is "playing" or (spotifyState is "paused" and musicState is not "playing")) then
+            set musicRunning to false
+        else if musicState is "playing" and spotifyState is not "playing" then
+            set spotifyRunning to false
+        end if
     end try
 end if
-"#;
+"#)
+}
 
 #[cfg(target_os = "macos")]
-pub fn media() -> Option<Track> {
+pub fn media(prefer: &str) -> Option<Track> {
     const SCRIPT: &str = r#"
 if spotifyRunning then
     try
@@ -293,7 +351,7 @@ if spotifyRunning then
                 set lenText to ((duration of current track) div 1000) as string
             end try
         end tell
-        return "Spotify" & "||" & mediaState & "||" & songName & "||" & artistName & "||" & albumName & "||" & artUrl & "||" & posText & "||" & lenText
+        return "Spotify" & "||" & mediaState & "||" & songName & "||" & artistName & "||" & albumName & "||" & artUrl & "||" & posText & "||" & lenText & "||" & spotifyState & "||" & musicState
     on error
         return "Error"
     end try
@@ -311,14 +369,14 @@ else if musicRunning then
                 set lenText to (duration of current track as integer) as string
             end try
         end tell
-        return "Music" & "||" & mediaState & "||" & songName & "||" & artistName & "||" & albumName & "||" & "" & "||" & posText & "||" & lenText
+        return "Music" & "||" & mediaState & "||" & songName & "||" & artistName & "||" & albumName & "||" & "" & "||" & posText & "||" & lenText & "||" & spotifyState & "||" & musicState
     on error
         return "Error"
     end try
 else
     return "None"
 end if"#;
-    let out = output("osascript", &["-e", &format!("{PICK_PLAYER}{SCRIPT}")])?;
+    let out = output("osascript", &["-e", &format!("{}{SCRIPT}", pick_player_script(prefer))])?;
     let parts: Vec<&str> = out.split("||").collect();
     if parts.len() < 4 { return None }
     let playing = parts[1] == "playing";
@@ -331,21 +389,25 @@ end if"#;
         paused: !playing,
         source: parts[0].into(),
         progress: progress(seconds(6), seconds(7)),
+        player: parts[0].into(),
+        // Each state is read only while both apps run.
+        players: choices([("Spotify", parts.get(8) == Some(&"playing")), ("Music", parts.get(9) == Some(&"playing"))], parts[0]),
     })
 }
 
-/// PowerShell that sets `$session` to the media session the Island shows: one playing, else
-/// Windows' current one.
+/// PowerShell that sets `$session` to the media session the Island shows: `prefer`'s (an app id)
+/// while it plays, or is paused with nothing else playing, else one playing, else Windows' current one; and `$playing` to
+/// the ids of those playing.
 #[cfg(windows)]
-macro_rules! windows_session {
-    () => { "Add-Type -AssemblyName System.Runtime.WindowsRuntime; $manager = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]::RequestAsync().GetAwaiter().GetResult(); $session = $manager.GetSessions() | Where-Object { $_.GetPlaybackInfo().PlaybackStatus -eq 'Playing' } | Select-Object -First 1; if (-not $session) { $session = $manager.GetCurrentSession() }; " };
+fn windows_session(prefer: &str) -> String {
+    format!("Add-Type -AssemblyName System.Runtime.WindowsRuntime; $manager = [Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager, Windows.Media.Control, ContentType = WindowsRuntime]::RequestAsync().GetAwaiter().GetResult(); $sessions = @($manager.GetSessions()); $playing = @($sessions | Where-Object {{ $_.GetPlaybackInfo().PlaybackStatus -eq 'Playing' }}); $session = $sessions | Where-Object {{ $_.SourceAppUserModelId -eq '{}' -and (\"$($_.GetPlaybackInfo().PlaybackStatus)\" -eq 'Playing' -or ($playing.Count -eq 0 -and \"$($_.GetPlaybackInfo().PlaybackStatus)\" -eq 'Paused')) }} | Select-Object -First 1; if (-not $session) {{ $session = $playing | Select-Object -First 1 }}; if (-not $session) {{ $session = $manager.GetCurrentSession() }}; ", ps_quote(prefer))
 }
 
 #[cfg(windows)]
-pub fn media() -> Option<Track> {
-    const SCRIPT: &str = concat!("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; ", windows_session!(), "if ($session) { $props = $session.TryGetMediaPropertiesAsync().GetAwaiter().GetResult(); $playback = $session.GetPlaybackInfo(); $status = $playback.PlaybackStatus; $timeline = $session.GetTimelineProperties(); $position = $timeline.Position; if ($status.ToString() -eq 'Playing' -and $timeline.LastUpdatedTime.Year -gt 2000) { $position += [DateTimeOffset]::Now - $timeline.LastUpdatedTime }; $length = $timeline.EndTime - $timeline.StartTime; $thumbnail = $props.Thumbnail; $key = [string]$session.SourceAppUserModelId + '|' + $props.Title + '|' + $props.Artist + '|' + $props.AlbumTitle + '|' + $timeline.EndTime; if ($key -ne $global:artKey) { $global:art = ''; if ($thumbnail) { try { $stream = $thumbnail.OpenReadAsync().GetAwaiter().GetResult(); $buffer = New-Object byte[] $stream.Size; $reader = New-Object Windows.Storage.Streams.DataReader $stream; $reader.LoadAsync($stream.Size).GetAwaiter().GetResult() | Out-Null; $reader.ReadBytes($buffer); $global:art = 'data:image/png;base64,' + [Convert]::ToBase64String($buffer); $global:artKey = $key; $reader.Close(); $stream.Close(); } catch { } } }; $artwork = $global:art; $info = @{ Title = $props.Title; Artist = $props.Artist; Album = $props.AlbumTitle; Status = $status.ToString().ToLower(); Source = $session.SourceAppUserModelId; Artwork = $artwork; Position = $position.TotalSeconds; Length = $length.TotalSeconds }; return $info | ConvertTo-Json -Compress; } return 'null';");
+pub fn media(prefer: &str) -> Option<Track> {
+    const SCRIPT: &str = concat!("if ($session) { $props = $session.TryGetMediaPropertiesAsync().GetAwaiter().GetResult(); $playback = $session.GetPlaybackInfo(); $status = $playback.PlaybackStatus; $timeline = $session.GetTimelineProperties(); $position = $timeline.Position; if ($status.ToString() -eq 'Playing' -and $timeline.LastUpdatedTime.Year -gt 2000) { $position += [DateTimeOffset]::Now - $timeline.LastUpdatedTime }; $length = $timeline.EndTime - $timeline.StartTime; $thumbnail = $props.Thumbnail; $key = [string]$session.SourceAppUserModelId + '|' + $props.Title + '|' + $props.Artist + '|' + $props.AlbumTitle + '|' + $timeline.EndTime; if ($key -ne $global:artKey) { $global:art = ''; if ($thumbnail) { try { $stream = $thumbnail.OpenReadAsync().GetAwaiter().GetResult(); $buffer = New-Object byte[] $stream.Size; $reader = New-Object Windows.Storage.Streams.DataReader $stream; $reader.LoadAsync($stream.Size).GetAwaiter().GetResult() | Out-Null; $reader.ReadBytes($buffer); $global:art = 'data:image/png;base64,' + [Convert]::ToBase64String($buffer); $global:artKey = $key; $reader.Close(); $stream.Close(); } catch { } } }; $artwork = $global:art; $info = @{ Title = $props.Title; Artist = $props.Artist; Album = $props.AlbumTitle; Status = $status.ToString().ToLower(); Source = $session.SourceAppUserModelId; Artwork = $artwork; Position = $position.TotalSeconds; Length = $length.TotalSeconds; Players = @($playing | ForEach-Object { [string]$_.SourceAppUserModelId }) }; return $info | ConvertTo-Json -Compress; } return 'null';");
     // The cover is read once per track (`$global:art` lasts in the shared PowerShell); a player sets it after the title, so an empty one is retried.
-    let out = powershell_media(SCRIPT);
+    let out = powershell_media(&format!("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {}{SCRIPT}", windows_session(prefer)));
     if let Ok(data) = serde_json::from_str::<serde_json::Value>(&out)
         && data.is_object()
     {
@@ -359,6 +421,8 @@ pub fn media() -> Option<Track> {
             paused: !playing,
             source: field("Source"),
             progress: progress(data["Position"].as_f64(), data["Length"].as_f64()),
+            player: field("Source"),
+            players: choices(data["Players"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).map(|p| (p, true)), &field("Source")),
         });
     }
     // No media session: fall back to Spotify's window title ("Artist - Song").
@@ -368,35 +432,30 @@ pub fn media() -> Option<Track> {
     Some(Track { name: song.into(), artist: artist.into(), playing: true, source: "Spotify".into(), ..Track::default() })
 }
 
-pub fn media_control(cmd: MediaCommand) {
+/// Sends `cmd` to `player` (the shown `Track::player`), not to whichever the OS would pick.
+pub fn media_control(cmd: MediaCommand, player: &str) {
     #[cfg(target_os = "linux")]
     {
         let arg = match cmd { MediaCommand::PlayPause => "play-pause", MediaCommand::Next => "next", MediaCommand::Previous => "previous" };
-        // Control the player the Island shows, not playerctl's first one.
-        let shown = playerctl_all()
-            .and_then(|out| pick_player(&out).map(|p| p[0].to_string()));
-        match shown {
-            Some(name) => output("playerctl", &["-p", &name, arg]),
-            None => output("playerctl", &[arg]),
-        };
+        if player.is_empty() { output("playerctl", &[arg]) } else { output("playerctl", &["-p", player, arg]) };
     }
     #[cfg(target_os = "macos")]
     {
         // A fixed word, never user text: it is spliced into the script.
         let verb = match cmd { MediaCommand::PlayPause => "playpause", MediaCommand::Next => "next track", MediaCommand::Previous => "previous track" };
-        let script = format!(r#"{PICK_PLAYER}
+        let script = format!(r#"{}
 if spotifyRunning then
     tell application "Spotify" to {verb}
 else if musicRunning then
     tell application "Music" to {verb}
-end if"#);
+end if"#, pick_player_script(player));
         output("osascript", &["-e", &script]);
     }
     #[cfg(windows)]
     {
         let method = match cmd { MediaCommand::PlayPause => "TryTogglePlayPauseAsync", MediaCommand::Next => "TrySkipNextAsync", MediaCommand::Previous => "TrySkipPreviousAsync" };
         // A one-off process: a click mustn't wait behind the media poll's shared one.
-        let _ = output("powershell", &["-NoProfile", "-EncodedCommand", &ps_encode(&format!("{}if ($session) {{ $session.{method}().GetAwaiter().GetResult() | Out-Null }}", windows_session!()))]);
+        let _ = output("powershell", &["-NoProfile", "-EncodedCommand", &ps_encode(&format!("{}if ($session) {{ $session.{method}().GetAwaiter().GetResult() | Out-Null }}", windows_session(player)))]);
     }
 }
 
@@ -724,10 +783,10 @@ fn brightness() -> Option<u8> {
 
 /// A setting the Controls tab switches on and off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Toggle { Wifi, Bluetooth, Mute }
+pub enum Toggle { Wifi, Bluetooth, Mute, KeepAwake }
 
 impl Toggle {
-    pub const ALL: [Toggle; 3] = [Toggle::Wifi, Toggle::Bluetooth, Toggle::Mute];
+    pub const ALL: [Toggle; 4] = [Toggle::Wifi, Toggle::Bluetooth, Toggle::Mute, Toggle::KeepAwake];
 }
 
 /// The Wi-Fi adapter's device name (`en0` on most Macs, another with extra adapters).
@@ -754,6 +813,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
             Toggle::Wifi => output("nmcli", &["radio", "wifi"]).map(|o| o == "enabled"),
             Toggle::Bluetooth => output("bluetoothctl", &["show"]).filter(|o| o.contains("Powered:")).map(|o| o.contains("Powered: yes")),
             Toggle::Mute => sink().map(|(_, muted)| muted),
+            Toggle::KeepAwake => keep_awake(),
         }
     }
     #[cfg(target_os = "macos")]
@@ -763,6 +823,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
             // macOS has no Bluetooth CLI of its own: blueutil (Homebrew) when installed.
             Toggle::Bluetooth => output("blueutil", &["-p"]).map(|o| o == "1"),
             Toggle::Mute => output("osascript", &["-e", "output muted of (get volume settings)"]).map(|o| o == "true"),
+            Toggle::KeepAwake => keep_awake(),
         }
     }
     #[cfg(windows)]
@@ -770,6 +831,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
         let out = match t {
             Toggle::Wifi | Toggle::Bluetooth => powershell_radios(&format!("{WINDOWS_RADIOS}(@($radios | Where-Object {{ \"$($_.Kind)\" -eq '{}' }}) | Select-Object -First 1).State", radio_kind(t))),
             Toggle::Mute => powershell(&format!("{WINDOWS_AUDIO}[RippleAudio]::Muted()")),
+            Toggle::KeepAwake => return keep_awake(),
         };
         match out.as_str() { "On" | "True" => Some(true), "Off" | "False" => Some(false), _ => None }
     }
@@ -784,6 +846,7 @@ pub fn set_toggle(t: Toggle, on: bool) {
             Toggle::Wifi => { output("nmcli", &["radio", "wifi", word]); }
             Toggle::Bluetooth => { output("bluetoothctl", &["power", word]); }
             Toggle::Mute => if output("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", bit]).is_none() { output("pactl", &["set-sink-mute", "@DEFAULT_SINK@", bit]); },
+            Toggle::KeepAwake => set_keep_awake(on),
         }
     }
     #[cfg(target_os = "macos")]
@@ -792,6 +855,7 @@ pub fn set_toggle(t: Toggle, on: bool) {
             Toggle::Wifi => if let Some(dev) = wifi_device() { output("networksetup", &["-setairportpower", &dev, if on { "on" } else { "off" }]); },
             Toggle::Bluetooth => { output("blueutil", &["-p", if on { "1" } else { "0" }]); }
             Toggle::Mute => { output("osascript", &["-e", &format!("set volume output muted {on}")]); }
+            Toggle::KeepAwake => set_keep_awake(on),
         }
     }
     #[cfg(windows)]
@@ -799,8 +863,53 @@ pub fn set_toggle(t: Toggle, on: bool) {
         let _ = match t {
             Toggle::Wifi | Toggle::Bluetooth => powershell_radios(&format!("{WINDOWS_RADIOS}foreach ($r in @($radios | Where-Object {{ \"$($_.Kind)\" -eq '{}' }})) {{ Await ($r.SetStateAsync('{}')) ([Windows.Devices.Radios.RadioAccessStatus]) | Out-Null }}", radio_kind(t), if on { "On" } else { "Off" })),
             Toggle::Mute => powershell(&format!("{WINDOWS_AUDIO}[RippleAudio]::Mute(${on})")),
+            Toggle::KeepAwake => return set_keep_awake(on),
         };
     }
+}
+
+// Keep Awake is a process Ripple holds: no OS setting to read back, and it ends with Ripple.
+
+/// The process keeping the computer awake while Keep Awake is on.
+static AWAKE: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+
+/// On while its process runs; None where no tool can hold sleep off.
+fn keep_awake() -> Option<bool> {
+    let mut held = AWAKE.lock().unwrap_or_else(|e| e.into_inner());
+    // One that exited (its tool refused, or was killed) holds nothing.
+    if held.as_mut().is_some_and(|c| !matches!(c.try_wait(), Ok(None))) { *held = None }
+    if held.is_some() { return Some(true) }
+    #[cfg(target_os = "linux")]
+    let available = output("systemd-inhibit", &["--version"]).is_some();
+    #[cfg(not(target_os = "linux"))]
+    let available = true;
+    available.then_some(false)
+}
+
+fn set_keep_awake(on: bool) {
+    let mut held = AWAKE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut child) = held.take() {
+        // Its own process group: the inhibitor's child goes with it.
+        #[cfg(unix)]
+        // SAFETY: signals only the group this holder leads.
+        unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM); }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if !on { return }
+    // Each holder also quits when Ripple does, so a crash can't keep the computer up for good.
+    let pid = std::process::id();
+    #[cfg(target_os = "linux")]
+    let mut cmd = { let mut c = command("systemd-inhibit"); c.args(["--what=idle:sleep", "--who=Ripple", "--why=Keep Awake", "tail", &format!("--pid={pid}"), "-f", "/dev/null"]); c };
+    #[cfg(target_os = "macos")]
+    let mut cmd = { let mut c = command("caffeinate"); c.args(["-di", "-w", &pid.to_string()]); c };
+    // ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED, held by PowerShell's thread while it waits.
+    #[cfg(windows)]
+    let mut cmd = { let mut c = command("powershell"); c.args(["-NoProfile", "-EncodedCommand", &ps_encode(&format!("Add-Type -Name Power -Namespace Ripple -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint f);'; [Ripple.Power]::SetThreadExecutionState([uint32]2147483651) | Out-Null; Wait-Process -Id {pid}"))]); c };
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
+    *held = cmd.spawn().ok();
 }
 
 /// WinRT radio calls get a process of their own, so a slow one doesn't hold up the shared pollers.
@@ -856,6 +965,52 @@ pub fn power(p: Power) {
     let mut cmd = command(program);
     cmd.args(args);
     spawn(cmd);
+}
+
+// --- Connectivity ---
+
+/// Whether the computer reaches the internet, as the OS judges it, with no request of Ripple's
+/// own; None where it can't say. Windows and NetworkManager probe the internet; macOS and the
+/// Linux route fallback see only whether a route out exists.
+pub fn online() -> Option<bool> {
+    #[cfg(target_os = "linux")]
+    {
+        // NetworkManager's own check; without it, a default route.
+        match output("nmcli", &["-t", "networking", "connectivity"]) {
+            Some(state) => connectivity(&state),
+            None => std::fs::read_to_string("/proc/net/route").ok().map(|t| default_route(&t)),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        // Routing only: SystemConfiguration reachability sends nothing.
+        output("scutil", &["-r", "1.1.1.1"]).map(|o| o.starts_with("Reachable"))
+    }
+    #[cfg(windows)]
+    {
+        // Windows' own internet check (NCSI), per connected network.
+        match powershell("@(Get-NetConnectionProfile | Where-Object { \"$($_.IPv4Connectivity)\" -eq 'Internet' -or \"$($_.IPv6Connectivity)\" -eq 'Internet' }).Count -gt 0").as_str() {
+            "True" => Some(true),
+            "False" => Some(false),
+            _ => None,
+        }
+    }
+}
+
+/// `nmcli networking connectivity`: "none", or "limited" (a network with no way out), is offline.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn connectivity(state: &str) -> Option<bool> {
+    match state.trim() {
+        "full" | "portal" => Some(true),
+        "none" | "limited" => Some(false),
+        _ => None,
+    }
+}
+
+/// `/proc/net/route` has a default route (destination 0) on some interface.
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+fn default_route(table: &str) -> bool {
+    table.lines().skip(1).any(|l| l.split_whitespace().nth(1) == Some("00000000"))
 }
 
 // --- Caps Lock ---
@@ -1535,6 +1690,16 @@ mod tests {
     }
 
     #[test]
+    fn connectivity_reads_none_and_limited_as_offline() {
+        assert_eq!((connectivity("full\n"), connectivity("portal")), (Some(true), Some(true)));
+        assert_eq!((connectivity("none"), connectivity("limited")), (Some(false), Some(false)));
+        assert_eq!(connectivity("unknown"), None);
+        let head = "Iface\tDestination\tGateway\tFlags\n";
+        assert!(default_route(&format!("{head}wlan0\t00000000\t0102A8C0\t0003\nwlan0\t0002A8C0\t00000000\t0001")));
+        assert!(!default_route(&format!("{head}wlan0\t0002A8C0\t00000000\t0001")));
+    }
+
+    #[test]
     fn progress_needs_a_length_and_stays_within_it() {
         assert_eq!(progress(Some(30.5), Some(200.0)), Some((30, 200)));
         assert_eq!(progress(Some(250.0), Some(200.0)), Some((200, 200)));
@@ -1624,7 +1789,7 @@ mod tests {
         let started = std::time::Instant::now();
         let battery = battery();
         assert!(battery.is_none_or(|(percent, _)| percent <= 100));
-        let track = media();
+        let track = media("");
         let (bluetooth, camera, microphone) = (bluetooth_connected(), camera_in_use(), microphone_in_use());
         println!("battery={battery:?} media={track:?} bluetooth={bluetooth} camera={camera} microphone={microphone}");
         assert!(started.elapsed() < TIMEOUT * 5, "a hung tool must time out");
@@ -1638,14 +1803,38 @@ mod tests {
 
     #[test]
     fn the_playing_player_wins_over_idle_ones() {
+        let pick = |out: &str, prefer: &str| pick_player(&players(out), prefer).map(|p| p[0].to_string());
         let out = "firefox||Paused||Tab||A||||\nspotify||Playing||Song||B||Album||https://i/1\nchromium||Stopped||||||||";
-        assert_eq!(pick_player(out).map(|p| p[0]), Some("spotify"));
-        assert_eq!(pick_player("firefox||Stopped||Tab||A||||\nvlc||Paused||Film||||||").map(|p| p[0]), Some("vlc"));
-        assert_eq!(pick_player("chromium||Stopped||||||||"), None);
-        assert_eq!(pick_player(""), None);
+        assert_eq!(pick(out, "").as_deref(), Some("spotify"));
+        assert_eq!(pick("firefox||Stopped||Tab||A||||\nvlc||Paused||Film||||||", "").as_deref(), Some("vlc"));
+        assert_eq!(pick("chromium||Stopped||||||||", ""), None);
+        assert_eq!(pick("", ""), None);
         // Two instances of one app keep apart, so controls reach the playing one.
         let two = "chromium.instance11||Paused||Idle||A||||\nchromium.instance42||Playing||Song||B||||";
-        assert_eq!(pick_player(two).map(|p| p[0]), Some("chromium.instance42"));
+        assert_eq!(pick(two, "").as_deref(), Some("chromium.instance42"));
+    }
+
+    #[test]
+    fn a_chosen_player_shows_until_it_stops_and_several_playing_offer_a_choice() {
+        let pick = |out: &str, prefer: &str| pick_player(&players(out), prefer).map(|p| p[0].to_string());
+        let both = "firefox||Playing||Video||A||||\nspotify||Playing||Song||B||||\nvlc||Paused||Film||||||";
+        assert_eq!(pick(both, "").as_deref(), Some("firefox"));
+        assert_eq!(pick(both, "spotify").as_deref(), Some("spotify"));
+        assert_eq!(pick(both, "vlc").as_deref(), Some("firefox"), "paused, the choice gives way to one playing");
+        assert_eq!(pick("firefox||Paused||Video||A||||\nvlc||Paused||Film||||||", "vlc").as_deref(), Some("vlc"), "paused with nothing playing, it stays");
+        assert_eq!(pick("vlc||Stopped||Film||||||\nspotify||Playing||Song||B||||", "vlc").as_deref(), Some("spotify"));
+        assert_eq!(pick(both, "gone").as_deref(), Some("firefox"));
+        let ids = |all: &[(&'static str, bool)], shown| choices(all.iter().copied(), shown);
+        assert_eq!(ids(&[("firefox", true), ("spotify", true), ("vlc", false)], "spotify"), ["firefox", "spotify"]);
+        assert_eq!(ids(&[("firefox", true), ("vlc", false)], "vlc"), ["firefox", "vlc"], "the paused choice stays offered");
+        assert!(ids(&[("firefox", true), ("vlc", false)], "firefox").is_empty(), "one player is no choice");
+        assert_eq!(player_name("chromium.instance42"), "Chromium");
+        assert_eq!(player_name("Spotify.exe"), "Spotify");
+        assert_eq!(player_name("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"), "ZuneMusic");
+        assert_eq!(player_name("firefox.instance_1_23"), "Firefox");
+        assert_eq!(player_name(""), "");
+        assert_eq!(player_name("音楽"), "音楽");
+        assert_eq!(player_name("C:\\Music\\音楽.exe"), "C:\\Music\\音楽");
     }
 
     #[test]

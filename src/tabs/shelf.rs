@@ -1,14 +1,15 @@
 //! Shelf: files dropped on the Island, kept until they are dragged out or removed. A right-click
-//! on a file opens its menu: open, show in folder, rename, compress to .zip, extract a .zip.
+//! on a file opens its menu: open, show in folder, rename, compress to .zip, extract a .zip. A
+//! press selects a file (Shift or Ctrl/⌘ adds to the selection) to put in a new folder.
 
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rune::{DragItem, DragOutcome, El, Key, KeyEvent, PointerPress, TextEdit, Transition, Tx, col, el, icon, row, text, text_input};
+use rune::{DragItem, DragOutcome, El, Key, KeyEvent, Mods, PointerPress, TextEdit, Transition, Tx, col, el, icon, row, text, text_input};
 use rune_kit::{MenuItem, context_menu};
 
-use super::{Undo, tool, undo_button};
+use super::{Undo, accent, tool, undo_button};
 use crate::config::Tab;
 use crate::icons;
 use crate::island::{Island, Mode};
@@ -34,6 +35,40 @@ pub struct Shelf {
     /// File jobs running. Each writes beside its source, maybe in the download cache, and its
     /// result joins the Shelf only when it ends.
     pub jobs: usize,
+    /// The files selected, in the order picked; some may have left the Shelf since (`selection`).
+    pub selected: Vec<PathBuf>,
+}
+
+/// The selected files still on the Shelf, in the Shelf's order.
+fn selection(s: &Island) -> Vec<PathBuf> {
+    s.cfg.shelf.iter().filter(|f| s.shelf.selected.contains(f)).cloned().collect()
+}
+
+/// A press selects the file alone, or clears it when it is all that is selected; with Shift or
+/// Ctrl (⌘ on macOS) it joins or leaves the selection.
+fn select(s: &mut Island, path: &Path, mods: Mods) {
+    let selected = &mut s.shelf.selected;
+    let had = selected.iter().any(|p| p == path);
+    if mods.shift || mods.primary() {
+        if had { selected.retain(|p| p != path) } else { selected.push(path.to_path_buf()) }
+    } else if had && selected.len() == 1 {
+        selected.clear();
+    } else {
+        *selected = vec![path.to_path_buf()];
+    }
+}
+
+/// Moves `files` into a new folder beside the first, which takes their place on the Shelf.
+fn new_folder(s: &mut Island, files: Vec<PathBuf>) {
+    if files.is_empty() { return }
+    // Nextcloud syncs the Shelf's files, not folders: moving a synced file into one would delete
+    // it there and on every other device.
+    if files.iter().any(|f| s.shelf_synced(f)) { s.shelf.status = "Synced files stay out of folders: Nextcloud would delete them".into(); return }
+    // A running sync may be uploading them now, with no record yet to say so.
+    if s.shelf.sync.running { s.shelf.status = "Wait for the Nextcloud sync to finish".into(); return }
+    s.shelf.selected.clear();
+    let moved = files.clone();
+    job(s, "Making the folder…", files, move || group(&moved));
 }
 
 fn close_menu(s: &mut Island) {
@@ -41,26 +76,27 @@ fn close_menu(s: &mut Island) {
     s.open_select = None;
 }
 
-/// Swaps `old` for `new` in place on the Shelf, or puts `new` on top when `old` stays.
-fn shelve(s: &mut Island, old: Option<&Path>, new: PathBuf) {
+/// Puts `new` where the first of `old` is on the Shelf and takes the rest of `old` off, or puts
+/// `new` on top when none of `old` is there.
+fn shelve(s: &mut Island, old: &[PathBuf], new: PathBuf) {
     s.shelf_put(&[new.clone()], |shelf| {
         shelf.retain(|f| *f != new);
-        match old.and_then(|o| shelf.iter().position(|f| f == o)) {
-            Some(i) => shelf[i] = new,
-            None => shelf.insert(0, new),
-        }
+        let at = shelf.iter().position(|f| old.contains(f)).unwrap_or(0);
+        shelf.retain(|f| !old.contains(f));
+        shelf.insert(at.min(shelf.len()), new);
     });
 }
 
-/// Runs a blocking file job off the UI thread; its result goes on top of the Shelf.
-fn job(s: &mut Island, busy: &str, work: impl FnOnce() -> io::Result<PathBuf> + Send + 'static) {
+/// Runs a blocking file job off the UI thread; its result takes the place of `replaces` on the
+/// Shelf, or goes on top.
+fn job(s: &mut Island, busy: &str, replaces: Vec<PathBuf>, work: impl FnOnce() -> io::Result<PathBuf> + Send + 'static) {
     let Some(me) = s.me.clone() else { return };
     s.shelf.status = busy.into();
     s.shelf.jobs += 1;
-    me.spawn(work, |s, out| {
+    me.spawn(work, move |s, out| {
         s.shelf.jobs -= 1;
         match out {
-            Ok(path) => { s.shelf.status.clear(); shelve(s, None, path) }
+            Ok(path) => { s.shelf.status.clear(); shelve(s, &replaces, path) }
             Err(e) => s.shelf.status = e.to_string(),
         }
     });
@@ -77,7 +113,7 @@ fn paste(_: &mut Island, tx: &mut Tx) {
             None if !content.text().is_empty() => ("Pasted text", ".txt", content.text().as_bytes().to_vec()),
             None => { s.shelf.status = "The clipboard is empty".into(); return }
         };
-        job(s, "Pasting…", move || save_new(&dir, stem, ext, &bytes));
+        job(s, "Pasting…", Vec::new(), move || save_new(&dir, stem, ext, &bytes));
     });
 }
 
@@ -103,7 +139,7 @@ fn finish_rename(s: &mut Island, _: &mut Tx) {
     let Some(path) = s.shelf.renaming.take() else { return };
     match rename(&path, s.shelf.name.text.trim()) {
         Ok(new) if new == path => {}
-        Ok(new) => { s.shelf.status.clear(); shelve(s, Some(&path), new) }
+        Ok(new) => { s.shelf.status.clear(); shelve(s, &[path], new) }
         Err(e) => s.shelf.status = e.to_string(),
     }
 }
@@ -132,6 +168,26 @@ fn free(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 
 fn is_zip(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"))
+}
+
+/// Moves `files` into a new folder named "New Folder" beside the first; never over an existing
+/// entry. On a failure, the files moved so far go back and the folder goes.
+fn group(files: &[PathBuf]) -> io::Result<PathBuf> {
+    let first = files.first().ok_or_else(|| io::Error::other("Nothing selected"))?;
+    let names: Vec<_> = files.iter().map(|f| f.file_name().ok_or_else(|| io::Error::other("Can't move a folder's root"))).collect::<io::Result<_>>()?;
+    if names.iter().enumerate().any(|(i, n)| names[..i].contains(n)) { return Err(io::Error::other("Two selected files share a name")) }
+    let out = free(first.parent().unwrap_or(Path::new(".")), "New Folder", "");
+    std::fs::create_dir(&out)?;
+    for (i, (file, name)) in files.iter().zip(&names).enumerate() {
+        if let Err(e) = std::fs::rename(file, out.join(name)) {
+            // shortcut: a move across drives would be a copy and delete; it is refused instead.
+            let e = if e.kind() == io::ErrorKind::CrossesDevices { io::Error::other("Files on different drives can't share a folder") } else { e };
+            for (back, name) in files[..i].iter().zip(&names) { let _ = std::fs::rename(out.join(name), back); }
+            let _ = std::fs::remove_dir(&out);
+            return Err(e);
+        }
+    }
+    Ok(out)
 }
 
 /// Zips a file or a folder next to itself.
@@ -188,10 +244,17 @@ fn menu(s: &Island, path: &Path, tile: El, layer: &mut Vec<El>) -> El {
         .item(MenuItem::new(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in Folder" }).on_select_tx(act(|_, p, _| system::reveal(&p))))
         .separator()
         .item(MenuItem::new("Rename…").on_select_tx(act(start_rename)))
-        .item(MenuItem::new("Compress").on_select_tx(act(|s, p, _| job(s, "Compressing…", move || compress(&p)))));
+        .item(MenuItem::new("Compress").on_select_tx(act(|s, p, _| job(s, "Compressing…", Vec::new(), move || compress(&p)))));
     if is_zip(path) {
-        m = m.item(MenuItem::new("Extract Here").on_select_tx(act(|s, p, _| job(s, "Extracting…", move || extract(&p)))));
+        m = m.item(MenuItem::new("Extract Here").on_select_tx(act(|s, p, _| job(s, "Extracting…", Vec::new(), move || extract(&p)))));
     }
+    // The selection when this file is in it, else this file alone.
+    let selected = selection(s);
+    let label = if selected.len() > 1 && selected.iter().any(|f| f == path) { "New Folder with Selection" } else { "New Folder with File" };
+    m = m.item(MenuItem::new(label).on_select_tx(act(|s, p, _| {
+        let selected = selection(s);
+        new_folder(s, if selected.contains(&p) { selected } else { vec![p] })
+    })));
     m.item(MenuItem::new("Copy Path").on_select_tx(act(|_, p, tx| tx.copy(p.display().to_string()))))
         .separator()
         .item(MenuItem::new("Remove from Shelf").danger(true).on_select_tx(act(|s, p, _| { s.save(|c| c.shelf.retain(|f| *f != p)); s.nextcloud_shelf_sync() })))
@@ -211,6 +274,11 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
     }
     header = header.child(el().grow(1.0));
     if let Some(undo) = undo_button(s, Tab::Shelf) { header = header.child(undo) }
+    let selected = selection(s).len();
+    if selected > 0 {
+        let label = format!("New folder with {selected} selected");
+        header = header.child(tool(s, "new-folder", &icons::FOLDER_PLUS, &label).on_press(|s: &mut Island| { let files = selection(s); new_folder(s, files) }));
+    }
     header = header.child(tool(s, "paste-shelf", &icons::CLIPBOARD_PASTE, "Add from clipboard").on_press_tx(paste));
     if !s.cfg.shelf.is_empty() {
         header = header.child(tool(s, "clear-shelf", &icons::TRASH, "Clear shelf").on_press(|s: &mut Island| {
@@ -238,7 +306,8 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
     for path in &s.cfg.shelf {
         let name = file_name(path);
         let (out, moved) = (path.clone(), path.clone());
-        let (remove, target) = (path.clone(), path.clone());
+        let (remove, target, picked) = (path.clone(), path.clone(), path.clone());
+        let selected = s.shelf.selected.contains(path);
         let label = if s.shelf.renaming.as_ref() == Some(path) {
             text_input(&s.shelf.name, s.cfg.font(11.0, 500.0).lh(14.0)).key("shelf-rename").label("Name").single_line().w_full()
                 .color(fg).fill(fg.alpha(0.1 * fg.a)).radius(4.0)
@@ -247,9 +316,11 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
         } else {
             text(&name).font(s.cfg.font(11.0, 500.0)).color(fg).w_full().align(rune::Align::Center).max_lines(2).wrap_anywhere().a11y_hidden()
         };
-        let tile = col().key(format!("shelf-{}", path.display())).role("button").label(name.clone()).focusable(true)
+        let tile = col().key(format!("shelf-{}", path.display())).role("button").label(name.clone()).focusable(true).checked(selected)
             .w(84.0).padding(8.0).gap(6.0).items_center().radius(s.cfg.radius(12.0))
-            .hover(fg.alpha(0.08 * fg.a)).press(fg.alpha(0.14 * fg.a))
+            .fill(if selected { accent::blue().alpha(0.22) } else { fg.alpha(0.0) })
+            .hover(if selected { accent::blue().alpha(0.3) } else { fg.alpha(0.08 * fg.a) }).press(fg.alpha(0.14 * fg.a))
+            .on_press_tx(move |s: &mut Island, tx| select(s, &picked, tx.mods()))
             .transition(Transition::opacity())
             .drag_out(move |_: &Island| Some(DragItem::new().file(&out)))
             .on_drag_end(move |s: &mut Island, outcome, _| {
@@ -278,6 +349,56 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_selects_and_new_folder_moves_the_selection_in() {
+        use crate::config::{Config, ShelfSynced, Store};
+        let mut s = Island::new(Store::memory(Config::default()), Vec::new());
+        let (a, b) = (PathBuf::from("/a"), PathBuf::from("/b"));
+        select(&mut s, &a, Mods::default());
+        select(&mut s, &b, Mods { shift: true, ..Mods::default() });
+        assert_eq!(s.shelf.selected, [a.clone(), b.clone()]);
+        select(&mut s, &a, Mods { cmd: true, ..Mods::default() });
+        assert_eq!(s.shelf.selected, [b.clone()], "a modified press takes one out");
+        select(&mut s, &b, Mods::default());
+        assert!(s.shelf.selected.is_empty(), "pressing the only selected file clears it");
+
+        let dir = std::env::temp_dir().join(format!("ripple-shelf-group-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for f in ["a.txt", "b.txt", "sub/a.txt"] { std::fs::write(dir.join(f), f).unwrap() }
+        let clash = [dir.join("a.txt"), dir.join("sub/a.txt")];
+        assert!(group(&clash).is_err() && !dir.join("New Folder").exists(), "two of one name make nothing");
+        assert!(group(&[dir.join("b.txt"), dir.join("gone.txt")]).is_err());
+        assert!(dir.join("b.txt").exists() && !dir.join("New Folder").exists(), "a failure puts moved files back");
+        let out = group(&[dir.join("a.txt"), dir.join("b.txt")]).unwrap();
+        assert_eq!(out, dir.join("New Folder"));
+        assert_eq!(std::fs::read_to_string(out.join("b.txt")).unwrap(), "b.txt");
+        assert_eq!(group(&[dir.join("sub/a.txt")]).unwrap(), dir.join("sub/New Folder"));
+
+        // A file Nextcloud has too stays put: moved into a folder, the sync would delete it there.
+        let mut cfg = Config::default();
+        (cfg.nextcloud.url, cfg.nextcloud.user) = ("https://cloud.example".into(), "me".into());
+        cfg.nextcloud.synced_with = cfg.nextcloud.account();
+        cfg.nextcloud.shelf_record = vec![ShelfSynced { remote: format!("{}/b.txt", cfg.nextcloud.shelf_folder()), path: dir.join("b.txt"), ..ShelfSynced::default() }];
+        let mut s = Island::new(Store::memory(cfg), Vec::new());
+        std::fs::write(dir.join("b.txt"), "b").unwrap();
+        new_folder(&mut s, vec![dir.join("c.txt"), dir.join("b.txt")]);
+        assert!(!s.shelf.status.is_empty() && dir.join("b.txt").exists());
+        // Still so with sync turned off: turned back on, it would delete the moved file there.
+        let mut cfg = s.cfg.clone();
+        cfg.nextcloud.url.clear();
+        let mut s = Island::new(Store::memory(cfg), Vec::new());
+        new_folder(&mut s, vec![dir.join("b.txt")]);
+        assert!(!s.shelf.status.is_empty() && dir.join("b.txt").exists(), "sync off");
+        // A running sync may be uploading a file it has no record of yet.
+        let mut s = Island::new(Store::memory(Config::default()), Vec::new());
+        s.shelf.sync.running = true;
+        std::fs::write(dir.join("c.txt"), "c").unwrap();
+        new_folder(&mut s, vec![dir.join("c.txt")]);
+        assert!(!s.shelf.status.is_empty() && dir.join("c.txt").exists(), "sync running");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn compress_extract_and_rename_round_trip() {

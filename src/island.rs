@@ -135,6 +135,8 @@ pub enum Bubble {
     Call,
     /// Coding agents working, or one waiting on the user.
     Agents,
+    /// No internet, as the OS judges it.
+    Offline,
     /// The plugin at this index in `Plugins::list`, by its `live` function.
     Plugin(usize),
     /// A VPN is up: its exit country and IP.
@@ -145,7 +147,7 @@ pub enum Bubble {
 impl Bubble {
     /// The tab a press opens, when the activity has one.
     fn tab(self) -> Option<Tab> {
-        match self { Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(Tab::Discord), Bubble::Agents => Some(Tab::Agents), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
+        match self { Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(Tab::Discord), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
     }
 }
 
@@ -385,6 +387,10 @@ pub struct Island {
     brightness: Option<u8>,
     /// Caps Lock is on: its alert stays until it goes off.
     caps_lock: bool,
+    /// No internet: its live activity shows until it is back.
+    offline: bool,
+    /// The last connectivity poll found none; going offline needs two in a row.
+    offline_seen: bool,
     /// A multiplayer match waiting on the user (`games::watch`).
     pub game: Option<crate::games::Match>,
     /// The match the user just answered, ignored until the game stops reporting it.
@@ -543,6 +549,8 @@ impl Island {
             brightness: None,
             timed: Vec::new(),
             caps_lock: false,
+            offline: false,
+            offline_seen: false,
             game: None,
             answered: None,
             fullscreen: false,
@@ -666,6 +674,7 @@ impl Island {
             (self.download.is_some(), Bubble::Download),
             (tabs::discord_live(self).is_some(), Bubble::Call),
             (tabs::agents_live(self).is_some(), Bubble::Agents),
+            (self.offline, Bubble::Offline),
         ].into_iter()
             .chain((0..plugins).map(|i| (tabs::plugin_live(self, i).is_some(), Bubble::Plugin(i))))
             .chain([(self.cfg.vpn_alerts && self.vpn.is_some(), Bubble::Vpn), (self.caps_lock, Bubble::CapsLock)])
@@ -679,6 +688,7 @@ impl Island {
             Bubble::Download => self.download.map(|d| d.label()),
             Bubble::Call => tabs::discord_live(self).map(|l| l.label),
             Bubble::Agents => tabs::agents_live(self).map(|l| l.label),
+            Bubble::Offline => Some("Offline".into()),
             Bubble::Plugin(i) => tabs::plugin_live(self, *i).map(|l| l.label),
             Bubble::Vpn => self.vpn.as_ref().map(crate::vpn::Exit::label),
             Bubble::CapsLock => None,
@@ -1541,6 +1551,15 @@ impl Island {
         true
     }
 
+    /// Offline shows from the second offline poll in a row (one alone may be a network switching
+    /// over) until a poll finds the internet, or can't tell.
+    pub fn set_online(&mut self, online: Option<bool>) -> bool {
+        let offline = online == Some(false);
+        let seen = std::mem::replace(&mut self.offline_seen, offline);
+        let now = offline && (seen || self.offline);
+        now != self.offline && { self.offline = now; true }
+    }
+
     /// Camera and microphone alerts take turns, three seconds each.
     pub fn set_capture(&mut self, camera: Option<bool>, microphone: Option<bool>, tx: &mut Tx) -> bool {
         let (camera, microphone) = (camera.unwrap_or(self.camera), microphone.unwrap_or(self.microphone));
@@ -1805,8 +1824,8 @@ impl Island {
                 std::thread::sleep(std::time::Duration::from_millis(ms));
             });
         }
-        let h = me.clone();
-        every(2000, move || { let t = system::media(); h.update_if(move |s, tx| s.poll_track(t, tx)); });
+        let (h, store) = (me.clone(), self.store.clone());
+        every(2000, move || { let t = system::media(&store.get().player); h.update_if(move |s, tx| s.poll_track(t, tx)); });
         let h = me.clone();
         every(10000, move || { let b = system::bluetooth_connected(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_bluetooth(b, tx))); });
         let h = me.clone();
@@ -1833,6 +1852,8 @@ impl Island {
         let h = me.clone();
         std::thread::spawn(move || crate::games::watch(|g| h.update_if(move |s, tx| s.report(tx, |s, _| s.set_game(g)))));
         self.discord_watch();
+        let h = me.clone();
+        every(5000, move || { let o = system::online(); h.update_if(move |s, tx| s.report(tx, |s, _| s.set_online(o))); });
         let h = me.clone();
         every(5000, move || { let b = system::battery(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_battery(b, tx))); });
         let h = me.clone();
@@ -2084,6 +2105,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Download => ("bubble-download".into(), s.download.map_or_else(el, |d| download_ring(s, d, h * 0.6))),
         Bubble::Call => ("bubble-call".into(), tabs::discord_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Agents => ("bubble-agents".into(), tabs::agents_live(s).map_or_else(el, |l| l.bubble(h))),
+        Bubble::Offline => ("bubble-offline".into(), icon(&icons::WIFI_OFF, h * 0.45).color(accent::red())),
         Bubble::Plugin(i) => (format!("bubble-plugin-{i}"), tabs::plugin_live(s, i).map_or_else(el, |l| l.bubble(h))),
         Bubble::Vpn => ("bubble-vpn".into(), s.vpn.as_ref().map_or_else(el, |exit| vpn_bubble(cfg, exit, h))),
         Bubble::CapsLock => ("bubble-caps-lock".into(), el().role("img").label("Caps Lock").child(icon(Alert::CapsLock.icon(), h * 0.45).color(fg).a11y_hidden())),
@@ -2094,6 +2116,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Download => "Downloading: open Ripple".into(),
         Bubble::Call => "Discord call: open its tab".into(),
         Bubble::Agents => "Coding agents: open their tab".into(),
+        Bubble::Offline => "Offline: open Controls".into(),
         Bubble::Plugin(i) => format!("{}: open its plugin", s.plugins.list.get(i).map_or("Plugin", |p| p.name.as_str())),
         Bubble::Vpn => s.vpn.as_ref().map_or_else(|| "VPN".into(), |e| format!("VPN, {}: open Ripple", vpn_spoken(e))),
         Bubble::CapsLock => "Caps Lock is on: open Ripple".into(),
@@ -2179,6 +2202,9 @@ fn glance(s: &Island, fg: Color) -> El {
                 .child(text(d.label()).font(style.features("'tnum' 1")).color(download_color(s)).a11y_hidden())),
             Bubble::Call => tabs::discord_live(s).map_or_else(el, |l| l.view(style)),
             Bubble::Agents => tabs::agents_live(s).map_or_else(el, |l| l.view(style)),
+            Bubble::Offline => row().key("offline").gap(6.0).center_y()
+                .child(icon(&icons::WIFI_OFF, 16.0).color(accent::red()))
+                .child(text("Offline").font(style).color(accent::red())),
             Bubble::Plugin(i) => tabs::plugin_live(s, *i).map_or_else(el, |l| l.view(style)),
             Bubble::Vpn => s.vpn.as_ref().map_or_else(el, |exit| row().key("vpn").role("img").label(format!("VPN, {}", vpn_spoken(exit))).gap(6.0).center_y()
                 .child(icon(&icons::SHIELD, 14.0).color(accent::green()).a11y_hidden())
@@ -2356,7 +2382,16 @@ pub fn control(s: &mut Island, command: MediaCommand) {
         let track = Track { playing, paused: !playing, ..track.clone() };
         me.update_if(move |s, tx| { s.expect_playing = Some((playing, tx.clock() + 3.0)); s.set_track(Some(track), tx) });
     }
-    std::thread::spawn(move || system::media_control(command));
+    let player = s.track.as_ref().map(|t| t.player.clone()).unwrap_or_default();
+    std::thread::spawn(move || system::media_control(command, &player));
+}
+
+/// Shows the next of the players playing (`Track::players`), and keeps to it while it plays, or is paused with nothing else playing.
+pub fn next_player(s: &mut Island) {
+    let Some(next) = s.track.as_ref().and_then(Track::next_player).map(str::to_string) else { return };
+    s.save(|c| c.player = next.clone());
+    let Some(me) = s.me.clone() else { return };
+    std::thread::spawn(move || { let t = system::media(&next); me.update_if(move |s, tx| s.poll_track(t, tx)); });
 }
 
 #[cfg(test)]
@@ -2864,6 +2899,20 @@ mod tests {
         assert!(!s.set_bluetooth(false, &mut tx));
         assert!(s.set_bluetooth(false, &mut tx));
         assert_eq!((s.alert(), s.alert_label(Alert::Bluetooth).as_str()), (Some(Alert::Bluetooth), "Disconnected"));
+    }
+
+    #[test]
+    fn offline_shows_from_the_second_poll_until_back_online() {
+        let mut s = island(Config::default());
+        assert!(!s.set_online(Some(false)), "one offline poll alone shows nothing");
+        assert!(s.set_online(Some(false)));
+        assert_eq!((s.activities(), s.live().as_deref()), (vec![Bubble::Offline], Some("Offline")));
+        assert!(s.set_online(None));
+        assert!(s.activities().is_empty(), "an unknown state hides it");
+        s.set_online(Some(false));
+        s.set_online(Some(false));
+        assert!(s.set_online(Some(true)));
+        assert!(s.activities().is_empty());
     }
 
     #[test]

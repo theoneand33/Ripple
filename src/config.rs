@@ -509,6 +509,9 @@ pub struct Config {
     pub rain_alerts: bool,
     /// Synced lyrics under the Overview player, looked up on LRCLIB by title and artist.
     pub lyrics: bool,
+    /// The media player the Island shows while it plays, or is paused with nothing else playing (`Track::player`), chosen
+    /// when several play; empty for the first one playing.
+    pub player: String,
     /// World Clocks: the cities shown, as typed (Open-Meteo looks each one up).
     pub world_clocks: Vec<String>,
     pub theme: String,
@@ -647,6 +650,7 @@ impl Default for Config {
             rain_alerts: true,
             // Off until asked for: it sends each track's title and artist to lrclib.net.
             lyrics: false,
+            player: String::new(),
             world_clocks: ["London", "New York", "Tokyo"].map(Into::into).into(),
             theme: "none".into(),
             auto_theme: false,

@@ -1,4 +1,4 @@
-//! Controls: quick toggles (Wi-Fi, Bluetooth, mute) and power actions (lock, sleep, restart,
+//! Controls: quick toggles (Wi-Fi, Bluetooth, mute, keep awake) and power actions (lock, sleep, restart,
 //! shut down). Restart and Shut Down ask for a second press, as they close every app.
 
 use rune::{Color, El, col, el, icon, row, text};
@@ -51,6 +51,7 @@ pub fn view(s: &Island) -> El {
             Toggle::Wifi => ("Wi-Fi", &icons::WIFI, accent::blue()),
             Toggle::Bluetooth => ("Bluetooth", &icons::BLUETOOTH, accent::bluetooth()),
             Toggle::Mute => ("Mute", &icons::VOLUME_X, accent::orange()),
+            Toggle::KeepAwake => ("Keep Awake", &icons::COFFEE, accent::teal()),
         };
         let state = s.controls.toggles[t as usize];
         let on = state == Some(true);
@@ -102,10 +103,11 @@ mod tests {
         assert_eq!(s.controls.armed, Some(Power::Restart), "the first press only arms");
         s.controls_power(Power::ShutDown);
         assert_eq!(s.controls.armed, Some(Power::ShutDown), "another action re-arms instead of running");
-        s.controls.toggles = [Some(false), None, Some(true)];
+        s.controls.toggles = [Some(false), None, Some(true), Some(false)];
         s.controls_flip(Toggle::Bluetooth);
         s.controls_flip(Toggle::Mute);
-        assert_eq!(s.controls.toggles, [Some(false), None, Some(false)], "an unknown toggle stays put; a known one flips");
+        s.controls_flip(Toggle::KeepAwake);
+        assert_eq!(s.controls.toggles, [Some(false), None, Some(false), Some(true)], "an unknown toggle stays put; a known one flips");
         assert_eq!(s.controls.armed, None, "a toggle disarms");
     }
 }
