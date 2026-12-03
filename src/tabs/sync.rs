@@ -101,9 +101,7 @@ impl Island {
             if enabled { self.shelf.sync.again = true } else { self.shelf.sync.error = None }
             return;
         }
-        let Some(cache) = self.store.dir().map(|d| d.join("Shelf")) else { return };
-        // No sync is downloading into the cache, so what it holds off the Shelf has left it.
-        prune_shelf_cache(&cache, &self.cfg.shelf);
+        let Some(cache) = self.shelf_prune() else { return };
         if !enabled { self.shelf.sync.error = None; return }
         let Some(me) = self.me.clone() else { return };
         self.shelf.sync.running = true;
@@ -146,6 +144,16 @@ impl Island {
             });
         }
         if std::mem::take(&mut self.shelf.sync.again) && current { self.nextcloud_shelf_sync() }
-        else if let Some(cache) = self.store.dir().map(|d| d.join("Shelf")) { prune_shelf_cache(&cache, &self.cfg.shelf) }
+        else { self.shelf_prune(); }
+    }
+
+    /// Empties the Shelf's download cache of files that left the Shelf, then gives its folder.
+    /// Call it only while no sync runs. Files Undo can bring back stay until it can't.
+    fn shelf_prune(&self) -> Option<PathBuf> {
+        let cache = self.store.dir()?.join("Shelf");
+        let mut keep = self.cfg.shelf.clone();
+        if let Some(Undo::Shelf(files)) = &self.undo { keep.extend_from_slice(files) }
+        prune_shelf_cache(&cache, &keep);
+        Some(cache)
     }
 }
