@@ -970,7 +970,8 @@ pub fn power(p: Power) {
 // --- Connectivity ---
 
 /// Whether the computer reaches the internet, as the OS judges it, with no request of Ripple's
-/// own; None where it can't say.
+/// own; None where it can't say. Windows and NetworkManager probe the internet; macOS and the
+/// Linux route fallback see only whether a route out exists.
 pub fn online() -> Option<bool> {
     #[cfg(target_os = "linux")]
     {

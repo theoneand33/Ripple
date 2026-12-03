@@ -125,7 +125,7 @@ Any other agent: run `ripple hook <name>` from its hooks with Claude Code's JSON
 
 Still Mode is the compact idle state. With standby mode on, the Island rests in Quick Mode instead.
 
-When the computer loses the internet, an Offline live activity shows beside the time until it is back; press it to open Controls.
+When the computer loses the internet, an Offline live activity shows beside the time until it is back; press it to open Controls. Ripple sends nothing to check: it asks the OS. Windows and NetworkManager (`nmcli`) test the internet itself. macOS, and Linux without NetworkManager, only know whether there is a route out, so they show Offline when the network is gone, not when Wi-Fi is up but the internet is down.
 
 Quick Mode appears when you hover over the Island. It shows the time, weather, and battery, or the current track with playback controls when music is playing.
 
