@@ -457,7 +457,7 @@ pub struct Config {
     /// An alert when a VPN connects or drops, and its exit country and IP as a live activity.
     pub vpn_alerts: bool,
     /// The user's own service for a VPN's exit IP and country; empty for ipinfo.io, which also
-    /// stands in when this one fails.
+    /// stands in when this one fails (Settings says so).
     pub vpn_lookup: String,
     /// 20-20-20: every 20 minutes, look 20 feet away for 20 seconds.
     pub eye_breaks: bool,

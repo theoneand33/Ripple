@@ -100,8 +100,13 @@ fn retry_after(failures: u32) -> Duration {
     Duration::from_secs(match failures { 0 | 1 => 60, 2 => 300, _ => 900 })
 }
 
+/// A lookup made before a new tunnel's routes are up goes out the usual interface and reads
+/// the home exit; one this long after catches that.
+const CONFIRM: Duration = Duration::from_secs(30);
+
 /// Calls `on` with the tunnel's exit when one comes up or changes, and None when it goes down.
 /// An exit the lookup can't find still reports, empty, and is looked up again after `retry_after`.
+/// A new tunnel's first exit is looked up once more after `CONFIRM`, in case its routes came late.
 /// `lookup` gives the user's lookup URL (empty for none), or None while VPN alerts are off: then
 /// nothing is looked up. Runs for good: call it on a thread of its own.
 pub fn watch(lookup: impl Fn() -> Option<String>, on: impl Fn(Option<Exit>)) {
@@ -117,9 +122,13 @@ pub fn watch(lookup: impl Fn() -> Option<String>, on: impl Fn(Option<Exit>)) {
             if !last.is_empty() { on(None) }
         } else if now != last || retry_at.is_some_and(|at| Instant::now() >= at) {
             // The tunnel's routes may land a moment after its address does.
-            if now != last { std::thread::sleep(Duration::from_secs(1)); failures = 0 }
+            let new = now != last;
+            if new { std::thread::sleep(Duration::from_secs(1)); failures = 0 }
             let found = exit(url.as_deref().unwrap_or_default());
-            (failures, retry_at) = match found { Some(_) => (0, None), None => (failures + 1, Some(Instant::now() + retry_after(failures + 1))) };
+            (failures, retry_at) = match found {
+                Some(_) => (0, new.then(|| Instant::now() + CONFIRM)),
+                None => (failures + 1, Some(Instant::now() + retry_after(failures + 1))),
+            };
             on(Some(found.unwrap_or_default()));
         }
         last = now;
