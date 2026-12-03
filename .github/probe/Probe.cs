@@ -31,7 +31,7 @@ public static class Probe {
     static uint ripple;
     static int sw, sh;
 
-    static void L(string s) { lock (log) { log.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff") + " " + s); log.Flush(); } }
+    static void L(string s) { log.WriteLine(DateTime.Now.ToString("HH:mm:ss.fff") + " " + s); log.Flush(); }
 
     static string Cls(IntPtr h) { var b = new StringBuilder(256); GetClassNameW(h, b, 256); return b.ToString(); }
 
