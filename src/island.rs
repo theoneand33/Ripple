@@ -992,8 +992,9 @@ impl Island {
     /// The pointer stayed off the Island and its dock.
     fn leave(&mut self, tx: &mut Tx) -> bool {
         if self.hovered { return false }
-        // Kept open by choice: Large waits for a click or the shortcut.
-        if self.mode == Mode::Large && !self.cfg.close_on_leave {
+        // Kept open by choice: Large waits for a click or the shortcut. A colour pick takes the
+        // pointer away on purpose, so the picker stays open to show the colour it read.
+        if self.mode == Mode::Large && (!self.cfg.close_on_leave || self.colors.picking) {
             self.close_at = None;
             return std::mem::take(&mut self.left);
         }
@@ -2809,6 +2810,25 @@ mod tests {
         s.poll(61.0, &mut Tx::default());
         assert_eq!(s.mode, Mode::Quick, "a click closes it");
         // Quick, the hover's glance, still closes on leaving.
+        s.hover(true, &mut Tx::default());
+        s.hover(false, &mut Tx::default());
+        s.poll(62.0, &mut Tx::default());
+        assert_eq!(s.mode, Mode::Still);
+    }
+
+    #[test]
+    fn the_color_picker_stays_open_through_a_pick() {
+        let mut s = island(Config { standby: false, ..Config::default() });
+        s.hover(true, &mut Tx::default());
+        s.toggle(&mut Tx::default());
+        s.colors.picking = true;
+        s.hover(false, &mut Tx::default());
+        s.poll(1.0, &mut Tx::default());
+        s.poll(60.0, &mut Tx::default());
+        s.colors.picking = false;
+        s.poll(61.0, &mut Tx::default());
+        assert_eq!(s.mode, Mode::Large, "the picked colour shows");
+        // Back on the Island and off again, it closes as usual.
         s.hover(true, &mut Tx::default());
         s.hover(false, &mut Tx::default());
         s.poll(62.0, &mut Tx::default());
