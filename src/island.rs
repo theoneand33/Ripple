@@ -13,7 +13,7 @@ use rune::{
 
 use crate::config::{Config, FullscreenRule, Position, Store, Tab};
 use crate::net::Weather;
-use crate::platform::{self, Passthrough, Screen};
+use crate::platform::{self, Passthrough, Rounded, Screen};
 use crate::system::{self, MediaCommand, Track};
 use crate::tabs::{self, accent};
 use crate::icons;
@@ -922,29 +922,42 @@ impl Island {
         Some([left, if self.placement.top { y + ih } else { y - gap - h }, w, gap + h])
     }
 
+    /// The Island's corner radii, in Rune's `corners` order: a capsule compact, 44 open; notch
+    /// mode squares the top.
+    fn corner_radii(&self) -> [f32; 4] {
+        if self.cfg.win95() { return [0.0; 4] }
+        let r = if self.mode == Mode::Large { 44.0 } else { self.rect()[3] / 2.0 };
+        if self.cfg.notch_mode { [0.0, 0.0, r, r] } else { [r; 4] }
+    }
+
     /// What the pointer can be over: the Island at its hover scale with the edge strip and the
     /// bubbles beside it, then the dock under Large. Apart, as the dock is wider than the Island.
-    fn parts(&self) -> Vec<[f32; 4]> {
-        let [x, y, w, h] = self.rect();
+    fn parts(&self) -> Vec<Rounded> {
+        let rect = self.rect();
         let grow = (HOVER_SCALE - 1.0) / 2.0;
-        let (mx, my) = (w * grow + 2.0, h * grow + 2.0);
-        let [x, y, w, h] = [x - mx, y - my, w + 2.0 * mx, h + 2.0 * my];
-        let [x, y, w, h] = if self.edge_strip().is_some() { [x, 0.0, w, y + h] } else { [x, y, w, h] };
+        let island = Rounded { rect, radii: self.corner_radii() }.grow(rect[2] * grow + 2.0, rect[3] * grow + 2.0);
+        let ([x, y, w, h], [tl, tr, br, bl]) = (island.rect, island.radii);
+        // The edge strip reaches the display's top: square there.
+        let (y, h, radii) = if self.edge_strip().is_some() { (0.0, y + h, [0.0, 0.0, br, bl]) } else { (y, h, [tl, tr, br, bl]) };
         let bubbles = self.bubbles();
         let l = bubbles.iter().map(|b| b.1[0]).fold(x, f32::min);
         let r = bubbles.iter().map(|b| b.1[0] + b.1[2]).fold(x + w, f32::max);
-        let mut parts = vec![[l, y, r - l, h]];
-        parts.extend(self.dock_rect());
+        // Bubbles are as tall and as round as the compact Island, so its corners stand for theirs.
+        let mut parts = vec![Rounded { rect: [l, y, r - l, h], radii }];
+        // Rounded on the far side, as the dock's pill; square across the gap to the Island.
+        let pill = self.cfg.radius(DOCK.0 / 2.0);
+        let dock_radii = if self.placement.top { [0.0, 0.0, pill, pill] } else { [pill, pill, 0.0, 0.0] };
+        parts.extend(self.dock_rect().map(|rect| Rounded { rect, radii: dock_radii }));
         parts
     }
 
     /// Room around each of the open Island's parts (`cfg.safe_zone`) that counts as the Island,
     /// so a pointer that strays just past an edge doesn't close it. Only while the pointer is on
     /// it: clicks beside an Island resting open (standby) pass through to what is under it.
-    fn safe_zones(&self) -> Vec<[f32; 4]> {
+    fn safe_zones(&self) -> Vec<Rounded> {
         let m = self.cfg.safe_zone;
         if m <= 0.0 || self.mode == Mode::Still || !self.hovered || self.open_select.is_some() { return Vec::new() }
-        self.parts().into_iter().map(|[x, y, w, h]| [x - m, y - m, w + 2.0 * m, h + 2.0 * m]).collect()
+        self.parts().into_iter().map(|p| p.grow(m, m)).collect()
     }
 
     /// A press in the safe zone is a press beside the Island: it closes, as leaving would.
@@ -1095,6 +1108,9 @@ impl Island {
     /// Remembers the window that has focus, to hand it back on close; `then` runs once it is
     /// known. GNOME Wayland asks Window Calls off the UI thread, as focus would name the Island.
     fn remember_prior(&mut self, then: impl FnOnce(&mut Island) + Send + 'static) {
+        // Plasma Wayland names no window to remember; KWin follows focus for `give_focus_back`.
+        #[cfg(target_os = "linux")]
+        platform::track_focus();
         if !self.focused && matches!(self.me, Some(Host::Window(_))) { self.prior = platform::focused_window() }
         #[cfg(target_os = "linux")]
         if !self.focused && self.prior.is_none() && let Some(me @ Host::Window(_)) = self.me.clone() {
@@ -1801,19 +1817,17 @@ impl Island {
         }
 
         // A select's menu opens outside the Island: the whole window takes clicks while one is open.
-        // The dock, the bubbles and the safe zone take clicks too: the region spans them all.
-        let region = if self.open_select.is_some() { [0.0, 0.0, self.placement.canvas_w, CANVAS.1] } else {
+        // The dock, the bubbles and the safe zone take clicks too.
+        let shapes = if self.open_select.is_some() { vec![Rounded::square([0.0, 0.0, self.placement.canvas_w, CANVAS.1])] } else {
             let zones = self.safe_zones();
-            let rects = if zones.is_empty() { self.parts() } else { zones };
-            let (l, t) = rects.iter().fold((f32::MAX, f32::MAX), |(l, t), r| (l.min(r[0]), t.min(r[1])));
-            let (r, b) = rects.iter().fold((f32::MIN, f32::MIN), |(r, b), p| (r.max(p[0] + p[2]), b.max(p[1] + p[3])));
-            [l, t, r - l, b - t]
+            if zones.is_empty() { self.parts() } else { zones }
         };
         let screen = self.screen();
         // The window's points are the Island's times its zoom.
         let k = self.placement.zoom;
         let (wx, wy) = self.placement.window;
-        self.passthrough.sync(region.map(|v| v * k), (wx * k, wy * k), &screen, tx);
+        let shapes: Vec<Rounded> = shapes.into_iter().map(|s| s.scaled(k)).collect();
+        self.passthrough.sync(&shapes, (wx * k, wy * k), &screen, tx);
         changed
     }
 
@@ -2007,9 +2021,7 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     let large = s.mode == Mode::Large;
     // The tucked lip keeps the Island's fill; its content stays out of sight.
     let (bg, fg) = if !hidden { (s.island_bg(), cfg.text()) } else if tucked { (s.island_bg(), Color::TRANSPARENT) } else { (Color::TRANSPARENT, Color::TRANSPARENT) };
-    let radii = if cfg.win95() { [0.0; 4] }
-        else if cfg.notch_mode { let r = if large { 44.0 } else { h / 2.0 }; [0.0, 0.0, r, r] }
-        else { [if large { 44.0 } else { h / 2.0 }; 4] };
+    let radii = s.corner_radii();
 
     let mut island = el().key("island").role("group").label("Ripple").hit()
         .absolute(left, top).size(w, h)
@@ -2075,7 +2087,7 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     island = island.child(border(s, radii, hidden));
     let mut canvas = el().key("canvas").w_full().h_full();
     // Behind everything, so the Island, its dock and bubbles still take their own presses.
-    for (i, [x, y, w, h]) in s.safe_zones().into_iter().enumerate() {
+    for (i, Rounded { rect: [x, y, w, h], .. }) in s.safe_zones().into_iter().enumerate() {
         canvas = canvas.child(el().key(format!("safe-zone-{i}")).hit().absolute(x, y).size(w, h).a11y_hidden()
             .on_press_tx(Island::press_beside)
             .on_hover_change(move |s: &mut Island, hovered, tx| s.set_over(4 + i, hovered, tx)));
@@ -2799,7 +2811,7 @@ mod tests {
         assert!(s.safe_zones().is_empty(), "resting, clicks around it pass through");
         s.hover(true, &mut Tx::default());
         assert_eq!(s.mode, Mode::Quick);
-        let [x, y, w, h] = s.safe_zones()[0];
+        let [x, y, w, h] = s.safe_zones()[0].rect;
         let [ix, iy, iw, ih] = s.rect();
         let m = s.cfg.safe_zone;
         assert!(x <= ix - m && y <= iy - m && x + w >= ix + iw + m && y + h >= iy + ih + m);

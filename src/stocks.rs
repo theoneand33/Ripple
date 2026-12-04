@@ -20,10 +20,9 @@ impl Range {
         match self { Range::Day => ("1d", "5m"), Range::Week => ("5d", "30m"), Range::Month => ("1mo", "1d"), Range::All => ("max", "1mo") }
     }
 
-    /// Days of Sure's daily balances.
-    fn days(self) -> i64 {
-        // shortcut: All is the last 1,999 days, which `pages` fits in 20 pages per account.
-        match self { Range::Day => 1, Range::Week => 7, Range::Month => 30, Range::All => 1999 }
+    /// Days of Sure's daily balances; None for every day Sure has.
+    fn days(self) -> Option<i64> {
+        match self { Range::Day => Some(1), Range::Week => Some(7), Range::Month => Some(30), Range::All => None }
     }
 }
 
@@ -137,10 +136,12 @@ fn money(s: &str, currency: &str) -> Option<f64> {
     Some(if s.contains('-') { -n } else { n })
 }
 
-/// `GET {url}/api/v1/{path}`, every page of it, each page's `field` array joined; an error past `max_pages`.
-fn pages(url: &str, key: &str, path: &str, query: &[(&str, String)], field: &str, max_pages: u32) -> Result<Vec<Value>, String> {
+/// `GET {url}/api/v1/{path}`, every page of it, each page's `field` array joined.
+fn pages(url: &str, key: &str, path: &str, query: &[(&str, String)], field: &str) -> Result<Vec<Value>, String> {
     let mut all = Vec::new();
-    for page in 1..=max_pages {
+    // 1,000 pages (100,000 items; 270 years of daily balances) bounds a server whose paging
+    // never ends, such as one that ignores `page` and repeats the first.
+    for page in 1..=1000 {
         let mut req = crate::net::agent().get(format!("{url}/api/v1/{path}")).header("x-api-key", key)
             .query("per_page", "100").query("page", page.to_string());
         for (k, v) in query { req = req.query(*k, v) }
@@ -155,9 +156,10 @@ fn pages(url: &str, key: &str, path: &str, query: &[(&str, String)], field: &str
         // A login or proxy page answers 200 too.
         let Some(items) = body[field].as_array() else { return Err(format!("{url} isn't Sure's API")) };
         all.extend(items.iter().cloned());
-        if i64::from(page) >= body["pagination"]["total_pages"].as_i64().unwrap_or(0) { return Ok(all) }
+        // An empty page ends it too, so a `total_pages` past the data can't page forever.
+        if items.is_empty() || page >= body["pagination"]["total_pages"].as_i64().unwrap_or(0) { return Ok(all) }
     }
-    Err(format!("Sure has more {path} than Ripple reads"))
+    Err(format!("Sure's {field} didn't end after 1,000 pages"))
 }
 
 /// The day `days` before today (UTC), as `YYYY-MM-DD`.
@@ -179,12 +181,11 @@ pub fn portfolio(url: &str, key: &str, range: Range, base: &str, rates: Option<&
         }
     };
     let url = if url.trim().is_empty() { "https://app.sure.am" } else { url.trim().trim_end_matches('/') };
-    // shortcut: up to 100 accounts, enough for a person's own; more is an error.
-    let accounts: Vec<Value> = pages(url, key, "accounts", &[], "accounts", 1)?.into_iter()
+    let accounts: Vec<Value> = pages(url, key, "accounts", &[], "accounts")?.into_iter()
         .filter(|a| matches!(a["account_type"].as_str(), Some("investment" | "crypto"))).collect();
     let ids: Vec<&str> = accounts.iter().filter_map(|a| a["id"].as_str()).collect();
     // The last week's holdings: each account's latest day of them is what it holds now.
-    let holdings = if ids.is_empty() { Vec::new() } else { pages(url, key, "holdings", &[("start_date", days_ago(7))], "holdings", 50)? };
+    let holdings = if ids.is_empty() { Vec::new() } else { pages(url, key, "holdings", &[("start_date", days_ago(7))], "holdings")? };
     // Per day: the balance, and its net market flows.
     let mut history: BTreeMap<String, [f64; 2]> = BTreeMap::new();
     let mut out = Vec::new();
@@ -212,8 +213,10 @@ pub fn portfolio(url: &str, key: &str, range: Range, base: &str, rates: Option<&
                 (acct.cost, acct.value) = (acct.cost + qty * avg * hk, acct.value + amount * hk);
             }
         }
-        let query = [("account_id", id.to_string()), ("start_date", days_ago(range.days()))];
-        for b in pages(url, key, "balances", &query, "balances", 20)? {
+        let mut query = vec![("account_id", id.to_string())];
+        // Without a start date Sure sends every balance the account has.
+        query.extend(range.days().map(|d| ("start_date", days_ago(d))));
+        for b in pages(url, key, "balances", &query, "balances")? {
             if let (Some(day), Some(cents)) = (b["date"].as_str(), b["end_balance_cents"].as_f64()) {
                 let d = history.entry(day.into()).or_default();
                 d[0] += cents / minor(cur) * k;
@@ -331,5 +334,33 @@ mod tests {
         assert_eq!(portfolio(&base, "bad", Range::Day, "EUR", None), Err("Sure refused the API key".into()));
         let html = serve(|_| crate::testserver::Response { status: 200, headers: Vec::new(), body: "<html>Sign in</html>".into() });
         assert_eq!(portfolio(&html, "k", Range::Day, "EUR", None), Err(format!("{html} isn't Sure's API")));
+    }
+
+    #[test]
+    fn pages_through_every_account_and_all_history() {
+        // 250 accounts and, for the first, 250 days of balances from 2001: three pages of each.
+        let base = serve(|r| {
+            let (path, q) = r.path.split_once('?').unwrap_or((&r.path, ""));
+            let arg = |k: &str| q.split('&').find_map(|p| p.strip_prefix(&format!("{k}="))).map(str::to_string);
+            let (page, per): (usize, usize) = (arg("page").unwrap().parse().unwrap(), arg("per_page").unwrap().parse().unwrap());
+            let (field, items): (&str, Vec<serde_json::Value>) = match path {
+                "/api/v1/accounts" => ("accounts", (0..250).map(|i| serde_json::json!({"id": format!("a{i}"), "name": format!("A{i}"), "balance_cents": 1_00, "currency": "EUR", "account_type": "investment"})).collect()),
+                "/api/v1/holdings" => ("holdings", Vec::new()),
+                "/api/v1/balances" => ("balances", if arg("account_id").as_deref() != Some("a0") { Vec::new() } else {
+                    // Newest first, as Sure orders them; a start date leaves out the days before it.
+                    (0..250).rev().map(|d| format!("2001-{:02}-{:02}", d / 28 + 1, d % 28 + 1))
+                        .filter(|day| arg("start_date").is_none_or(|s| *day >= s))
+                        .map(|day| serde_json::json!({"date": day, "end_balance_cents": 1_00, "net_market_flows_cents": 0})).collect()
+                }),
+                _ => return json(404, serde_json::json!({})),
+            };
+            let total_pages = items.len().div_ceil(per);
+            let mut b = serde_json::json!({"pagination": {"page": page, "per_page": per, "total_count": items.len(), "total_pages": total_pages}});
+            b[field] = items.into_iter().skip((page - 1) * per).take(per).collect();
+            json(200, b)
+        });
+        let p = portfolio(&base, "k", Range::All, "EUR", None).unwrap();
+        assert_eq!((p.accounts.len(), p.total(), p.history.len()), (250, 250.0, 250));
+        assert_eq!(portfolio(&base, "k", Range::Month, "EUR", None).unwrap().history.len(), 0, "30D asks only for the last 30 days");
     }
 }

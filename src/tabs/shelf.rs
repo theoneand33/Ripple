@@ -179,15 +179,70 @@ fn group(files: &[PathBuf]) -> io::Result<PathBuf> {
     let out = free(first.parent().unwrap_or(Path::new(".")), "New Folder", "");
     std::fs::create_dir(&out)?;
     for (i, (file, name)) in files.iter().zip(&names).enumerate() {
-        if let Err(e) = std::fs::rename(file, out.join(name)) {
-            // shortcut: a move across drives would be a copy and delete; it is refused instead.
-            let e = if e.kind() == io::ErrorKind::CrossesDevices { io::Error::other("Files on different drives can't share a folder") } else { e };
-            for (back, name) in files[..i].iter().zip(&names) { let _ = std::fs::rename(out.join(name), back); }
+        if let Err(e) = move_entry(file, &out.join(name)) {
+            for (back, name) in files[..i].iter().zip(&names) { let _ = move_entry(&out.join(name), back); }
             let _ = std::fs::remove_dir(&out);
             return Err(e);
         }
     }
     Ok(out)
+}
+
+/// Moves a file or folder to `to`, which must not exist: a rename, or across drives a copy and
+/// then a delete.
+fn move_entry(from: &Path, to: &Path) -> io::Result<()> {
+    match std::fs::rename(from, to) {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => move_across(from, to),
+        done => done,
+    }
+}
+
+/// Moves `from` to `to` on another drive. The copy is made under a hidden name beside `to`,
+/// flushed to disk, then renamed into place; only then is `from` set aside under a hidden name
+/// (a rename on its own drive, so all or nothing) and deleted. A failure before that leaves
+/// `from` as it was and no copy behind.
+fn move_across(from: &Path, to: &Path) -> io::Result<()> {
+    let name = to.file_name().ok_or_else(|| io::Error::other("No name to move to"))?.to_string_lossy();
+    let part = to.with_file_name(format!(".{name}.ripple-move"));
+    let old = from.with_file_name(format!(".{}.ripple-moved", from.file_name().unwrap_or_default().to_string_lossy()));
+    let remove = |p: &Path| if p.symlink_metadata().is_ok_and(|m| m.is_dir()) { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+    if to.symlink_metadata().is_ok() { return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Something is already there")) }
+    if let Err(e) = copy_all(from, &part).and_then(|()| std::fs::rename(&part, to)) {
+        let _ = remove(&part);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(from, &old) {
+        let _ = remove(to);
+        return Err(e);
+    }
+    // The move is done: a leftover the delete misses is a hidden copy, never lost data.
+    let _ = remove(&old);
+    Ok(())
+}
+
+/// Copies a file, a folder with all it holds, or a link (as a link), each file flushed to disk.
+fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
+    let kind = from.symlink_metadata()?.file_type();
+    if kind.is_symlink() {
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(std::fs::read_link(from)?, to);
+        #[cfg(not(unix))]
+        return Err(io::Error::other("Can't move a link to another drive"));
+    }
+    if kind.is_dir() {
+        std::fs::create_dir(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            copy_all(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        return Ok(());
+    }
+    // Written, flushed, and only then given the source's permissions: Windows flushes only a
+    // writable handle, and a read-only copy would refuse one.
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    io::copy(&mut File::open(from)?, &mut out)?;
+    out.sync_all()?;
+    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
 }
 
 /// Zips a file or a folder next to itself.
@@ -268,7 +323,10 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
     let mut header = row().key("shelf-header").w_full().h(28.0).gap(8.0).center_y()
         .child(text("Shelf").font(s.cfg.font(17.0, 700.0)).color(fg))
         .child(icon(&icons::INBOX, 16.0).color(muted).a11y_hidden());
-    let status = if s.shelf.status.is_empty() { s.shelf.sync.error.as_deref().unwrap_or_default() } else { &s.shelf.status };
+    // Shelf files the last sync left off Nextcloud: each tile says so, and this says why.
+    let unsynced = |f: &PathBuf| s.cfg.nextcloud.enabled() && s.shelf.sync.unsynced.contains(f);
+    let why = if s.cfg.shelf.iter().any(unsynced) { "Folders and missing files don't sync" } else { "" };
+    let status = if s.shelf.status.is_empty() { s.shelf.sync.error.as_deref().unwrap_or(why) } else { &s.shelf.status };
     if !status.is_empty() {
         header = header.child(text(status).font(s.cfg.font(12.0, 400.0)).color(muted).shrink().min_w(0.0).max_lines(1));
     }
@@ -316,7 +374,8 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
         } else {
             text(&name).font(s.cfg.font(11.0, 500.0)).color(fg).w_full().align(rune::Align::Center).max_lines(2).wrap_anywhere().a11y_hidden()
         };
-        let tile = col().key(format!("shelf-{}", path.display())).role("button").label(name.clone()).focusable(true).checked(selected)
+        let local = unsynced(path);
+        let tile = col().key(format!("shelf-{}", path.display())).role("button").label(if local { format!("{name}, not synced") } else { name.clone() }).focusable(true).checked(selected)
             .w(84.0).padding(8.0).gap(6.0).items_center().radius(s.cfg.radius(12.0))
             .fill(if selected { accent::blue().alpha(0.22) } else { fg.alpha(0.0) })
             .hover(if selected { accent::blue().alpha(0.3) } else { fg.alpha(0.08 * fg.a) }).press(fg.alpha(0.14 * fg.a))
@@ -341,6 +400,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
                     ),
             )
             .child(label);
+        let tile = if local { tile.child(text("Not synced").font(s.cfg.font(10.0, 500.0)).color(muted).a11y_hidden()) } else { tile };
         files = files.child(menu(s, path, tile, layer));
     }
     root.child(el().key("shelf-scroll").w_full().grow(1.0).min_h(0.0).scroll_x().child(files))
@@ -397,6 +457,39 @@ mod tests {
         std::fs::write(dir.join("c.txt"), "c").unwrap();
         new_folder(&mut s, vec![dir.join("c.txt")]);
         assert!(!s.shelf.status.is_empty() && dir.join("c.txt").exists(), "sync running");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_move_to_another_drive_copies_then_deletes() {
+        let dir = std::env::temp_dir().join(format!("ripple-shelf-move-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("docs/sub")).unwrap();
+        std::fs::create_dir_all(dir.join("to")).unwrap();
+        std::fs::write(dir.join("a.txt"), "hello").unwrap();
+        std::fs::write(dir.join("docs/sub/b.txt"), "world").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("sub/b.txt", dir.join("docs/link")).unwrap();
+        let hidden = |d: &Path| std::fs::read_dir(d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with('.')).count();
+
+        move_across(&dir.join("a.txt"), &dir.join("to/a.txt")).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("to/a.txt")).unwrap(), "hello");
+        assert!(!dir.join("a.txt").exists());
+        move_across(&dir.join("docs"), &dir.join("to/docs")).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("to/docs/sub/b.txt")).unwrap(), "world");
+        #[cfg(unix)]
+        assert_eq!(std::fs::read_link(dir.join("to/docs/link")).unwrap(), Path::new("sub/b.txt"), "a link stays a link");
+        assert!(!dir.join("docs").exists());
+        assert_eq!((hidden(&dir), hidden(&dir.join("to"))), (0, 0), "no copy or set-aside original is left");
+
+        // A failed copy leaves the source and nothing beside the destination; nothing is overwritten.
+        assert!(move_across(&dir.join("to/a.txt"), &dir.join("nowhere/a.txt")).is_err());
+        assert!(dir.join("to/a.txt").exists() && !dir.join("nowhere").exists());
+        std::fs::write(dir.join("b.txt"), "other").unwrap();
+        assert!(move_across(&dir.join("b.txt"), &dir.join("to/a.txt")).is_err());
+        assert_eq!([std::fs::read_to_string(dir.join("b.txt")).unwrap(), std::fs::read_to_string(dir.join("to/a.txt")).unwrap()], ["other", "hello"]);
+        assert!(move_across(&dir.join("gone.txt"), &dir.join("to/gone.txt")).is_err());
+        assert_eq!(hidden(&dir.join("to")), 0, "a partial copy is removed");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

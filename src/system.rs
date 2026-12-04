@@ -471,9 +471,148 @@ pub fn watch_drags(on: impl Fn(bool)) {
     }
     #[cfg(target_os = "macos")]
     { crate::mac::watch_drags(on) }
-    // shortcut: Windows has no public signal for a drag that starts in another app; add an OLE hook if users ask.
     #[cfg(windows)]
-    { let _ = on; }
+    { if let Err(e) = windows_drags(&on) { eprintln!("Ripple: desktop drags go unseen: {e}") } }
+}
+
+/// Where a press is on its way to being a file drag (Windows).
+#[cfg(any(windows, test))]
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Press {
+    Up,
+    /// Down at `from`; `watch` when it began over another app's window (not Ripple's, nor a full screen app).
+    Down { from: (i32, i32), watch: bool },
+    /// Moved past half the drag threshold: the drop target is kept under the pointer.
+    Sensing,
+    /// The drop target was offered files; the Shelf is open until the button comes up.
+    Drag,
+}
+
+/// One tick: the press after it, and `Some(started)` when a file drag starts or ends. `watch` is
+/// read only for a new press; `files` says the drop target was offered files since the last tick.
+#[cfg(any(windows, test))]
+fn press_step(press: Press, held: bool, at: (i32, i32), threshold: (i32, i32), watch: bool, files: bool) -> (Press, Option<bool>) {
+    match (press, held) {
+        (Press::Drag, false) => (Press::Up, Some(false)),
+        (_, false) => (Press::Up, None),
+        (Press::Up, true) => (Press::Down { from: at, watch }, None),
+        // Half the threshold: the target is in place before the app starts its drag at the full one.
+        (Press::Down { from, watch: true }, true) if (at.0 - from.0).abs() * 2 > threshold.0 || (at.1 - from.1).abs() * 2 > threshold.1 => (Press::Sensing, None),
+        (Press::Sensing, true) if files => (Press::Drag, Some(true)),
+        (press, true) => (press, None),
+    }
+}
+
+/// Windows has no global drag signal, but OLE asks whichever window is under the pointer whether
+/// it takes a drag. So while a button is held and moved, a nearly clear window with a drop target
+/// follows the pointer; when OLE offers it files, a drag has started, from any app. It accepts
+/// nothing and hides, so the drag carries on to the windows beneath. A press that isn't a drag
+/// (selecting text, moving a window) keeps the mouse captured by its own window, so the sensor
+/// takes none of its input.
+#[cfg(windows)]
+fn windows_drags(on: &impl Fn(bool)) -> windows::core::Result<()> {
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    use windows::core::{PCWSTR, w};
+    use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::Ole::{IDropTarget, OleInitialize, RegisterDragDrop};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GUITHREADINFO, GetCursorPos, GetGUIThreadInfo, GetSystemMetrics, GetWindowThreadProcessId, HWND_TOPMOST, LWA_ALPHA, MSG,
+        MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassW, SM_CXDRAG, SM_CYDRAG, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TranslateMessage, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_POPUP, WindowFromPoint,
+    };
+    unsafe extern "system" fn proc(window: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        // SAFETY: the arguments Windows passed in.
+        unsafe { DefWindowProcW(window, msg, w, l) }
+    }
+    /// The sensor's side, in pixels: wide enough that the pointer stays on it between ticks.
+    const SIDE: i32 = 64;
+    // SAFETY: Win32 calls on this thread's own window, with valid pointers that outlive each call.
+    unsafe {
+        // The drop target lives in this thread's apartment: OLE's calls to it arrive as this thread's messages.
+        OleInitialize(None)?;
+        let instance: HINSTANCE = GetModuleHandleW(PCWSTR::null())?.into();
+        let class = w!("RippleDragSensor");
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), hInstance: instance, lpszClassName: class, ..Default::default() });
+        let ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        let sensor = CreateWindowExW(ex, class, w!(""), WS_POPUP, 0, 0, SIDE, SIDE, None, None, Some(instance), None)?;
+        // Nearly clear but not fully, which hit-testing (and so OLE) would pass over.
+        SetLayeredWindowAttributes(sensor, COLORREF(0), 1, LWA_ALPHA)?;
+        let files = Arc::new(AtomicBool::new(false));
+        RegisterDragDrop(sensor, &IDropTarget::from(DragSensor(files.clone())))?;
+        let threshold = (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG));
+        let own = std::process::id();
+        let (mut press, mut shown) = (Press::Up, false);
+        loop {
+            // A tick, or sooner when a message (one of OLE's calls) arrives.
+            MsgWaitForMultipleObjects(None, false, 15, QS_ALLINPUT);
+            let mut msg = MSG::default();
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let held = [VK_LBUTTON, VK_RBUTTON].into_iter().any(|key| GetAsyncKeyState(i32::from(key.0)) < 0);
+            let mut at = POINT::default();
+            if GetCursorPos(&mut at).is_err() { continue }
+            let watch = press == Press::Up && held && {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(WindowFromPoint(at), Some(&raw mut pid));
+                pid != own && !crate::platform::fullscreen()
+            };
+            let (next, change) = press_step(press, held, (at.x, at.y), threshold, watch, files.load(Ordering::Relaxed));
+            press = next;
+            if press != Press::Sensing { files.store(false, Ordering::Relaxed) }
+            // Only while another window holds the mouse capture, as every OLE drag source does:
+            // an app that doesn't capture its presses would otherwise send its moves and release here.
+            let mut gui = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            let captured = GetGUIThreadInfo(0, &mut gui).is_ok() && !gui.hwndCapture.0.is_null() && gui.hwndCapture != sensor;
+            if press == Press::Sensing && captured {
+                let _ = SetWindowPos(sensor, Some(HWND_TOPMOST), at.x - SIDE / 2, at.y - SIDE / 2, SIDE, SIDE, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                shown = true;
+            } else if shown {
+                let _ = ShowWindow(sensor, SW_HIDE);
+                shown = false;
+            }
+            if let Some(started) = change { on(started) }
+        }
+    }
+}
+
+/// The drop target under the pointer while a press is sensed: notes whether a drag offers files
+/// (CF_HDROP) and takes nothing.
+#[cfg(windows)]
+#[windows::core::implement(windows::Win32::System::Ole::IDropTarget, Agile = false)]
+struct DragSensor(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(windows)]
+impl windows::Win32::System::Ole::IDropTarget_Impl for DragSensor_Impl {
+    fn DragEnter(&self, data: windows::core::Ref<windows::Win32::System::Com::IDataObject>, _: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS, _: &windows::Win32::Foundation::POINTL, effect: *mut windows::Win32::System::Ole::DROPEFFECT) -> windows::core::Result<()> {
+        use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
+        let format = FORMATETC { cfFormat: windows::Win32::System::Ole::CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        // SAFETY: `format` outlives the call.
+        let files = data.as_ref().is_some_and(|d| unsafe { d.QueryGetData(&format) } == windows::Win32::Foundation::S_OK);
+        self.0.store(files, std::sync::atomic::Ordering::Relaxed);
+        refuse(effect);
+        Ok(())
+    }
+    fn DragOver(&self, _: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS, _: &windows::Win32::Foundation::POINTL, effect: *mut windows::Win32::System::Ole::DROPEFFECT) -> windows::core::Result<()> {
+        refuse(effect);
+        Ok(())
+    }
+    fn DragLeave(&self) -> windows::core::Result<()> { Ok(()) }
+    fn Drop(&self, _: windows::core::Ref<windows::Win32::System::Com::IDataObject>, _: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS, _: &windows::Win32::Foundation::POINTL, effect: *mut windows::Win32::System::Ole::DROPEFFECT) -> windows::core::Result<()> {
+        refuse(effect);
+        Ok(())
+    }
+}
+
+/// Tells OLE the sensor takes no drop.
+#[cfg(windows)]
+fn refuse(effect: *mut windows::Win32::System::Ole::DROPEFFECT) {
+    // SAFETY: OLE passes a valid pointer, or null.
+    if !effect.is_null() { unsafe { *effect = windows::Win32::System::Ole::DROPEFFECT_NONE } }
 }
 
 /// A drag source owns `XdndSelection` from its start (XDND); the pointer's buttons say when it ends.
@@ -497,13 +636,35 @@ fn x11_drags(on: &impl Fn(bool)) -> Result<(), Box<dyn std::error::Error>> {
         let listed = conn.get_property(false, e.owner, types, AtomEnum::ATOM, 0, 256)?.reply()?;
         if listed.type_ != x11rb::NONE && !listed.value32().is_some_and(|mut t| t.any(|a| a == uris)) { continue }
         on(true);
-        // shortcut: gives up after 30 s, as XWayland may not see the release over a native Wayland window.
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while conn.query_pointer(root)?.reply()?.mask.intersects(buttons) && std::time::Instant::now() < until {
+        loop {
             std::thread::sleep(std::time::Duration::from_millis(50));
+            let held = conn.query_pointer(root)?.reply()?.mask.intersects(buttons);
+            if drag_ended(held, || pointer_grabbed(&conn, root)) { break }
         }
         on(false);
     }
+}
+
+/// An X drag is over once the server sees its button come up, or once no client holds the pointer
+/// grab every XDND source keeps for the drag. XWayland misses the release when it lands on a native
+/// Wayland window (that window has the pointer then), but the source still ends its drag and lets go
+/// of the grab when the compositor reports the drop or cancel. `grabbed` is asked only while held.
+#[cfg(any(target_os = "linux", test))]
+fn drag_ended(held: bool, grabbed: impl FnOnce() -> bool) -> bool { !held || !grabbed() }
+
+/// Some client holds the pointer grab: grabbing it here is refused. A grab that succeeds is let go at once.
+#[cfg(target_os = "linux")]
+fn pointer_grabbed(conn: &impl x11rb::connection::Connection, root: u32) -> bool {
+    use x11rb::protocol::xproto::{ConnectionExt as _, EventMask, GrabMode, GrabStatus};
+    let Ok(Ok(reply)) = conn.grab_pointer(false, root, EventMask::NO_EVENT, GrabMode::ASYNC, GrabMode::ASYNC, x11rb::NONE, x11rb::NONE, x11rb::CURRENT_TIME).map(|c| c.reply()) else {
+        // The server didn't answer: count the grab as held, as the button mask still is.
+        return true;
+    };
+    if reply.status == GrabStatus::SUCCESS {
+        let _ = conn.ungrab_pointer(x11rb::CURRENT_TIME).map(|c| c.check());
+        return false;
+    }
+    true
 }
 
 // --- Bluetooth, camera, microphone ---
@@ -570,8 +731,14 @@ pub fn camera_in_use() -> bool {
 
 pub fn microphone_in_use() -> bool {
     #[cfg(target_os = "linux")]
-    // One line per stream recording from a source.
-    { output("pactl", &["list", "short", "source-outputs"]).is_some_and(|o| !o.is_empty()) }
+    {
+        let json = |what: &str| output("pactl", &["-f", "json", "list", what]);
+        match json("source-outputs").zip(json("sources")).and_then(|(streams, sources)| pulse_recording(&streams, &sources, std::process::id())) {
+            Some(recording) => recording,
+            // pactl before PulseAudio 16 has no JSON: any stream recording counts (one line each).
+            None => output("pactl", &["list", "short", "source-outputs"]).is_some_and(|o| !o.is_empty()),
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         #[repr(C)]
@@ -581,25 +748,82 @@ pub fn microphone_in_use() -> bool {
             fn AudioObjectGetPropertyDataSize(object: u32, address: *const Address, qualifier_size: u32, qualifier: *const std::ffi::c_void, size: *mut u32) -> i32;
             fn AudioObjectGetPropertyData(object: u32, address: *const Address, qualifier_size: u32, qualifier: *const std::ffi::c_void, size: *mut u32, data: *mut std::ffi::c_void) -> i32;
         }
+        // 'prs#' kAudioHardwarePropertyProcessObjectList, 'piri' kAudioProcessPropertyIsRunningInput, 'ppid' kAudioProcessPropertyPID;
         // 'dev#' kAudioHardwarePropertyDevices, 'stm#' kAudioDevicePropertyStreams, 'gone' kAudioDevicePropertyDeviceIsRunningSomewhere;
         // scopes 'glob' (global) and 'inpt' (input). 1 is kAudioObjectSystemObject.
         let at = |selector: &[u8; 4], scope: &[u8; 4]| Address { selector: u32::from_be_bytes(*selector), scope: u32::from_be_bytes(*scope), element: 0 };
-        // SAFETY (both closures): a size query, and a read into a buffer of the size it gave.
+        // SAFETY (all three closures): a size query, and reads into buffers of the size the call is given.
         let size_of = |object: u32, a: &Address| { let mut n = 0u32; (unsafe { AudioObjectGetPropertyDataSize(object, a, 0, std::ptr::null(), &mut n) } == 0).then_some(n) };
-        let running = |device: u32| { let (mut v, mut n) = (0u32, 4u32); unsafe { AudioObjectGetPropertyData(device, &at(b"gone", b"glob"), 0, std::ptr::null(), &mut n, (&raw mut v).cast()) == 0 && v != 0 } };
-        let devices = at(b"dev#", b"glob");
-        let Some(mut n) = size_of(1, &devices) else { return false };
-        let mut ids = vec![0u32; n as usize / 4];
-        // SAFETY: `ids` holds `n` bytes; `n` is updated to the bytes written.
-        if unsafe { AudioObjectGetPropertyData(1, &devices, 0, std::ptr::null(), &mut n, ids.as_mut_ptr().cast()) } != 0 { return false }
-        ids.truncate(n as usize / 4);
-        // Any device that has input streams: an app may record from a mic that isn't the system default.
-        // shortcut: "running somewhere" is device-wide, so a headset playing music, or a loopback driver carrying audio,
-        // lights the dot; a missed recording is worse, so it is read at global scope too (the input scope may be refused).
-        ids.iter().any(|&d| size_of(d, &at(b"stm#", b"inpt")).is_some_and(|n| n > 0) && running(d))
+        let value = |object: u32, selector: &[u8; 4]| { let (mut v, mut n) = (0u32, 4u32); (unsafe { AudioObjectGetPropertyData(object, &at(selector, b"glob"), 0, std::ptr::null(), &mut n, (&raw mut v).cast()) } == 0).then_some(v) };
+        let list = |a: &Address| {
+            let mut n = size_of(1, a)?;
+            let mut ids = vec![0u32; n as usize / 4];
+            (unsafe { AudioObjectGetPropertyData(1, a, 0, std::ptr::null(), &mut n, ids.as_mut_ptr().cast()) } == 0).then(|| { ids.truncate(n as usize / 4); ids })
+        };
+        // Per process (macOS 14.2+): one with an input stream running, so a device busy only playing
+        // (a headset's music, a loopback driver) doesn't count. Ripple's own process is skipped.
+        if let Some(processes) = list(&at(b"prs#", b"glob")) {
+            let own = std::process::id();
+            return processes.iter().any(|&p| value(p, b"piri").is_some_and(|v| v != 0) && value(p, b"ppid") != Some(own));
+        }
+        // Older macOS has no process objects: any device with input streams that is running. That is
+        // device-wide (a headset playing music counts too); a missed recording is worse than a stray dot.
+        let Some(devices) = list(&at(b"dev#", b"glob")) else { return false };
+        devices.iter().any(|&d| size_of(d, &at(b"stm#", b"inpt")).is_some_and(|n| n > 0) && value(d, b"gone").is_some_and(|v| v != 0))
     }
     #[cfg(windows)]
-    { capability_in_use("microphone") }
+    { capture_session_active().unwrap_or_else(|_| capability_in_use("microphone")) }
+}
+
+/// Whether a stream records from a source, given `pactl -f json list source-outputs` and
+/// `pactl -f json list sources`. A corked (paused) stream, one reading a sink's monitor (a
+/// visualiser, a loopback carrying playback) and Ripple's own don't count. None when either isn't
+/// the JSON expected.
+#[cfg(any(target_os = "linux", test))]
+fn pulse_recording(streams: &str, sources: &str, own_pid: u32) -> Option<bool> {
+    let streams: Vec<serde_json::Value> = serde_json::from_str(streams).ok()?;
+    let sources: Vec<serde_json::Value> = serde_json::from_str(sources).ok()?;
+    // PulseAudio and PipeWire both name a sink's monitor source "<sink>.monitor".
+    let monitors: Vec<u64> = sources.iter()
+        .filter(|s| s["name"].as_str().is_some_and(|n| n.ends_with(".monitor")))
+        .filter_map(|s| s["index"].as_u64())
+        .collect();
+    let own = own_pid.to_string();
+    Some(streams.iter().any(|s| s["corked"] != true
+        && s["source"].as_u64().is_some_and(|source| !monitors.contains(&source))
+        && s["properties"]["application.process.id"].as_str() != Some(own.as_str())))
+}
+
+/// Any app but Ripple with an active session on a capture endpoint (WASAPI): per app, so a device
+/// busy only playing doesn't count, and a session that ended is gone at once. A silent session
+/// still counts, as a call on mute records all the same. The system sounds session is skipped.
+#[cfg(windows)]
+fn capture_session_active() -> windows::core::Result<bool> {
+    use windows::core::Interface;
+    use windows::Win32::Foundation::S_OK;
+    use windows::Win32::Media::Audio::{AudioSessionStateActive, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture};
+    use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize};
+    // SAFETY: COM calls on interfaces COM handed back; a successful init is paired with an uninit.
+    // A thread already in another apartment (RPC_E_CHANGED_MODE) can still make these calls.
+    unsafe {
+        let init = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let found = (|| {
+            let devices = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)?.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
+            let own = std::process::id();
+            for i in 0..devices.GetCount()? {
+                let sessions = devices.Item(i)?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+                for j in 0..sessions.GetCount()? {
+                    let session: IAudioSessionControl2 = sessions.GetSession(j)?.cast()?;
+                    if session.GetState()? == AudioSessionStateActive && session.IsSystemSoundsSession() != S_OK && session.GetProcessId()? != own {
+                        return Ok(true);
+                    }
+                }
+            }
+            Ok(false)
+        })();
+        if init.is_ok() { CoUninitialize() }
+        found
+    }
 }
 
 /// Windows records a capability's use per app; a stop time of 0 means it is in use now.
@@ -1835,6 +2059,44 @@ mod tests {
         assert_eq!(player_name(""), "");
         assert_eq!(player_name("音楽"), "音楽");
         assert_eq!(player_name("C:\\Music\\音楽.exe"), "C:\\Music\\音楽");
+    }
+
+    #[test]
+    fn only_a_running_stream_from_a_real_source_records() {
+        let sources = r#"[{"index":50,"name":"alsa_input.usb-mic"},{"index":51,"name":"alsa_output.headset.monitor"}]"#;
+        let stream = |source: u32, corked: bool, pid: &str| format!(r#"[{{"index":7,"source":{source},"corked":{corked},"properties":{{"application.process.id":"{pid}"}}}}]"#);
+        assert_eq!(pulse_recording(&stream(50, false, "100"), sources, 1), Some(true));
+        assert_eq!(pulse_recording(&stream(50, true, "100"), sources, 1), Some(false), "a corked stream is paused");
+        assert_eq!(pulse_recording(&stream(51, false, "100"), sources, 1), Some(false), "a sink's monitor carries playback, not a mic");
+        assert_eq!(pulse_recording(&stream(50, false, "1"), sources, 1), Some(false), "Ripple's own stream");
+        assert_eq!(pulse_recording("[]", sources, 1), Some(false));
+        assert_eq!(pulse_recording("Unknown option -f", sources, 1), None, "old pactl falls back");
+    }
+
+    #[test]
+    fn an_x_drag_ends_on_release_or_when_its_grab_goes() {
+        assert!(drag_ended(false, || unreachable!("the grab isn't asked once released")));
+        assert!(!drag_ended(true, || true));
+        assert!(drag_ended(true, || false), "XWayland's stale button: the source let go");
+    }
+
+    #[test]
+    fn a_held_press_that_moves_and_is_offered_files_is_a_drag() {
+        let t = (4, 4);
+        let (p, _) = press_step(Press::Up, true, (100, 100), t, true, false);
+        assert_eq!(p, Press::Down { from: (100, 100), watch: true });
+        assert_eq!(press_step(p, true, (101, 101), t, false, false), (p, None), "inside half the threshold");
+        let (p, change) = press_step(p, true, (103, 100), t, false, false);
+        assert_eq!((p, change), (Press::Sensing, None));
+        assert_eq!(press_step(p, true, (150, 100), t, false, false), (Press::Sensing, None), "no files offered yet");
+        let (p, change) = press_step(p, true, (150, 100), t, false, true);
+        assert_eq!((p, change), (Press::Drag, Some(true)));
+        assert_eq!(press_step(p, true, (300, 100), t, false, false), (Press::Drag, None));
+        assert_eq!(press_step(p, false, (300, 100), t, false, false), (Press::Up, Some(false)));
+        // A press over Ripple or a full screen app is never sensed; one released while sensing ends quietly.
+        let unwatched = Press::Down { from: (0, 0), watch: false };
+        assert_eq!(press_step(unwatched, true, (200, 200), t, false, true), (unwatched, None));
+        assert_eq!(press_step(Press::Sensing, false, (0, 0), t, false, true), (Press::Up, None));
     }
 
     #[test]

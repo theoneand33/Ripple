@@ -153,37 +153,118 @@ fn verify_peer(device: &T3Device) -> Result<(), String> {
         _ => None,
     };
     let Some(port) = port else { return Ok(()) };
-    #[cfg(target_os = "linux")]
-    {
-        // The real uid from status: /proc/self itself belongs to root in non-dumpable processes.
-        let status = std::fs::read_to_string("/proc/self/status").map_err(|e| e.to_string())?;
-        let uid = status.lines().find_map(|l| l.strip_prefix("Uid:")?.split_whitespace().next()?.parse().ok()).ok_or("Unknown user")?;
-        let tables: Vec<String> = ["/proc/net/tcp", "/proc/net/tcp6"].iter().filter_map(|p| std::fs::read_to_string(p).ok()).collect();
-        match listeners_ours(&tables, port, uid) {
-            Some(true) => Ok(()),
-            Some(false) => Err("Another user's program holds T3's port".into()),
-            None => Err(format!("Could not reach {}", origin_of(&base))),
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        // shortcut: only the detected device is re-checked, against a public id; upgrade to a peer-owner check (lsof, GetExtendedTcpTable) per OS.
-        let _ = port;
-        if !device.detected || local_answers(&base)? { Ok(()) } else { Err("Another program holds T3's port".into()) }
+    let (owners, me) = listener_owners(port)?;
+    match owned_by(&owners, me) {
+        Some(true) => Ok(()),
+        Some(false) => Err("Another user's program holds T3's port".into()),
+        None => Err(format!("Could not reach {}", origin_of(&base))),
     }
 }
 
-/// Whether every TCP listener on `port` in /proc/net/tcp{,6} belongs to `uid` (or root, which
-/// owns Docker's port proxy and outranks us anyway). None when nothing listens there.
+/// Whether every listener's owner is `me` or 0: root, or Windows' services session, which only
+/// an admin can start a program in, and either outranks us anyway (root owns Docker's port
+/// proxy). None when nothing listens.
+fn owned_by(owners: &[u32], me: u32) -> Option<bool> {
+    (!owners.is_empty()).then(|| owners.iter().all(|&o| o == me || o == 0))
+}
+
+/// The uid of each TCP listener on `port`, from /proc/net/tcp{,6}, and ours.
 #[cfg(target_os = "linux")]
-fn listeners_ours(tables: &[String], port: u16, uid: u32) -> Option<bool> {
-    let owners: Vec<u32> = tables.iter().flat_map(|t| t.lines().skip(1)).filter_map(|line| {
+fn listener_owners(port: u16) -> Result<(Vec<u32>, u32), String> {
+    // The real uid from status: /proc/self itself belongs to root in non-dumpable processes.
+    let status = std::fs::read_to_string("/proc/self/status").map_err(|e| e.to_string())?;
+    let uid = status.lines().find_map(|l| l.strip_prefix("Uid:")?.split_whitespace().next()?.parse().ok()).ok_or("Unknown user")?;
+    let tables: Vec<String> = ["/proc/net/tcp", "/proc/net/tcp6"].iter().filter_map(|p| std::fs::read_to_string(p).ok()).collect();
+    Ok((listener_uids(&tables, port), uid))
+}
+
+#[cfg(target_os = "linux")]
+fn listener_uids(tables: &[String], port: u16) -> Vec<u32> {
+    tables.iter().flat_map(|t| t.lines().skip(1)).filter_map(|line| {
         let f: Vec<&str> = line.split_whitespace().collect();
         let local_port = u16::from_str_radix(f.get(1)?.rsplit(':').next()?, 16).ok()?;
         // State 0A is LISTEN.
         (local_port == port && *f.get(3)? == "0A").then(|| f.get(7)?.parse().ok()).flatten()
-    }).collect();
-    (!owners.is_empty()).then(|| owners.iter().all(|&o| o == uid || o == 0))
+    }).collect()
+}
+
+/// The uid of each TCP listener on `port` that lsof shows, and ours. lsof shows only the user's
+/// own processes, so another user's listener shows nothing, as when nothing listens: both
+/// refuse. macOS won't let another (non-root) user bind a port one of ours holds.
+#[cfg(target_os = "macos")]
+fn listener_owners(port: u16) -> Result<(Vec<u32>, u32), String> {
+    let filter = format!("-iTCP:{port}");
+    // lsof exits 1 when nothing matches: no output then, like no listener.
+    let out = crate::system::output("/usr/sbin/lsof", &["-nP", &filter, "-sTCP:LISTEN", "-Fu"]).unwrap_or_default();
+    // SAFETY: getuid takes nothing and cannot fail.
+    Ok((lsof_uids(&out), unsafe { libc::getuid() }))
+}
+
+/// The process uids in lsof's `-Fu` output: one `u` line per process.
+#[cfg(any(target_os = "macos", test))]
+fn lsof_uids(out: &str) -> Vec<u32> {
+    out.lines().filter_map(|l| l.strip_prefix('u')?.parse().ok()).collect()
+}
+
+/// The login session of each TCP listener's process on `port`, and ours. A process Windows
+/// won't tell us about (another user's) counts as no session of ours.
+#[cfg(windows)]
+fn listener_owners(port: u16) -> Result<(Vec<u32>, u32), String> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{MIB_TCP6TABLE_OWNER_PID, MIB_TCPTABLE_OWNER_PID};
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    let session = |pid: u32| {
+        let mut id = u32::MAX;
+        // SAFETY: the out pointer is a local.
+        if unsafe { ProcessIdToSessionId(pid, &mut id) } != 0 { id } else { u32::MAX }
+    };
+    let me = session(std::process::id());
+    if me == u32::MAX { return Err("Unknown session".into()) }
+    // Ports are in network byte order in the low 16 bits.
+    let ours = |p: u32| u16::from_be(p as u16) == port;
+    let mut pids = Vec::new();
+    let v4 = tcp_listeners(2)?; // AF_INET
+    // SAFETY: the buffer holds the table GetExtendedTcpTable wrote, aligned for it, with
+    // `dwNumEntries` rows.
+    unsafe {
+        let t = v4.as_ptr() as *const MIB_TCPTABLE_OWNER_PID;
+        let rows = std::slice::from_raw_parts((*t).table.as_ptr(), (*t).dwNumEntries as usize);
+        pids.extend(rows.iter().filter(|r| ours(r.dwLocalPort)).map(|r| r.dwOwningPid));
+    }
+    let v6 = tcp_listeners(23)?; // AF_INET6
+    // SAFETY: as above.
+    unsafe {
+        let t = v6.as_ptr() as *const MIB_TCP6TABLE_OWNER_PID;
+        let rows = std::slice::from_raw_parts((*t).table.as_ptr(), (*t).dwNumEntries as usize);
+        pids.extend(rows.iter().filter(|r| ours(r.dwLocalPort)).map(|r| r.dwOwningPid));
+    }
+    Ok((pids.into_iter().map(session).collect(), me))
+}
+
+/// GetExtendedTcpTable's listeners with their process IDs for one address family, in a buffer
+/// of u32s so its rows are aligned.
+#[cfg(windows)]
+fn tcp_listeners(family: u32) -> Result<Vec<u32>, String> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::{GetExtendedTcpTable, TCP_TABLE_OWNER_PID_LISTENER};
+    const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
+    let mut size = 0u32;
+    // The table can grow between asking its size and reading it: ask again then.
+    for _ in 0..4 {
+        let mut buf = vec![0u32; (size as usize).div_ceil(4).max(1)];
+        size = (buf.len() * 4) as u32;
+        // SAFETY: `buf` holds `size` writable bytes.
+        match unsafe { GetExtendedTcpTable(buf.as_mut_ptr().cast(), &mut size, 0, family, TCP_TABLE_OWNER_PID_LISTENER, 0) } {
+            0 => return Ok(buf),
+            ERROR_INSUFFICIENT_BUFFER => continue,
+            e => return Err(format!("Could not list TCP listeners ({e})")),
+        }
+    }
+    Err("Could not list TCP listeners".into())
+}
+
+/// No way to tell who holds a port here: a loopback T3 gets no token.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn listener_owners(_port: u16) -> Result<(Vec<u32>, u32), String> {
+    Err("Ripple can't check who holds T3's port on this system".into())
 }
 
 /// `request` for one carrying a credential, in its headers or body: only once `verify_peer` passes.
@@ -582,12 +663,27 @@ mod tests {
         let header = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
         let row = |port: &str, st: &str, uid: u32| format!("   0: 0100007F:{port} 00000000:0000 {st} 00000000:00000000 00:00000000 00000000  {uid}        0 1 1 0000000000000000 100 0 0 10 0\n");
         let ours = format!("{header}{}{}", row("0EBD", "0A", 1000), row("0EBD", "01", 1001));
-        assert_eq!(listeners_ours(&[ours], 3773, 1000), Some(true), "a connection by someone else is not a listener");
+        let ours_on = |tables: String| owned_by(&listener_uids(&[tables], 3773), 1000);
+        assert_eq!(ours_on(ours), Some(true), "a connection by someone else is not a listener");
         let squatted = format!("{header}{}", row("0EBD", "0A", 1001));
-        assert_eq!(listeners_ours(&[squatted], 3773, 1000), Some(false));
+        assert_eq!(ours_on(squatted), Some(false));
         let docker = format!("{header}{}", row("0EBD", "0A", 0));
-        assert_eq!(listeners_ours(&[docker], 3773, 1000), Some(true));
-        assert_eq!(listeners_ours(&[format!("{header}{}", row("0EBE", "0A", 1000))], 3773, 1000), None, "nothing on 3773");
+        assert_eq!(ours_on(docker), Some(true));
+        assert_eq!(ours_on(format!("{header}{}", row("0EBE", "0A", 1000))), None, "nothing on 3773");
+    }
+
+    #[test]
+    fn lsof_listeners_are_owned_by_their_process_uid() {
+        assert_eq!(owned_by(&lsof_uids("p812
+u501
+f9
+p900
+u0
+f4"), 501), Some(true), "ours, and root");
+        assert_eq!(owned_by(&lsof_uids("p812
+u502
+f9"), 501), Some(false));
+        assert_eq!(owned_by(&lsof_uids(""), 501), None, "nothing listens, or only another user does");
     }
 
     #[test]

@@ -406,6 +406,12 @@ fn island_spec() -> AppSpec<Island> {
                 s.shelf.selected = ["/home/me/Report final.pdf", "/home/me/notes.txt"].map(Into::into).into();
             }),
             ("shelf-sync-error", |s| { s.mode = Mode::Large; s.tab = Tab::Shelf; s.cfg.shelf = vec!["/home/me/photo.png".into()]; s.shelf.sync.error = Some("Nextcloud refused the user or app password".into()) }),
+            ("shelf-unsynced", |s| {
+                s.mode = Mode::Large; s.tab = Tab::Shelf;
+                (s.cfg.nextcloud.url, s.cfg.nextcloud.user) = ("https://cloud.example".into(), "me".into());
+                s.cfg.shelf = ["/home/me/Report final.pdf", "/home/me/Photos", "/home/me/notes.txt"].map(Into::into).into();
+                s.shelf.sync.unsynced = vec!["/home/me/Photos".into()];
+            }),
             ("shelf-menu", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Shelf;
