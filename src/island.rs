@@ -1041,8 +1041,9 @@ impl Island {
     /// The pointer stayed off the Island and its dock.
     fn leave(&mut self, tx: &mut Tx) -> bool {
         if self.hovered { return false }
-        // Kept open by choice: Large waits for a click or the shortcut.
-        if self.mode == Mode::Large && !self.cfg.close_on_leave {
+        // Kept open by choice: Large waits for a click or the shortcut. A colour pick takes the
+        // pointer away on purpose; `pick_ended` gives it time to come back.
+        if self.mode == Mode::Large && (!self.cfg.close_on_leave || self.colors.picking) {
             self.close_at = None;
             return std::mem::take(&mut self.left);
         }
@@ -1076,11 +1077,21 @@ impl Island {
         self.bubble_hovered = None;
         self.over[2] = false;
         self.hovered = self.over.iter().any(|o| *o);
-        if !self.hovered {
-            let at = tx.clock() + 3.0;
-            self.close_at = Some(at);
-            tx.wake_at(at);
-        }
+        self.close_unless_reached(tx);
+    }
+
+    /// A colour pick ended with the pointer wherever the user clicked: the picker shows the
+    /// colour, and closes as usual unless the pointer comes back to it.
+    pub(crate) fn pick_ended(&mut self, tx: &mut Tx) {
+        if self.mode == Mode::Large && self.cfg.close_on_leave { self.close_unless_reached(tx) }
+    }
+
+    /// Large closes in a few seconds unless the pointer reaches the Island (`set_over` clears it).
+    fn close_unless_reached(&mut self, tx: &mut Tx) {
+        if self.hovered { return }
+        let at = tx.clock() + 3.0;
+        self.close_at = Some(at);
+        tx.wake_at(at);
     }
 
     /// A click on the Island itself: Large opens and closes.
@@ -2856,6 +2867,23 @@ mod tests {
         s.hover(false, &mut Tx::default());
         s.poll(62.0, &mut Tx::default());
         assert_eq!(s.mode, Mode::Still);
+    }
+
+    #[test]
+    fn the_color_picker_stays_open_through_a_pick() {
+        let mut s = island(Config { standby: false, ..Config::default() });
+        s.hover(true, &mut Tx::default());
+        s.toggle(&mut Tx::default());
+        s.colors.picking = true;
+        s.hover(false, &mut Tx::default());
+        s.poll(0.0, &mut Tx::default());
+        assert_eq!(s.mode, Mode::Large, "the pick takes the pointer away");
+        s.colors.picking = false;
+        // Tx::default()'s clock stays at 0, so a close 3s later reads as 3.
+        s.pick_ended(&mut Tx::default());
+        assert_eq!((s.mode, s.close_at), (Mode::Large, Some(3.0)), "the picked colour shows, then closes if left alone");
+        s.hover(true, &mut Tx::default());
+        assert_eq!(s.close_at, None, "coming back keeps it open");
     }
 
     #[test]
