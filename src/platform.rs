@@ -428,19 +428,34 @@ const KWIN_SCRIPT: &str = "ripple-focus-back";
 #[cfg(target_os = "linux")]
 const KWIN_SHORTCUT: &str = "Ripple Focus Back";
 
-/// Wayland lets no client see or focus another's window, so on Plasma a KWin script, loaded
-/// once, follows which window was focused last. Call it before the Island takes focus: a script
-/// loaded after that knows only the stacking order the first time. Runs off the UI thread.
+/// Wayland lets no client see or focus another's window, so on Plasma a KWin script follows
+/// which window was focused last. Each open loads it unless KWin already has it, so it comes
+/// back after KWin restarts. Call it before the Island takes focus: a script loaded after that
+/// knows only the stacking order the first time. Runs off the UI thread.
 #[cfg(target_os = "linux")]
 pub fn track_focus() {
     use std::sync::atomic::{AtomicBool, Ordering};
-    static LOADED: AtomicBool = AtomicBool::new(false);
-    if !kwin_wayland() || LOADED.swap(true, Ordering::SeqCst) { return }
-    std::thread::spawn(|| if let Err(e) = kwin_load_tracker() {
-        // Not loaded: the next open tries again.
-        LOADED.store(false, Ordering::SeqCst);
-        eprintln!("Ripple: could not follow focus for handing it back: {e}");
+    // One check at a time: opens close together would otherwise load the script twice.
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    // Whether this run loaded it: a copy from an earlier run knows that run's pid, so it is replaced.
+    static OURS: AtomicBool = AtomicBool::new(false);
+    if !kwin_wayland() || BUSY.swap(true, Ordering::SeqCst) { return }
+    std::thread::spawn(|| {
+        if !(OURS.load(Ordering::SeqCst) && kwin_tracker_loaded()) {
+            match kwin_load_tracker() {
+                Ok(()) => OURS.store(true, Ordering::SeqCst),
+                Err(e) => eprintln!("Ripple: could not follow focus for handing it back: {e}"),
+            }
+        }
+        BUSY.store(false, Ordering::SeqCst);
     });
+}
+
+/// Whether KWin runs the tracker now; busctl prints "b true".
+#[cfg(target_os = "linux")]
+fn kwin_tracker_loaded() -> bool {
+    let argv = ["--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "isScriptLoaded", "s", KWIN_SCRIPT];
+    crate::system::output("busctl", &argv).is_some_and(|out| out.trim() == "b true")
 }
 
 /// Hands focus back to the window focused last before the Island, through `track_focus`'s
@@ -498,7 +513,7 @@ fn kwin_load_tracker() -> Result<(), String> {
     // KWin 6 objects sit under /Scripting/Script<id>; KWin 5 under /<id>.
     let ran = call(&format!("/Scripting/Script{id}"), ("org.kde.kwin.Script", "run"), &[]).is_some()
         || call(&format!("/{id}"), ("org.kde.kwin.Script", "run"), &[]).is_some();
-    // Stays loaded for Ripple's lifetime; the next run replaces it.
+    // Stays loaded until KWin restarts or the next Ripple run replaces it.
     if ran { Ok(()) } else { Err("KWin didn't run the script".into()) }
 }
 
