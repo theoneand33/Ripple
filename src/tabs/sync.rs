@@ -15,12 +15,22 @@ pub struct SyncState {
     again: bool,
     /// Shelf only: files dropped while a sync ran.
     pub dropped: Vec<PathBuf>,
+    /// Shelf only: files the last sync left off Nextcloud (folders, files missing here).
+    pub unsynced: Vec<PathBuf>,
     pub error: Option<String>,
 }
 
 /// Each kind's sync, by `Kind`.
 #[derive(Default)]
 pub struct Syncs([SyncState; Kind::ALL.len()]);
+
+impl SyncState {
+    /// Drops what the last sync said, as sync is off.
+    fn forget(&mut self) {
+        self.error = None;
+        self.unsynced.clear();
+    }
+}
 
 impl std::ops::Index<Kind> for Syncs {
     type Output = SyncState;
@@ -98,11 +108,11 @@ impl Island {
     pub fn nextcloud_shelf_sync(&mut self) {
         let enabled = self.cfg.nextcloud.enabled();
         if self.shelf.sync.running {
-            if enabled { self.shelf.sync.again = true } else { self.shelf.sync.error = None }
+            if enabled { self.shelf.sync.again = true } else { self.shelf.sync.forget() }
             return;
         }
         let Some(cache) = self.shelf_prune() else { return };
-        if !enabled { self.shelf.sync.error = None; return }
+        if !enabled { self.shelf.sync.forget(); return }
         let Some(me) = self.me.clone() else { return };
         self.shelf.sync.running = true;
         let account = self.cfg.nextcloud.account();
@@ -141,7 +151,11 @@ impl Island {
     fn nextcloud_shelf_synced(&mut self, account: &str, out: ShelfOutcome) {
         self.shelf.sync.running = false;
         let current = self.cfg.nextcloud.account() == account;
-        if current { self.shelf.sync.error = out.error }
+        if current {
+            self.shelf.sync.error = out.error;
+            // A sync that couldn't read the folder says nothing of what syncs: the last word stands.
+            if out.synced.is_some() { self.shelf.sync.unsynced = out.unsynced }
+        }
         let changed = self.shelf.sync.again;
         // Dropped while it ran: new files this run's record would wrongly mark as synced.
         let dropped = std::mem::take(&mut self.shelf.sync.dropped);

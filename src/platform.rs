@@ -2,11 +2,12 @@
 //! Island; only the Island itself may take the pointer, so clicks beside it reach the
 //! windows underneath.
 //!
-//! - Linux (X11): the window's input shape is set to the Island's rect. The X server then
-//!   routes the pointer itself; nothing polls. Without a compositing manager X can't draw a
-//!   transparent window (it shows black), so the window's bounding shape is cut to the rect too.
+//! - Linux (X11): the window's input shape is set to the Island's shapes, rounded corners
+//!   included. The X server then routes the pointer itself; nothing polls. Without a compositing
+//!   manager X can't draw a transparent window (it shows black), so the window's bounding shape
+//!   is cut to the same shapes.
 //! - Windows and macOS: the whole window ignores the mouse while the pointer is outside the
-//!   Island's rect, checked about 30 times a second.
+//!   shapes' bounding rect, checked about 30 times a second.
 
 use rune::{Display, DisplayTarget, Tx, WindowHandle};
 
@@ -44,14 +45,79 @@ impl Screen {
     }
 }
 
+/// A rect `[x, y, w, h]` with rounded corners, radii top-left, top-right, bottom-right,
+/// bottom-left (the order of Rune's `corners`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rounded {
+    pub rect: [f32; 4],
+    pub radii: [f32; 4],
+}
+
+impl Rounded {
+    pub fn square(rect: [f32; 4]) -> Rounded { Rounded { rect, radii: [0.0; 4] } }
+
+    /// `mx` wider on each side and `my` taller. Rounded corners stay concentric: they grow by the
+    /// smaller margin, so a capsule stays a capsule. Square ones stay square.
+    pub fn grow(self, mx: f32, my: f32) -> Rounded {
+        let [x, y, w, h] = self.rect;
+        let m = mx.min(my);
+        Rounded { rect: [x - mx, y - my, w + 2.0 * mx, h + 2.0 * my], radii: self.radii.map(|r| if r > 0.0 { r + m } else { 0.0 }) }
+    }
+
+    pub fn scaled(self, k: f32) -> Rounded { Rounded { rect: self.rect.map(|v| v * k), radii: self.radii.map(|r| r * k) } }
+
+    /// The pixels of row `y` it covers, `[start, end)`. A pixel is in when its centre is.
+    #[cfg(target_os = "linux")]
+    fn row(&self, y: i32) -> Option<(i32, i32)> {
+        let [x0, y0, w, h] = self.rect;
+        let cy = y as f32 + 0.5;
+        if w <= 0.0 || cy < y0 || cy >= y0 + h { return None }
+        // As CSS does for oversized radii, roughly: no corner past half the shorter side.
+        let [tl, tr, br, bl] = self.radii.map(|r| r.clamp(0.0, w.min(h) / 2.0));
+        // How far a corner of radius `r` cuts in, `d` points from its straight edge's end.
+        let cut = |r: f32, d: f32| if d < r { r - (r * r - (r - d) * (r - d)).max(0.0).sqrt() } else { 0.0 };
+        let (from_top, from_bottom) = (cy - y0, y0 + h - cy);
+        let left = cut(tl, from_top).max(cut(bl, from_bottom));
+        let right = cut(tr, from_top).max(cut(br, from_bottom));
+        let (start, end) = ((x0 + left - 0.5).ceil() as i32, (x0 + w - right - 0.5).ceil() as i32);
+        (end > start).then_some((start, end))
+    }
+}
+
+/// The pixels `shapes` cover, as rects `[x, y, w, h]`: each row's runs, with neighbouring rows
+/// that have the same runs merged into one band. Sorted by y, then x.
+#[cfg(target_os = "linux")]
+fn mask(shapes: &[Rounded]) -> Vec<[i32; 4]> {
+    let top = shapes.iter().map(|s| s.rect[1].floor() as i32).min().unwrap_or(0);
+    let bottom = shapes.iter().map(|s| (s.rect[1] + s.rect[3]).ceil() as i32).max().unwrap_or(0);
+    let mut bands: Vec<(i32, i32, Vec<(i32, i32)>)> = Vec::new();
+    for y in top..bottom {
+        let mut spans: Vec<(i32, i32)> = shapes.iter().filter_map(|s| s.row(y)).collect();
+        spans.sort_unstable();
+        let mut runs: Vec<(i32, i32)> = Vec::with_capacity(spans.len());
+        for (a, b) in spans {
+            match runs.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => runs.push((a, b)),
+            }
+        }
+        match bands.last_mut() {
+            Some((at, height, last)) if *at + *height == y && *last == runs => *height += 1,
+            _ if !runs.is_empty() => bands.push((y, 1, runs)),
+            _ => {}
+        }
+    }
+    bands.into_iter().flat_map(|(y, h, runs)| runs.into_iter().map(move |(a, b)| [a, y, b - a, h])).collect()
+}
+
 /// How far around the Island, in points, a file drag held down elsewhere reaches it (Windows).
 pub const DROP_NEAR: f32 = 40.0;
 
 #[derive(Default)]
 pub struct Passthrough {
     window: Option<WindowHandle>,
-    /// The region last applied, in device pixels inside the window.
-    applied: Option<[i32; 4]>,
+    /// The region last applied, in device pixels inside the window: the mask on Linux, the bounding rect elsewhere.
+    applied: Option<Vec<[i32; 4]>>,
     #[cfg(target_os = "linux")]
     /// The X connection and its screen's `_NET_WM_CM_Sn` atom, owned while a compositor runs.
     x11: Option<(x11rb::rust_connection::RustConnection, u32)>,
@@ -78,32 +144,31 @@ impl Passthrough {
         { self.through = None; }
     }
 
-    /// Makes `region` (points inside the window) the only part of the window that takes the
+    /// Makes `shapes` (points inside the window) the only part of the window that takes the
     /// pointer. `window_at` is the window's top-left on `screen`, in points. Call it before
     /// every frame; it does nothing while nothing changed.
-    pub fn sync(&mut self, region: [f32; 4], window_at: (f32, f32), screen: &Screen, tx: &mut Tx) {
+    pub fn sync(&mut self, shapes: &[Rounded], window_at: (f32, f32), screen: &Screen, tx: &mut Tx) {
         let Some(window) = &self.window else { return };
         let scale = screen.scale;
-        let px = [
-            (region[0] * scale).floor() as i32,
-            (region[1] * scale).floor() as i32,
-            (region[2] * scale).ceil() as i32,
-            (region[3] * scale).ceil() as i32,
-        ];
         #[cfg(target_os = "linux")]
         {
             let _ = (window_at, tx);
             if self.x11.is_none() { self.x11 = connect() }
             let Some((conn, cm)) = &self.x11 else { return };
-            // Checked every frame, not only on a rect change, as a compositor can start or stop while idle.
+            // Checked every frame, not only on a change, as a compositor can start or stop while idle.
             let Ok(composited) = composited(conn, *cm) else { return };
-            if self.applied == Some(px) && self.composited == composited { return }
+            let scaled: Vec<Rounded> = shapes.iter().map(|s| s.scaled(scale)).collect();
+            let px = mask(&scaled);
+            if self.applied.as_ref() == Some(&px) && self.composited == composited { return }
             let Ok(Some(id)) = window.with_raw_handle(x11_window) else { return };
-            if set_shape(conn, id, px, composited).is_ok() { (self.applied, self.composited) = (Some(px), composited) }
+            if set_shape(conn, id, &px, composited).is_ok() { (self.applied, self.composited) = (Some(px), composited) }
         }
         #[cfg(not(target_os = "linux"))]
         {
-            self.applied = Some(px);
+            let (l, t) = shapes.iter().fold((f32::MAX, f32::MAX), |(l, t), s| (l.min(s.rect[0]), t.min(s.rect[1])));
+            let (r, b) = shapes.iter().fold((f32::MIN, f32::MIN), |(r, b), s| (r.max(s.rect[0] + s.rect[2]), b.max(s.rect[1] + s.rect[3])));
+            let region = if shapes.is_empty() { [0.0; 4] } else { [l, t, r - l, b - t] };
+            self.applied = Some(vec![region.map(|v| (v * scale).round() as i32)]);
             // The OS's global space is points on macOS and pixels on Windows.
             let unit = if cfg!(target_os = "macos") { 1.0 } else { f64::from(scale) };
             // A press held from elsewhere (maybe a file drag) takes no click here, so the window
@@ -147,19 +212,21 @@ fn composited(conn: &x11rb::rust_connection::RustConnection, cm: u32) -> Result<
 }
 
 /// ShapeInput always. Under a compositor the window keeps its full transparent bounds, so
-/// nothing redraws; without one, ShapeBounding cuts away what would show black.
+/// nothing redraws; without one, ShapeBounding cuts away what would show black. X clips input
+/// to the bounding shape, so the bounding shape is the input mask too: the margins around the
+/// Island that take the pointer (hover, safe zone) still show black there.
 #[cfg(target_os = "linux")]
-fn set_shape(conn: &x11rb::rust_connection::RustConnection, window: u32, [x, y, w, h]: [i32; 4], composited: bool) -> Result<(), Box<dyn std::error::Error>> {
+fn set_shape(conn: &x11rb::rust_connection::RustConnection, window: u32, mask: &[[i32; 4]], composited: bool) -> Result<(), Box<dyn std::error::Error>> {
     use x11rb::connection::Connection;
     use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
     use x11rb::protocol::xproto::{ClipOrdering, Rectangle};
     use x11rb::NONE;
-    let clamp = |v: i32| v.clamp(0, i32::from(u16::MAX)) as u16;
-    let rect = Rectangle { x: x.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16, y: y.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16, width: clamp(w), height: clamp(h) };
-    conn.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::UNSORTED, window, 0, 0, &[rect])?.check()?;
+    let size = |v: i32| v.clamp(0, i32::from(u16::MAX)) as u16;
+    let at = |v: i32| v.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    let rects: Vec<Rectangle> = mask.iter().map(|&[x, y, w, h]| Rectangle { x: at(x), y: at(y), width: size(w), height: size(h) }).collect();
+    conn.shape_rectangles(SO::SET, SK::INPUT, ClipOrdering::YX_BANDED, window, 0, 0, &rects)?.check()?;
     if !composited {
-        // shortcut: a rectangle, so its corners and hover margin still show black; use a pixmap mask if that shows.
-        conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::UNSORTED, window, 0, 0, &[rect])?.check()?;
+        conn.shape_rectangles(SO::SET, SK::BOUNDING, ClipOrdering::YX_BANDED, window, 0, 0, &rects)?.check()?;
     } else {
         conn.shape_mask(SO::SET, SK::BOUNDING, window, 0, 0, NONE)?.check()?;
     }
@@ -352,34 +419,64 @@ fn focused_in(list: &[serde_json::Value]) -> Option<u64> {
     list.iter().find(|w| w["focus"] == true && w["pid"].as_u64() != Some(me))?["id"].as_u64()
 }
 
-/// Wayland lets no client focus another's window, so on Plasma a one-shot KWin script
-/// activates the topmost normal window on the current desktop. Runs off the UI thread.
-// shortcut: topmost, not most recently focused; differs under focus-follows-mouse or click-without-raise.
+#[cfg(target_os = "linux")]
+fn kwin_wayland() -> bool { desktop_is("KDE") && crate::system::wayland_session() }
+
+/// The KWin script's plugin name, and the global shortcut it registers to hand focus back.
+#[cfg(target_os = "linux")]
+const KWIN_SCRIPT: &str = "ripple-focus-back";
+#[cfg(target_os = "linux")]
+const KWIN_SHORTCUT: &str = "Ripple Focus Back";
+
+/// Wayland lets no client see or focus another's window, so on Plasma a KWin script, loaded
+/// once, follows which window was focused last. Call it before the Island takes focus: a script
+/// loaded after that knows only the stacking order the first time. Runs off the UI thread.
+#[cfg(target_os = "linux")]
+pub fn track_focus() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static LOADED: AtomicBool = AtomicBool::new(false);
+    if !kwin_wayland() || LOADED.swap(true, Ordering::SeqCst) { return }
+    std::thread::spawn(|| if let Err(e) = kwin_load_tracker() {
+        // Not loaded: the next open tries again.
+        LOADED.store(false, Ordering::SeqCst);
+        eprintln!("Ripple: could not follow focus for handing it back: {e}");
+    });
+}
+
+/// Hands focus back to the window focused last before the Island, through `track_focus`'s
+/// script. Runs off the UI thread.
 #[cfg(target_os = "linux")]
 pub fn focus_previous() {
-    if !desktop_is("KDE") || !crate::system::wayland_session() { return }
-    std::thread::spawn(|| if let Err(e) = kwin_focus_previous() { eprintln!("Ripple: could not give focus back: {e}") });
+    if !kwin_wayland() { return }
+    std::thread::spawn(|| {
+        let argv = ["--user", "call", "org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "invokeShortcut", "s", KWIN_SHORTCUT];
+        if crate::system::output("busctl", &argv).is_none() { eprintln!("Ripple: could not give focus back: KWin's focus script isn't reachable") }
+    });
 }
 
 /// KWin 6 names windows and their desktops differently from KWin 5; the script handles both.
-/// `RIPPLE_PID` is prepended so Ripple never picks its own window.
+/// `RIPPLE_PID` and `SHORTCUT` are prepended. It keeps the last focused window that isn't
+/// Ripple's, by id; its shortcut (no key; invoked over D-Bus) focuses that window again, or the
+/// topmost normal window on the current desktop once that one is gone, minimized, or elsewhere.
 #[cfg(target_os = "linux")]
-const KWIN_FOCUS_SCRIPT: &str = r#"
+const KWIN_TRACKER: &str = r#"
 const six = "activeWindow" in workspace;
 const here = w => six ? (w.desktops.length === 0 || w.desktops.includes(workspace.currentDesktop)) : (w.desktop === -1 || w.desktop === workspace.currentDesktop);
-const stack = workspace.stackingOrder;
-for (let i = stack.length - 1; i >= 0; i--) {
-    const w = stack[i];
-    if (w.normalWindow && !w.minimized && w.pid !== RIPPLE_PID && here(w)) {
-        if (six) workspace.activeWindow = w; else workspace.activeClient = w;
-        break;
-    }
-}
+const usable = w => w.normalWindow && !w.minimized && w.pid !== RIPPLE_PID && here(w);
+let last = null;
+const note = w => { if (w && w.normalWindow && w.pid !== RIPPLE_PID) last = String(w.internalId); };
+note(six ? workspace.activeWindow : workspace.activeClient);
+(six ? workspace.windowActivated : workspace.clientActivated).connect(note);
+registerShortcut(SHORTCUT, "Ripple: give focus back", "", () => {
+    const stack = workspace.stackingOrder.filter(usable);
+    const w = stack.find(w => String(w.internalId) === last) || stack[stack.length - 1];
+    if (!w) return;
+    if (six) workspace.activeWindow = w; else workspace.activeClient = w;
+});
 "#;
 
 #[cfg(target_os = "linux")]
-fn kwin_focus_previous() -> Result<(), String> {
-    const NAME: &str = "ripple-focus-back";
+fn kwin_load_tracker() -> Result<(), String> {
     let call = |path: &str, iface_method: (&str, &str), args: &[&str]| {
         let mut argv = vec!["--user", "call", "org.kde.KWin", path, iface_method.0, iface_method.1];
         argv.extend_from_slice(args);
@@ -387,21 +484,21 @@ fn kwin_focus_previous() -> Result<(), String> {
     };
     // XDG_RUNTIME_DIR is the user's own (0700): a shared /tmp would let another user swap the script.
     let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR isn't set")?;
-    let path = std::path::Path::new(&dir).join(format!("{NAME}.js"));
-    let script = format!("const RIPPLE_PID = {};{KWIN_FOCUS_SCRIPT}", std::process::id());
+    let path = std::path::Path::new(&dir).join(format!("{KWIN_SCRIPT}.js"));
+    let script = format!("const RIPPLE_PID = {}; const SHORTCUT = {KWIN_SHORTCUT:?};{KWIN_TRACKER}", std::process::id());
     std::fs::write(&path, script).map_err(|e| e.to_string())?;
     let path = path.to_str().ok_or("runtime dir path isn't UTF-8")?;
-    // A copy left loaded by an earlier run would make loadScript refuse the name.
-    call("/Scripting", ("org.kde.kwin.Scripting", "unloadScript"), &["s", NAME]);
+    // A copy left by an earlier run knows another pid, and would make loadScript refuse the name.
+    call("/Scripting", ("org.kde.kwin.Scripting", "unloadScript"), &["s", KWIN_SCRIPT]);
     // busctl prints "i <id>"; -1 means KWin refused the script.
-    let id = call("/Scripting", ("org.kde.kwin.Scripting", "loadScript"), &["ss", path, NAME])
+    let id = call("/Scripting", ("org.kde.kwin.Scripting", "loadScript"), &["ss", path, KWIN_SCRIPT])
         .and_then(|out| out.strip_prefix("i ")?.parse::<i32>().ok())
         .filter(|id| *id >= 0)
         .ok_or("KWin's scripting D-Bus interface isn't reachable (busctl missing or not KWin)")?;
     // KWin 6 objects sit under /Scripting/Script<id>; KWin 5 under /<id>.
     let ran = call(&format!("/Scripting/Script{id}"), ("org.kde.kwin.Script", "run"), &[]).is_some()
         || call(&format!("/{id}"), ("org.kde.kwin.Script", "run"), &[]).is_some();
-    // Left loaded: KWin reads and runs it asynchronously, so unloading now could cancel it; the next close unloads it.
+    // Stays loaded for Ripple's lifetime; the next run replaces it.
     if ran { Ok(()) } else { Err("KWin didn't run the script".into()) }
 }
 
@@ -515,6 +612,52 @@ fn x11_sticky(window: u32) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use super::{mask, Rounded};
+
+    /// Whether pixel (x, y) is in the mask.
+    fn covers(mask: &[[i32; 4]], x: i32, y: i32) -> bool {
+        mask.iter().any(|&[mx, my, w, h]| x >= mx && x < mx + w && y >= my && y < my + h)
+    }
+
+    #[test]
+    fn a_square_rect_is_one_band() {
+        assert_eq!(mask(&[Rounded::square([2.0, 3.0, 10.0, 4.0])]), [[2, 3, 10, 4]]);
+        assert!(mask(&[Rounded::square([2.0, 3.0, 0.0, 4.0])]).is_empty());
+    }
+
+    #[test]
+    fn rounded_corners_leave_their_corner_pixels_out() {
+        // A 40x20 capsule: radius 10 on every corner.
+        let m = mask(&[Rounded { rect: [0.0, 0.0, 40.0, 20.0], radii: [10.0; 4] }]);
+        for (x, y) in [(0, 0), (39, 0), (39, 19), (0, 19), (1, 2)] { assert!(!covers(&m, x, y), "({x}, {y}) is past the curve") }
+        for (x, y) in [(0, 10), (39, 9), (10, 0), (29, 19), (20, 10)] { assert!(covers(&m, x, y), "({x}, {y}) is inside") }
+        // Rows are banded and every band is one run: no pixel counted twice, none outside.
+        let area: i32 = m.iter().map(|r| r[2] * r[3]).sum();
+        let disc = std::f32::consts::PI * 100.0;
+        assert!((area as f32 - (20.0 * 20.0 + disc)).abs() < 12.0, "area {area}");
+        assert!(m.windows(2).all(|p| p[0][1] + p[0][3] <= p[1][1]));
+    }
+
+    #[test]
+    fn only_rounded_corners_cut_in() {
+        // Notch style: square top, rounded bottom.
+        let m = mask(&[Rounded { rect: [0.0, 0.0, 40.0, 20.0], radii: [0.0, 0.0, 10.0, 10.0] }]);
+        assert!(covers(&m, 0, 0) && covers(&m, 39, 0));
+        assert!(!covers(&m, 0, 19) && !covers(&m, 39, 19));
+    }
+
+    #[test]
+    fn overlapping_shapes_merge_and_apart_ones_stay_apart() {
+        let m = mask(&[Rounded::square([0.0, 0.0, 10.0, 2.0]), Rounded::square([5.0, 0.0, 10.0, 2.0]), Rounded::square([20.0, 0.0, 5.0, 2.0])]);
+        assert_eq!(m, [[0, 0, 15, 2], [20, 0, 5, 2]]);
+    }
+
+    #[test]
+    fn growing_keeps_corners_concentric() {
+        let grown = Rounded { rect: [10.0, 10.0, 40.0, 20.0], radii: [0.0, 0.0, 10.0, 10.0] }.grow(3.0, 2.0);
+        assert_eq!(grown, Rounded { rect: [7.0, 8.0, 46.0, 24.0], radii: [0.0, 0.0, 12.0, 12.0] });
+    }
+
     #[test]
     fn focused_in_skips_ripple_and_unfocused_windows() {
         let me = std::process::id();

@@ -73,11 +73,14 @@ fn lost<T>(_: T) -> Failure { Failure::Lost(CLOSED.into()) }
 trait Stream: Read + Write + Send {}
 impl<T: Read + Write + Send> Stream for T {}
 
+/// Ends a connection from another thread: the read blocked on it fails.
+type HangUp = Box<dyn Fn() + Send>;
+
 /// The first IPC endpoint Discord (or its Flatpak or Snap) listens on. Another local user can
 /// make one in a shared folder like /tmp while Discord is closed, and `AUTHENTICATE` sends the
 /// token: only a socket the user owns counts.
 #[cfg(unix)]
-fn connect() -> Option<Box<dyn Stream>> {
+fn connect() -> Option<(Box<dyn Stream>, HangUp)> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: getuid takes nothing and cannot fail.
     let me = unsafe { libc::getuid() };
@@ -86,7 +89,9 @@ fn connect() -> Option<Box<dyn Stream>> {
         for sub in ["", "app/com.discordapp.Discord/", "snap.discord/", ".flatpak/dev.vencord.Vesktop/xdg-run/"] {
             for i in 0..10 {
                 let path = format!("{dir}/{sub}discord-ipc-{i}");
-                if std::fs::metadata(&path).is_ok_and(|m| m.uid() == me) && let Ok(s) = std::os::unix::net::UnixStream::connect(&path) { return Some(Box::new(s)) }
+                if std::fs::metadata(&path).is_ok_and(|m| m.uid() == me) && let Ok(s) = std::os::unix::net::UnixStream::connect(&path) && let Ok(other) = s.try_clone() {
+                    return Some((Box::new(s), Box::new(move || { let _ = other.shutdown(std::net::Shutdown::Both); })))
+                }
             }
         }
     }
@@ -97,9 +102,16 @@ fn connect() -> Option<Box<dyn Stream>> {
 /// user's own login session counts. (A process of the same user could read the token from
 /// `prefs.json` anyway.)
 #[cfg(windows)]
-fn connect() -> Option<Box<dyn Stream>> {
-    (0..10).find_map(|i| std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\discord-ipc-{i}")).ok().filter(same_session))
-        .map(|f| Box::new(f) as Box<dyn Stream>)
+fn connect() -> Option<(Box<dyn Stream>, HangUp)> {
+    let pipe = (0..10).find_map(|i| std::fs::OpenOptions::new().read(true).write(true).open(format!(r"\\.\pipe\discord-ipc-{i}")).ok().filter(same_session))?;
+    let other = pipe.try_clone().ok()?;
+    let hang_up = move || {
+        use std::os::windows::io::AsRawHandle;
+        // SAFETY: `other` is an open handle to the pipe, owned by this closure. Cancels the
+        // reads and writes any thread has pending on it.
+        unsafe { windows_sys::Win32::System::IO::CancelIoEx(other.as_raw_handle(), std::ptr::null()) };
+    };
+    Some((Box::new(pipe), Box::new(hang_up)))
 }
 
 #[cfg(windows)]
@@ -117,7 +129,7 @@ fn same_session(pipe: &std::fs::File) -> bool {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn connect() -> Option<Box<dyn Stream>> { None }
+fn connect() -> Option<(Box<dyn Stream>, HangUp)> { None }
 
 const HANDSHAKE: u32 = 0;
 const FRAME: u32 = 1;
@@ -336,35 +348,66 @@ fn session<S: Read + Write>(stream: S, app: &App, token: Option<Token>, token_ur
 
 /// Watches the user's voice for as long as the app runs, reconnecting while Discord is closed.
 /// `app` gives the Discord app and its saved token, or None while none is set up.
-pub fn watch(app: impl Fn() -> Option<(App, Option<Token>)>, save: impl Fn(Token), on: impl Fn(Result<Voice, String>)) {
+pub fn watch(app: impl Fn() -> Option<(App, Option<Token>)> + Sync, save: impl Fn(Token), on: impl Fn(Result<Voice, String>)) {
     // The app Discord last refused, and until when (Unix ms) it isn't asked again: each try
     // can put an approval prompt in front of the user.
     let mut refused: Option<(App, i64)> = None;
     loop {
         let now = crate::date::now_ms();
-        // shortcut: a changed app ID is picked up on the next connection, not mid-session.
-        if let Some((app, token)) = app() && !refused.as_ref().is_some_and(|(a, until)| *a == app && now < *until) {
+        let mut changed = false;
+        if let Some((current, token)) = app() && !refused.as_ref().is_some_and(|(a, until)| *a == current && now < *until) {
             let end = match connect() {
-                Some(stream) => session(stream, &app, token, TOKEN_URL, now, &save, &on),
+                Some((stream, hang_up)) => {
+                    let (end, c) = until_changed(&|| app().map(|(a, _)| a), &current, hang_up, || session(stream, &current, token, TOKEN_URL, now, &save, &on));
+                    changed = c;
+                    end
+                }
                 None => Err(Failure::Lost(CLOSED.into())),
             };
             match end {
                 Err(Failure::Refused(e)) => {
                     on(Err(format!("{e}. Ripple tries again in 10 minutes, or once the app changes in Settings.")));
-                    refused = Some((app, now + 600_000));
+                    refused = Some((current, now + 600_000));
                 }
-                end => on(Err(end.err().map_or_else(|| CLOSED.into(), String::from))),
+                // A hang-up for a new app isn't Discord closing: the new app reports at once.
+                end => if !changed { on(Err(end.err().map_or_else(|| CLOSED.into(), String::from))) },
             }
         }
-        std::thread::sleep(std::time::Duration::from_secs(10));
+        // A new app connects at once.
+        if !changed { std::thread::sleep(std::time::Duration::from_secs(10)) }
     }
+}
+
+/// Runs `run` on a connection, hanging it up once Settings no longer name `current` as the
+/// app (another one, or none). Also says whether it hung up.
+fn until_changed<T>(app: &(impl Fn() -> Option<App> + Sync), current: &App, hang_up: HangUp, run: impl FnOnce() -> T) -> (T, bool) {
+    use std::sync::mpsc::RecvTimeoutError::Timeout;
+    use std::time::Duration;
+    let (done, ended) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let watcher = scope.spawn(move || {
+            // The wait doubles as the signal that `run` ended.
+            while matches!(ended.recv_timeout(Duration::from_secs(2)), Err(Timeout)) {
+                if app().as_ref() == Some(current) { continue }
+                // Again until `run` ends: a Windows hang-up between two reads cancels nothing.
+                loop {
+                    hang_up();
+                    if !matches!(ended.recv_timeout(Duration::from_millis(100)), Err(Timeout)) { return true }
+                }
+            }
+            false
+        });
+        let out = run();
+        drop(done);
+        (out, watcher.join().unwrap_or(false))
+    })
 }
 
 /// Sends one voice command on a connection of its own, as the watcher's only reads. Returns
 /// the token if it was renewed first, to save even when the command fails: the old refresh
 /// token may be spent.
 pub fn command(app: &App, token: &Token, cmd: Command) -> (Option<Token>, Result<(), String>) {
-    let Some(stream) = connect() else { return (None, Err(CLOSED.into())) };
+    let Some((stream, _)) = connect() else { return (None, Err(CLOSED.into())) };
     run(stream, app, token, TOKEN_URL, crate::date::now_ms(), cmd)
 }
 
@@ -557,6 +600,27 @@ mod tests {
         let fake = discord(theirs, |_, _| json!({}), vec![]);
         assert_eq!(session(ours, &app, expired("ok"), &token_url, 5, &|_| {}, &|_| {}), Err(Failure::Lost("Discord answered 429".into())));
         assert_eq!(fake.join().unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_session_hangs_up_once_the_app_changes_in_settings() {
+        let app = |id: &str| App { id: id.into(), secret: "s".into() };
+        let first = app("1");
+        // Settings name another app on the second look.
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let settings = || Some(if looks.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 { app("1") } else { app("2") });
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let other = ours.try_clone().unwrap();
+        let (end, changed) = until_changed(&settings, &first, Box::new(move || { let _ = other.shutdown(std::net::Shutdown::Both); }), || session(ours, &first, None, "http://127.0.0.1:9", 0, &|_| {}, &|_| {}));
+        assert_eq!((end, changed), (Err(Failure::Lost(CLOSED.into())), true));
+        drop(theirs);
+        // The same app throughout: the session runs until Discord closes.
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let other = ours.try_clone().unwrap();
+        let fake = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(2500)); drop(theirs) });
+        let (end, changed) = until_changed(&|| Some(app("1")), &first, Box::new(move || { let _ = other.shutdown(std::net::Shutdown::Both); }), || session(ours, &first, None, "http://127.0.0.1:9", 0, &|_| {}, &|_| {}));
+        assert_eq!((end, changed), (Err(Failure::Lost(CLOSED.into())), false));
+        fake.join().unwrap();
     }
 
     #[test]
