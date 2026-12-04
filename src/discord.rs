@@ -369,8 +369,9 @@ pub fn watch(app: impl Fn() -> Option<(App, Option<Token>)> + Sync, save: impl F
                     on(Err(format!("{e}. Ripple tries again in 10 minutes, or once the app changes in Settings.")));
                     refused = Some((current, now + 600_000));
                 }
-                // A hang-up for a new app isn't Discord closing: the new app reports at once.
-                end => if !changed { on(Err(end.err().map_or_else(|| CLOSED.into(), String::from))) },
+                // A hang-up for a new app isn't Discord closing: the new app reports at once. With
+                // Discord turned off, nothing reports again, so the call is cleared here.
+                end => if !changed || app().is_none() { on(Err(end.err().map_or_else(|| CLOSED.into(), String::from))) },
             }
         }
         // A new app connects at once.
