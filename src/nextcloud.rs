@@ -517,9 +517,10 @@ fn shelf(c: &Client, folder: &str, files: &[PathBuf], base: &[ShelfSynced], cach
             let mine = synced.iter_mut().find(|s| s.remote == e.remote);
             let there = etag_of(name);
             let now = stamp(&e.path);
-            // An empty ETag (a record from before ETags were kept, or a PUT that gave none) is
-            // taken as unchanged there.
-            let changed_there = !e.etag.is_empty() && !there.is_empty() && there != e.etag;
+            // Without a saved ETag (a record from before ETags were kept, or a PUT that gave none),
+            // a size other than the one synced still means it changed there.
+            let size_there = listing.iter().find(|f| f.name == *name).and_then(|f| f.size);
+            let changed_there = if e.etag.is_empty() { size_there.is_some_and(|n| n != e.size) } else { !there.is_empty() && there != e.etag };
             if let Some(now) = now.filter(|s| *s != (e.size, e.modified)) {
                 // Changed here, and maybe there too: the Shelf's copy wins.
                 match upload(c, &url, name, &e.path)? {
@@ -975,7 +976,7 @@ mod tests {
     #[test]
     fn shelf_fetches_files_changed_on_nextcloud_and_lists_what_cannot_sync() {
         let dir = "/remote.php/dav/files/me/Ripple%20Shelf/";
-        let there: Vec<(String, String)> = [("theirs.txt", "v2"), ("both.txt", "theirs v2"), ("legacy.txt", "v2")].map(|(n, b)| (n.to_string(), b.to_string())).into();
+        let there: Vec<(String, String)> = [("theirs.txt", "v2"), ("both.txt", "theirs v2"), ("legacy.txt", "v2"), ("grown.txt", "v1 longer")].map(|(n, b)| (n.to_string(), b.to_string())).into();
         let there = Arc::new(Mutex::new(there));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (files_there, log) = (there.clone(), seen.clone());
@@ -998,28 +999,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         let t = |n: &str| tmp.join(n);
         std::fs::create_dir_all(t("folder")).unwrap();
-        for (n, b) in [("theirs.txt", "v1"), ("both.txt", "mine v2"), ("legacy.txt", "v1")] { std::fs::write(t(n), b).unwrap() }
+        for (n, b) in [("theirs.txt", "v1"), ("both.txt", "mine v2"), ("legacy.txt", "v1"), ("grown.txt", "v1")] { std::fs::write(t(n), b).unwrap() }
         let rec = |name: &str, etag: &str| {
             let (size, modified) = stamp(&t(name)).unwrap();
             ShelfSynced { remote: format!("Ripple Shelf/{name}"), path: t(name), size, modified, etag: etag.into() }
         };
         // Since the last sync theirs.txt changed there; both.txt changed on both sides; legacy.txt
-        // was recorded before ETags were kept.
-        let base = vec![rec("theirs.txt", "v1"), ShelfSynced { size: 0, ..rec("both.txt", "theirs v1") }, rec("legacy.txt", "")];
-        let files = ["theirs.txt", "both.txt", "legacy.txt", "folder", "missing.txt"].map(t);
+        // was recorded before ETags were kept, and so was grown.txt, which since grew there.
+        let base = vec![rec("theirs.txt", "v1"), ShelfSynced { size: 0, ..rec("both.txt", "theirs v1") }, rec("legacy.txt", ""), rec("grown.txt", "")];
+        let files = ["theirs.txt", "both.txt", "legacy.txt", "grown.txt", "folder", "missing.txt"].map(t);
         let out = sync_shelf(&nc, &files, &base, &tmp.join("cache"));
         assert_eq!(out.error, None);
         assert_eq!(out.unsynced, [t("folder"), t("missing.txt")], "a folder and a missing file are listed, not skipped quietly");
         let read = |n: &str| std::fs::read_to_string(t(n)).unwrap();
-        assert_eq!([read("theirs.txt"), read("both.txt"), read("legacy.txt")], ["v2", "mine v2", "v1"]);
+        assert_eq!([read("theirs.txt"), read("both.txt"), read("legacy.txt"), read("grown.txt")], ["v2", "mine v2", "v1", "v1 longer"], "a record without an ETag is fetched when the size there differs");
         assert!(there.lock().unwrap().contains(&("both.txt".into(), "mine v2".into())), "changed on both sides, the Shelf's copy wins");
         let synced = out.synced.unwrap();
-        assert_eq!(synced.iter().map(|e| e.etag.as_str()).collect::<Vec<_>>(), ["v2", "mine v2", "v2"]);
+        assert_eq!(synced.iter().map(|e| e.etag.as_str()).collect::<Vec<_>>(), ["v2", "mine v2", "v2", "v1 longer"]);
         assert_eq!(synced[0], rec("theirs.txt", "v2"), "the fetched file's record is up to date");
         assert!(!std::fs::read_dir(&tmp).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(".ripple-download")));
         let sent = |seen: &Mutex<Vec<(String, String)>>| std::mem::take(&mut *seen.lock().unwrap()).into_iter().filter(|r| r.0 != "PROPFIND").collect::<Vec<_>>();
         let r = |m: &str, n: &str| (m.to_string(), n.to_string());
-        assert_eq!(sent(&seen), [r("GET", "theirs.txt"), r("PUT", "both.txt")]);
+        assert_eq!(sent(&seen), [r("GET", "theirs.txt"), r("PUT", "both.txt"), r("GET", "grown.txt")]);
         // Nothing changed since: nothing moves.
         let out = sync_shelf(&nc, &files, &synced, &tmp.join("cache"));
         assert_eq!((out.error, out.synced.unwrap()), (None, synced));

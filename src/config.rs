@@ -436,7 +436,7 @@ pub struct ShelfSynced {
     pub size: u64,
     pub modified: u64,
     /// The Nextcloud file's ETag, without quotes, when it last synced; another means it changed
-    /// there since. Empty (records saved before ETags were kept) counts as unchanged.
+    /// there since. Empty (records saved before ETags were kept): a size there other than `size` means it changed.
     pub etag: String,
 }
 
