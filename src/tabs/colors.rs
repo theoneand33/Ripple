@@ -25,9 +25,13 @@ impl Island {
         if self.colors.picking { return }
         let Some(me) = self.me.clone() else { return };
         self.colors.picking = true;
-        me.spawn(crate::pick::pick, |s, picked| {
-            s.colors.picking = false;
-            if let Some(c) = picked { (s.colors.color, s.colors.copied) = (c, None) }
+        std::thread::spawn(move || {
+            let picked = crate::pick::pick();
+            me.update(move |s, tx: &mut Tx| {
+                s.colors.picking = false;
+                if let Some(c) = picked { (s.colors.color, s.colors.copied) = (c, None) }
+                s.pick_ended(tx);
+            });
         });
     }
 }
