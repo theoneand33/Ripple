@@ -139,9 +139,9 @@ fn money(s: &str, currency: &str) -> Option<f64> {
 /// `GET {url}/api/v1/{path}`, every page of it, each page's `field` array joined.
 fn pages(url: &str, key: &str, path: &str, query: &[(&str, String)], field: &str) -> Result<Vec<Value>, String> {
     let mut all = Vec::new();
-    let mut page = 0;
-    loop {
-        page += 1;
+    // 1,000 pages (100,000 items; 270 years of daily balances) bounds a server whose paging
+    // never ends, such as one that ignores `page` and repeats the first.
+    for page in 1..=1000 {
         let mut req = crate::net::agent().get(format!("{url}/api/v1/{path}")).header("x-api-key", key)
             .query("per_page", "100").query("page", page.to_string());
         for (k, v) in query { req = req.query(*k, v) }
@@ -159,6 +159,7 @@ fn pages(url: &str, key: &str, path: &str, query: &[(&str, String)], field: &str
         // An empty page ends it too, so a `total_pages` past the data can't page forever.
         if items.is_empty() || page >= body["pagination"]["total_pages"].as_i64().unwrap_or(0) { return Ok(all) }
     }
+    Err(format!("Sure's {field} didn't end after 1,000 pages"))
 }
 
 /// The day `days` before today (UTC), as `YYYY-MM-DD`.

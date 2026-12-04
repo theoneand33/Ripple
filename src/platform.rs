@@ -464,6 +464,9 @@ fn kwin_tracker_loaded() -> bool {
 pub fn focus_previous() {
     if !kwin_wayland() { return }
     std::thread::spawn(|| {
+        // KWin restarted, or the load at open failed: load it now. It then knows only the
+        // stacking order, so it focuses the topmost window.
+        if !kwin_tracker_loaded() && let Err(e) = kwin_load_tracker() { eprintln!("Ripple: could not give focus back: {e}"); return }
         let argv = ["--user", "call", "org.kde.kglobalaccel", "/component/kwin", "org.kde.kglobalaccel.Component", "invokeShortcut", "s", KWIN_SHORTCUT];
         if crate::system::output("busctl", &argv).is_none() { eprintln!("Ripple: could not give focus back: KWin's focus script isn't reachable") }
     });
