@@ -224,23 +224,26 @@ impl Host {
         match self { Host::Window(h) => h.activate(token.unwrap_or_default()), Host::Overlay(..) => { self.show(); self.allow_keys() } }
     }
 
-    /// Makes `next` the system-wide shortcut that opens Large Mode (`Island::hotkey`): registered
-    /// before the old one goes, so a refused chord keeps the old.
-    pub fn set_hotkey(&self, next: Option<Shortcut>) -> Result<(), ShortcutError> {
-        let id = next.map(|k| self.register_hotkey(k)).transpose()?;
+    /// Makes `next` the system-wide shortcut for `which`: registered before the old one goes,
+    /// so a refused chord keeps the old.
+    pub fn set_hotkey(&self, which: Hotkey, next: Option<Shortcut>) -> Result<(), ShortcutError> {
+        let id = next.map(|k| self.register_hotkey(which, k)).transpose()?;
         let me = self.clone();
-        self.update(move |s, _| if let Some(old) = std::mem::replace(&mut s.hotkey, id) { me.unregister_hotkey(old) });
+        self.update(move |s, _| if let Some(old) = std::mem::replace(which.slot(s), id) { me.unregister_hotkey(old) });
         Ok(())
     }
 
-    fn register_hotkey(&self, shortcut: Shortcut) -> Result<ShortcutId, ShortcutError> {
+    fn register_hotkey(&self, which: Hotkey, shortcut: Shortcut) -> Result<ShortcutId, ShortcutError> {
         match self {
-            Host::Window(h) => h.register_shortcut(shortcut, Island::hotkey),
+            Host::Window(h) => h.register_shortcut(shortcut, move |s, tx| {
+                let token = tx.activation_token().map(str::to_string);
+                which.press(s, token, tx)
+            }),
             Host::Overlay(h, app, _) => {
                 let h = h.clone();
                 app.register_shortcut(shortcut, move |_, tx| {
                     let token = tx.activation_token().map(str::to_string);
-                    h.update(move |s, tx| s.hotkey_with(token, tx));
+                    h.update(move |s, tx| which.press(s, token, tx));
                 })
             }
         }
@@ -249,6 +252,36 @@ impl Host {
     fn unregister_hotkey(&self, id: ShortcutId) {
         let done = match self { Host::Window(h) => h.unregister_shortcut(id), Host::Overlay(_, app, _) => app.unregister_shortcut(id) };
         if let Err(e) = done { eprintln!("Ripple: {e}") }
+    }
+}
+
+/// A system-wide shortcut the user can set.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hotkey {
+    /// Opens Large Mode, or closes it again.
+    Large,
+    /// Takes a screenshot and opens Screen Text on it.
+    Screenshot,
+}
+
+impl Hotkey {
+    pub const ALL: [Hotkey; 2] = [Hotkey::Large, Hotkey::Screenshot];
+
+    /// Its chord in the settings, as Rune spells it; empty is off.
+    pub fn chord(self, cfg: &Config) -> &str {
+        match self { Hotkey::Large => &cfg.hotkey, Hotkey::Screenshot => &cfg.screenshot_hotkey }
+    }
+
+    pub fn chord_mut(self, cfg: &mut Config) -> &mut String {
+        match self { Hotkey::Large => &mut cfg.hotkey, Hotkey::Screenshot => &mut cfg.screenshot_hotkey }
+    }
+
+    fn slot(self, s: &mut Island) -> &mut Option<ShortcutId> {
+        match self { Hotkey::Large => &mut s.hotkey, Hotkey::Screenshot => &mut s.screenshot_hotkey }
+    }
+
+    fn press(self, s: &mut Island, token: Option<String>, tx: &mut Tx) {
+        match self { Hotkey::Large => s.hotkey_with(token, tx), Hotkey::Screenshot => s.screenshot() }
     }
 }
 
@@ -467,6 +500,8 @@ pub struct Island {
     weather_kick: Option<Sender<()>>,
     /// The registered shortcut that opens Large Mode.
     pub hotkey: Option<ShortcutId>,
+    /// The registered shortcut that takes a screenshot.
+    pub screenshot_hotkey: Option<ShortcutId>,
     wheel: f32,
     wheel_reset: f64,
     /// This wheel gesture already changed tab; the rest of it, momentum included, is ignored.
@@ -604,6 +639,7 @@ impl Island {
             prior: None,
             weather_kick: None,
             hotkey: None,
+            screenshot_hotkey: None,
             wheel: 0.0,
             wheel_reset: 0.0,
             wheel_spent: false,
@@ -1042,12 +1078,8 @@ impl Island {
         if closing { self.give_focus_back() }
     }
 
-    /// The system-wide shortcut: opens Large Mode with keyboard focus, or closes it again.
-    pub fn hotkey(&mut self, tx: &mut Tx) {
-        let token = tx.activation_token().map(str::to_string);
-        self.hotkey_with(token, tx)
-    }
-
+    /// The system-wide shortcut: opens Large Mode with keyboard focus (`token` is Wayland's for
+    /// the press), or closes it again.
     fn hotkey_with(&mut self, token: Option<String>, tx: &mut Tx) {
         tx.blur();
         // Resting in Large (Large standby) is not open: the hotkey opens it by hand and takes focus.
@@ -1124,7 +1156,7 @@ impl Island {
     // --- Shelf ---
 
     /// Opens Large straight on `tab`, the starred tab aside; a pending close no longer applies.
-    fn open_by_hand(&mut self, tab: Tab) {
+    pub(crate) fn open_by_hand(&mut self, tab: Tab) {
         self.close_at = None;
         self.mode = Mode::Large;
         self.large_by_hand = true;
@@ -1808,15 +1840,13 @@ impl Island {
         // Unless entering the tab just did: two renewals at once would spend one refresh token twice.
         if !tabs::shows(self, Tab::Limits) { self.limits_load() }
         if self.cfg.auto_launch { std::thread::spawn(|| system::set_auto_launch(true)); }
-        let chord = self.cfg.hotkey.trim();
-        if !chord.is_empty() {
-            match chord.parse().and_then(|k| me.set_hotkey(Some(k))) {
-                Ok(()) => {}
-                Err(e) => {
-                    eprintln!("Ripple: the shortcut {chord} is off: {e}");
-                    // Settings shows it unset, so recording it again retries; the saved chord stays for the next launch.
-                    if let Some(settings) = &self.settings_app { settings.update(|s, _| s.hotkey = rune_kit::ShortcutRecorderState::new(None)) }
-                }
+        for which in Hotkey::ALL {
+            let chord = which.chord(&self.cfg).trim();
+            if chord.is_empty() { continue }
+            if let Err(e) = chord.parse().and_then(|k| me.set_hotkey(which, Some(k))) {
+                eprintln!("Ripple: the shortcut {chord} is off: {e}");
+                // Settings shows it unset, so recording it again retries; the saved chord stays for the next launch.
+                if let Some(settings) = &self.settings_app { settings.update(move |s, _| *s.recorder(which) = rune_kit::ShortcutRecorderState::new(None)) }
             }
         }
 
@@ -2460,16 +2490,17 @@ mod tests {
     #[test]
     fn the_hotkey_opens_large_and_closes_it_again() {
         assert!(Config::default().hotkey.parse::<Shortcut>().is_ok());
+        assert!(Config::default().screenshot_hotkey.is_empty(), "the screenshot shortcut is off until set");
         let mut s = island(Config::default());
         let tx = &mut Tx::default();
-        s.hotkey(tx);
+        s.hotkey_with(None, tx);
         assert_eq!(s.mode, Mode::Large);
-        s.hotkey(tx);
+        s.hotkey_with(None, tx);
         assert_eq!(s.mode, s.rest());
         let mut s = island(Config { large_standby: true, ..Config::default() });
-        s.hotkey(tx);
+        s.hotkey_with(None, tx);
         assert!(s.large_open(), "resting in Large, the hotkey opens it by hand");
-        s.hotkey(tx);
+        s.hotkey_with(None, tx);
         assert!(s.mode == Mode::Large && !s.large_open(), "and lets it rest again");
     }
 

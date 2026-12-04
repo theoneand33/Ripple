@@ -528,6 +528,8 @@ pub struct Config {
     pub auto_launch: bool,
     /// The system-wide shortcut that opens Large Mode, as Rune spells it (`ctrl+alt+space`); empty turns it off.
     pub hotkey: String,
+    /// The system-wide shortcut that takes a screenshot; empty (the default) turns it off.
+    pub screenshot_hotkey: String,
     pub position_mode: Position,
     pub notch_mode: bool,
     /// Notch Mode: shrink the compact Island to fit its content instead of a fixed width.
@@ -664,6 +666,7 @@ impl Default for Config {
             search_engine: "google".into(),
             auto_launch: false,
             hotkey: "ctrl+alt+space".into(),
+            screenshot_hotkey: String::new(),
             position_mode: Position::Free,
             notch_mode: false,
             notch_auto_size: true,

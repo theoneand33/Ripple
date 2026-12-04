@@ -251,6 +251,18 @@ fn island_spec() -> AppSpec<Island> {
                 s.tab = Tab::ScreenText;
                 s.screen_text.result = Some(Ok("PR review queue\nGitHub\n• PR #482 — notch profile switcher polish\n• PR #491 — Screen Time category colors\nLeave blocking comments only; merge green builds.".into()));
             }),
+            ("screenshot", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::ScreenText;
+                s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/icons/icon.png").as_slice()).map(|i| (i, None));
+            }),
+            ("screenshot-saved", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::ScreenText;
+                s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/icons/icon.png").as_slice()).map(|i| (i, None));
+                s.screen_text.result = Some(Ok("PR review queue\nGitHub\n• PR #482 — notch profile switcher polish".into()));
+                s.screen_text.note = Some(Ok("Screenshot saved".into()));
+            }),
             ("screen-text-download", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText; s.screen_text.step = tabs::ScreenTextStep::Reading(true) }),
             ("pomodoro", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.left = 18.0 * 60.0 + 42.0; s.pomodoro.rounds = 2 }),
             // Ends on the app clock, which starts near zero in a headless render.

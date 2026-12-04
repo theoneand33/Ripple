@@ -7,7 +7,7 @@ use rune_kit::{Button, ButtonVariant, IconButton, Kit, RadioGroup, RadioItem, Se
 
 use crate::config::{Config, FullscreenRule, Position, WeatherUnit, PROVIDERS, QuickApp, SEARCH_ENGINES, Store, T3Device, THEMES, Tab, Workflow};
 use crate::icons;
-use crate::island::Host;
+use crate::island::{Host, Hotkey};
 use crate::platform::Screen;
 use crate::tabs;
 
@@ -82,6 +82,7 @@ pub struct Settings {
     discord_secret: TextEdit,
     stocks_currency: TextEdit,
     pub hotkey: ShortcutRecorderState,
+    pub screenshot_hotkey: ShortcutRecorderState,
     github_user: TextEdit,
     leetcode_user: TextEdit,
     /// The search box at the top of the sidebar; while it has text, the page shows the matching rows.
@@ -129,6 +130,7 @@ impl Settings {
             discord_secret: TextEdit::new("").secure(),
             stocks_currency: edit(&cfg.stocks_currency),
             hotkey: ShortcutRecorderState::new(cfg.hotkey.parse().ok()),
+            screenshot_hotkey: ShortcutRecorderState::new(cfg.screenshot_hotkey.parse().ok()),
             github_user: edit(&cfg.github_user),
             leetcode_user: edit(&cfg.leetcode_user),
             query: edit(""),
@@ -187,11 +189,16 @@ impl Settings {
         self.workflow_urls.clear();
     }
 
+    /// The recorder that shows `which` shortcut.
+    pub fn recorder(&mut self, which: Hotkey) -> &mut ShortcutRecorderState {
+        match which { Hotkey::Large => &mut self.hotkey, Hotkey::Screenshot => &mut self.screenshot_hotkey }
+    }
+
     /// A refused chord keeps the old one, and isn't saved.
-    fn set_hotkey(&mut self, next: Option<&Shortcut>, _: &mut Tx) -> Result<(), ShortcutError> {
-        self.island.as_ref().ok_or(ShortcutError::NotRunning)?.set_hotkey(next.cloned())?;
+    fn set_hotkey(&mut self, which: Hotkey, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
+        self.island.as_ref().ok_or(ShortcutError::NotRunning)?.set_hotkey(which, next.cloned())?;
         let chord = next.map_or(String::new(), Shortcut::to_string);
-        self.save(|c| c.hotkey = chord);
+        self.save(|c| *which.chord_mut(c) = chord);
         Ok(())
     }
 
@@ -228,15 +235,17 @@ impl Settings {
     }
 
     /// Takes on imported settings: saved, shown in every field, and told to the Island.
-    fn load(&mut self, cfg: Config, tx: &mut Tx) {
-        let hotkey = cfg.hotkey.clone();
-        let changed = hotkey != self.cfg.hotkey;
+    fn load(&mut self, cfg: Config, _: &mut Tx) {
+        let changed: Vec<(Hotkey, String)> = Hotkey::ALL.into_iter()
+            .filter(|w| w.chord(&cfg) != w.chord(&self.cfg)).map(|w| (w, w.chord(&cfg).to_string())).collect();
         self.store.update(|c| *c = cfg);
         let fresh = Settings::new(self.store.clone(), self.island.clone(), &[]);
         *self = Settings { screens: std::mem::take(&mut self.screens), installed: std::mem::take(&mut self.installed), page: self.page, ..fresh };
         self.save(|_| {});
         // The Island registers the shortcut itself; a refused one is left off, as at launch.
-        if changed && let Err(e) = self.set_hotkey(hotkey.parse().ok().as_ref(), tx) { eprintln!("Ripple: the shortcut {hotkey} is off: {e}") }
+        for (which, chord) in changed {
+            if let Err(e) = self.set_hotkey(which, chord.parse().ok().as_ref()) { eprintln!("Ripple: the shortcut {chord} is off: {e}") }
+        }
         self.transfer = Some("Imported".into());
     }
 
@@ -675,7 +684,9 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                     .build(k, layer)));
             }
             general.push(setting(s, "Open Large Mode", ShortcutRecorder::new("hotkey", &s.hotkey, |s: &mut Settings| &mut s.hotkey)
-                .label("Open Large Mode").width(190.0).on_change(Settings::set_hotkey).build(k)));
+                .label("Open Large Mode").width(190.0).on_change(|s: &mut Settings, k: Option<&Shortcut>, _: &mut Tx| s.set_hotkey(Hotkey::Large, k)).build(k)));
+            general.push(setting(s, "Take a screenshot", ShortcutRecorder::new("screenshot-hotkey", &s.screenshot_hotkey, |s: &mut Settings| &mut s.screenshot_hotkey)
+                .label("Take a screenshot").width(190.0).on_change(|s: &mut Settings, k: Option<&Shortcut>, _: &mut Tx| s.set_hotkey(Hotkey::Screenshot, k)).build(k)));
             general.push(toggle(s, k, "Check for updates daily", cfg.update_check, |c| c.update_check = !c.update_check));
             sections.push(section(s, "general", "System", general));
             let mut backup = vec![
