@@ -2111,7 +2111,8 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     if shelf {
         island = island.on_drop_files(Island::drop_files).on_drop_hover(Island::drop_hover);
     }
-    // Not while hovered: the hover lift owns the scale then.
+    // Not while hovered: the hover lift owns the scale then. Under Reduce Motion, Rune holds a
+    // repeating sequence at its first beat, the Island's own size.
     if cfg.animated_pill && !large && !hidden && !s.hovered {
         island = island.sequence(Sequence::new(if s.playing() { &BOB } else { &BREATHE }).repeating());
     }
@@ -3778,5 +3779,20 @@ mod tests {
         assert!(!moving(Mode::Quick, true, true), "the hover lift owns the scale");
         assert!(!moving(Mode::Large, false, true));
         assert!(!moving(Mode::Quick, false, false), "off");
+    }
+
+    #[test]
+    fn reduce_motion_holds_the_animated_pill_still() {
+        let scale_at_peak = |reduced: bool| {
+            let mut s = island(Config { animated_pill: true, standby: true, ..Config::default() });
+            s.mode = Mode::Quick;
+            let mut rt = rune::Runtime::new(s, view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+            rt.set_system_reduced_motion(reduced);
+            rt.frame(0.0);
+            rt.frame(2.0); // the breath's peak
+            rt.presented_pose("island").expect("the Island draws").scale()
+        };
+        assert!(scale_at_peak(false) > 1.01);
+        assert_eq!(scale_at_peak(true), 1.0);
     }
 }
