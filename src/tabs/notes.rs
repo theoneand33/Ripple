@@ -1,6 +1,7 @@
 //! Notes: plain-text notes, each titled by its first line, saved as they are typed and synced
 //! with Nextcloud Notes when an account is set. Pinned notes list first; search filters the list.
 //! The editor previews Markdown live, as Obsidian does: styled, its markup hidden except on the line being edited.
+//! `[[Name]]` links to a note or a task (`links.rs`); a click follows it.
 
 use std::ops::Range;
 
@@ -100,6 +101,14 @@ impl Island {
     }
 }
 
+/// The editor, where typing `@` or `[[` offers notes and tasks to link to.
+const FIELD: crate::links::Field = crate::links::Field {
+    read: |s| &s.notes.editor,
+    write: |s| &mut s.notes.editor,
+    edited: Island::note_edited,
+    skip: |s| s.cfg.notes.get(s.notes.index).map(|n| n.key),
+};
+
 /// Enter in the search opens the first note it lists.
 fn open_first_match(s: &mut Island, _: &mut Tx) {
     if let Some(&i) = s.listed_notes().first() { s.open_note(i) }
@@ -112,13 +121,14 @@ fn note_heading(note: &str) -> (&str, String) {
 }
 
 /// How the editor paints Markdown: `spans` style it and hide its markup, `strikes` cross out ~~text~~,
-/// and `tasks` are the `[ ]` checkboxes (their range, and whether ticked) a click toggles.
+/// `tasks` are the `[ ]` checkboxes (their range, and whether ticked) a click toggles,
+/// and `links` the `[[Name]]` links (their range, and the name) a click follows.
 #[derive(Debug, Default, PartialEq)]
-struct Preview { spans: Vec<Span>, strikes: Vec<Range<usize>>, tasks: Vec<(Range<usize>, bool)> }
+struct Preview { spans: Vec<Span>, strikes: Vec<Range<usize>>, tasks: Vec<(Range<usize>, bool)>, links: Vec<(Range<usize>, String)> }
 
 /// Markdown in `text` styled in place. Its markup (`**`, `# `, `` ` ``, `[`…`](url)`) is hidden,
 /// except on the lines `reveal` (the selection, while editing) touches, which show their source.
-fn live_markdown(text: &str, reveal: Option<Range<usize>>, accent: Color, muted: Color, code: Color) -> Preview {
+fn live_markdown(text: &str, reveal: Option<Range<usize>>, accent: Color, muted: Color, code_bg: Color) -> Preview {
     use pulldown_cmark::{Event, HeadingLevel, Options, Parser, TagEnd};
     let mut out = Preview::default();
     let mut hidden: Vec<Range<usize>> = Vec::new();
@@ -127,6 +137,8 @@ fn live_markdown(text: &str, reveal: Option<Range<usize>>, accent: Color, muted:
     // The current table's cells, so the pipes and the `---` row between them can be muted.
     let mut cells: Vec<Range<usize>> = Vec::new();
     let mut tables: Vec<Range<usize>> = Vec::new();
+    // Code, where `[[` is only text.
+    let mut code: Vec<Range<usize>> = Vec::new();
     for (event, r) in Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES).into_offset_iter() {
         if !matches!(event, Event::End(_)) && let Some((_, start, end)) = open.last_mut() {
             start.get_or_insert(r.start);
@@ -158,6 +170,7 @@ fn live_markdown(text: &str, reveal: Option<Range<usize>>, accent: Color, muted:
                     TagEnd::BlockQuote(_) => out.spans.push(Span::new(outer.start, outer.end).color(muted).italic()),
                     TagEnd::Item => out.spans.push(Span::new(outer.start, inner.start).color(accent)),
                     TagEnd::TableCell => cells.push(outer),
+                    TagEnd::CodeBlock => code.push(outer),
                     TagEnd::TableHead => out.spans.push(Span::new(outer.start, outer.end).bold()),
                     // Monospaced, so a table whose pipes line up in its source shows as columns.
                     TagEnd::Table => {
@@ -174,7 +187,8 @@ fn live_markdown(text: &str, reveal: Option<Range<usize>>, accent: Color, muted:
             }
             Event::Code(_) => {
                 let ticks = text[r.clone()].bytes().take_while(|b| *b == b'`').count();
-                out.spans.push(Span::new(r.start + ticks, r.end - ticks).mono().bg(code, 2.0));
+                out.spans.push(Span::new(r.start + ticks, r.end - ticks).mono().bg(code_bg, 2.0));
+                code.push(r.clone());
                 hidden.extend([r.start..r.start + ticks, r.end - ticks..r.end]);
             }
             Event::TaskListMarker(done) => out.tasks.push((r, done)),
@@ -192,6 +206,14 @@ fn live_markdown(text: &str, reveal: Option<Range<usize>>, accent: Color, muted:
     let (shown_tasks, tasks): (Vec<_>, Vec<_>) = std::mem::take(&mut out.tasks).into_iter().partition(|(r, _)| revealed(r));
     for (r, _) in shown_tasks { out.spans.push(Span::new(r.start, r.end).color(muted)) }
     out.tasks = tasks;
+    for (r, name) in crate::links::find(text) {
+        if code.iter().any(|c| c.start < r.end && r.start < c.end) { continue }
+        out.spans.push(Span::new(r.start + 2, r.end - 2).color(accent).underline(accent));
+        // On a revealed line its brackets show, and a click places the caret.
+        if revealed(&r) { continue }
+        hidden.extend([r.start..r.start + 2, r.end - 2..r.end]);
+        out.links.push((r, name.to_string()));
+    }
     for (r, done) in &out.tasks {
         // A box: the brackets hidden, the mark between them on a rounded fill, the accent when ticked.
         // The list marker before it too (`-`, `1.`), keeping the indent and any `>` before it.
@@ -253,6 +275,8 @@ pub fn view(s: &Island) -> El {
         let on = i == s.notes.index;
         let pinned = s.cfg.pinned_notes.contains(&note.key);
         let (title, preview) = note_heading(&note.text);
+        let (title, preview) = (crate::links::plain(title), crate::links::plain(&preview));
+        let title = title.as_str();
         list = list.child(
             row().key(format!("note-{i}")).role("button").label(title.to_string()).checked(on).focusable(true)
                 .w_full().px(6.0).py(6.0).gap(8.0).items_start().radius(s.cfg.radius(10.0))
@@ -273,12 +297,18 @@ pub fn view(s: &Island) -> El {
     let preview = live_markdown(&ed.text, ed.focused.then(|| ed.anchor.min(ed.focus)..ed.anchor.max(ed.focus)), accent, muted, fg.alpha(0.1 * fg.a));
     let editor = text_input(ed, s.cfg.font(14.0, 400.0).lh(20.0)).key("note-editor").label("Note").w_full()
         .spans(preview.spans).strikes(preview.strikes.into_iter().map(|r| (r.start, r.end, None)))
-        .on_link(|s: &mut Island, id: &str, _: &mut Tx| if let Ok(at) = id.parse() { s.toggle_task(at) })
+        .on_link(|s: &mut Island, id: &str, _: &mut Tx| match id.split_once(':') {
+            Some(("box", at)) => if let Ok(at) = at.parse() { s.toggle_task(at) },
+            Some(("link", name)) => s.follow_link(name),
+            _ => {}
+        })
         .color(fg).placeholder("Title, then your note", fg.alpha(0.5 * fg.a))
         .on_edit(|s: &mut Island| &mut s.notes.editor)
+        .on_input_key(|s: &mut Island, ev, _| crate::links::key(s, FIELD, ev))
         .on_submit(|s: &mut Island, _| { s.notes.editor.insert("\n"); s.note_edited() })
         .on_input_change(|s: &mut Island, _| s.note_edited());
-    let editor = preview.tasks.into_iter().fold(editor, |e, (r, done)| e.link(Link::new(r.clone(), r.start.to_string()).role("checkbox").label(if done { "Done" } else { "To do" })));
+    let editor = preview.tasks.into_iter().fold(editor, |e, (r, done)| e.link(Link::new(r.clone(), format!("box:{}", r.start)).role("checkbox").label(if done { "Done" } else { "To do" })));
+    let editor = preview.links.into_iter().fold(editor, |e, (r, name)| e.link(Link::new(r, format!("link:{name}")).label(format!("Open {name}"))));
     root.child(
         row().key("notes-body").w_full().grow(1.0).min_h(0.0).gap(12.0)
             .child(col().key("note-side").w(160.0).h_full().gap(8.0)
@@ -290,7 +320,8 @@ pub fn view(s: &Island) -> El {
                     .transition(Transition::opacity())
                     // The editor is only as tall as its text: a press on the rest of the card types into it too.
                     .on_press(|s: &mut Island| s.notes.editor.focused = true)
-                    .scrolls().scroll_edge_fade(10.0).child(editor),
+                    .child(col().key("note-text").w_full().grow(1.0).min_h(0.0).scrolls().scroll_edge_fade(10.0).child(editor))
+                    .children(s.link_menu(FIELD).map(|m| crate::links::menu_view(s, FIELD, m))),
             ),
     )
 }
@@ -342,6 +373,17 @@ mod tests {
         // The task on the edited line is neither a box nor clickable.
         let p = live_markdown("- [ ] a\n- [ ] b", Some(0..0), Color::WHITE, Color::WHITE, Color::WHITE);
         assert_eq!(p.tasks, [(10..13, false)]);
+    }
+
+    #[test]
+    fn a_link_hides_its_brackets_and_is_clickable_off_the_edited_line() {
+        let note = "Plan\nSee [[Spec]] and `[[code]]`\n\n    [[indented]]\n";
+        let p = live_markdown(note, None, Color::WHITE, Color::WHITE, Color::WHITE);
+        assert_eq!(p.links, [(9..17, "Spec".to_string())]);
+        let hidden = |p: &super::Preview| p.spans.iter().filter(|s| s.color == Some(Color::TRANSPARENT)).map(|s| &note[s.start as usize..s.end as usize]).collect::<Vec<_>>();
+        assert_eq!(hidden(&p), ["`", "`", "[[", "]]"], "not the code's");
+        let editing = live_markdown(note, Some(10..10), Color::WHITE, Color::WHITE, Color::WHITE);
+        assert!(editing.links.is_empty() && hidden(&editing).is_empty(), "the edited line shows its source");
     }
 
     #[test]
