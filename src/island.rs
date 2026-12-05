@@ -1906,7 +1906,7 @@ impl Island {
         every(250, move || { let on = system::caps_lock().unwrap_or(false); h.update_if(move |s, _| s.set_caps_lock(on)); });
         let h = me.clone();
         let meter = self.meter.clone();
-        std::thread::spawn(move || meter.run(|| h.update_if(|s, _| !std::mem::replace(&mut s.metered, true))));
+        std::thread::spawn(move || meter.run(move |on| h.update_if(move |s, _| std::mem::replace(&mut s.metered, on) != on)));
         let h = me.clone();
         std::thread::spawn(move || system::watch_levels(|v, b| h.update_if(move |s, tx| s.set_levels(v, b, tx))));
         let h = me.clone();
@@ -2423,18 +2423,21 @@ impl Default for Meter {
 }
 
 impl Meter {
-    /// Reads the output while music plays and moves the bars, calling `first` on the first reading.
+    /// Reads the output while music plays and moves the bars, calling `metered(true)` when readings
+    /// start and `metered(false)` when they stop, so the bars never freeze on a stale level.
     /// Blocks for good; run it on its own thread.
-    fn run(self, first: impl FnOnce()) {
+    fn run(self, metered: impl Fn(bool)) {
         // Bar i shows the level from DELAY[i] readings ago (about 33 ms apart), so a beat ripples
         // out from the middle instead of moving all four bars as one.
         const DELAY: [usize; 4] = [2, 0, 1, 3];
-        let (mut recent, mut first) = ([0f32; 4], Some(first));
+        let (mut recent, mut reading) = ([0f32; 4], false);
         system::watch_output_level(|| self.playing.load(Ordering::Relaxed), |peak| {
-            recent.rotate_right(1);
-            recent[0] = bar_level(peak, recent[1]);
-            for (bar, delay) in self.bars.iter().zip(DELAY) { bar.set([0.0, PILL * (1.0 - recent[delay])]); }
-            if let Some(f) = first.take() { f() }
+            if let Some(peak) = peak {
+                recent.rotate_right(1);
+                recent[0] = bar_level(peak, recent[1]);
+                for (bar, delay) in self.bars.iter().zip(DELAY) { bar.set([0.0, PILL * (1.0 - recent[delay])]); }
+            }
+            if peak.is_some() != reading { reading = peak.is_some(); metered(reading) }
         });
     }
 }

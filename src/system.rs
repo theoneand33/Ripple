@@ -866,10 +866,11 @@ pub fn watch_levels(on: impl Fn(Option<u8>, Option<u8>)) {
 }
 
 /// Calls `on` with the default audio output's peak level (0 to 1) about 30 times a second while
-/// `active()`; idle otherwise, so nothing holds the output open between songs. Blocks for good;
-/// run it on its own thread. Never calls `on` where the level can't be read: on macOS, which
-/// lets an app hear the output only through a screen-recording grant, and on Linux without `parec`.
-pub fn watch_output_level(active: impl Fn() -> bool, mut on: impl FnMut(f32)) {
+/// `active()`, and with None when readings stop; idle otherwise, so nothing holds the output open
+/// between songs. Blocks for good; run it on its own thread. Never calls `on` where the level
+/// can't be read: on macOS, which lets an app hear the output only through a screen-recording
+/// grant, and on Linux without `parec`.
+pub fn watch_output_level(active: impl Fn() -> bool, mut on: impl FnMut(Option<f32>)) {
     let idle = || std::thread::sleep(std::time::Duration::from_millis(500));
     // The monitor of the default sink as 8 kHz mono, read 33 ms at a time. A monitor stream doesn't
     // count as recording (`pulse_recording`), so it shows no microphone dot.
@@ -881,11 +882,12 @@ pub fn watch_output_level(active: impl Fn() -> bool, mut on: impl FnMut(f32)) {
         let (mut chunk, mut read) = ([0u8; 2 * 264], false);
         if let Ok(mut child) = command("parec").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
             if let Some(mut out) = child.stdout.take() {
-                while active() && out.read_exact(&mut chunk).is_ok() { read = true; on(pcm_peak(&chunk)) }
+                while active() && out.read_exact(&mut chunk).is_ok() { read = true; on(Some(pcm_peak(&chunk))) }
             }
             let _ = child.kill();
             let _ = child.wait();
         }
+        if read { on(None) }
         // Missing, or no sound server to read: look again later, without spinning.
         if !read { std::thread::sleep(std::time::Duration::from_secs(10)) }
     }
@@ -904,8 +906,8 @@ pub fn watch_output_level(active: impl Fn() -> bool, mut on: impl FnMut(f32)) {
             if tick % 90 == 0 { meter = None }
             if meter.is_none() { meter = open().ok() }
             match meter.as_ref().map(|m| unsafe { m.GetPeakValue() }) {
-                Some(Ok(peak)) => on(peak),
-                _ => { meter = None; idle() }
+                Some(Ok(peak)) => on(Some(peak)),
+                _ => { meter = None; on(None); idle() }
             }
             std::thread::sleep(std::time::Duration::from_millis(33));
         }
