@@ -60,10 +60,14 @@ fn note_title(text: &str) -> String {
     plain(text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("").trim_start_matches('#').trim())
 }
 
+/// A name as a link compares it: without case or a heading's leading `#`s, which a note's title drops.
+fn bare(name: &str) -> String { name.trim().trim_start_matches('#').trim().to_lowercase() }
+
+fn same_name(a: &str, b: &str) -> bool { bare(a) == bare(b) }
+
 /// The note titled `name`, else the task, ignoring case.
 pub fn target(cfg: &Config, name: &str, today: Date) -> Target {
-    let name = name.trim().to_lowercase();
-    let same = |title: &str| title.trim().to_lowercase() == name;
+    let same = |title: &str| same_name(title, name);
     if let Some(n) = cfg.notes.iter().find(|n| same(&note_title(&n.text))) { return Target::Note(n.key) }
     match cfg.tasks.iter().find(|t| same(&plain(&Task::parse(&t.text, today).title))) {
         Some(t) => Target::Task(t.key),
@@ -91,7 +95,7 @@ pub struct Suggestion { pub name: String, pub target: Target }
 /// Up to five notes and tasks whose name holds `query`, those starting with it first; then, unless
 /// one is named `query`, a new note by that name. `skip` is the note or task being written.
 pub fn suggest(cfg: &Config, query: &str, today: Date, skip: Option<u64>) -> Vec<Suggestion> {
-    let (query, q) = (query.trim(), query.trim().to_lowercase());
+    let (query, q) = (query.trim(), bare(query));
     let notes = cfg.notes.iter().filter(|n| Some(n.key) != skip).map(|n| (note_title(&n.text), Target::Note(n.key)));
     let tasks = cfg.tasks.iter().filter(|t| Some(t.key) != skip).map(|t| (plain(&Task::parse(&t.text, today).title), Target::Task(t.key)));
     let mut found: Vec<Suggestion> = Vec::new();
@@ -103,7 +107,7 @@ pub fn suggest(cfg: &Config, query: &str, today: Date, skip: Option<u64>) -> Vec
     }
     found.sort_by_key(|f| !f.name.to_lowercase().starts_with(&q));
     found.truncate(5);
-    if !q.is_empty() && !found.iter().any(|f| f.name.to_lowercase() == q) { found.push(Suggestion { name: query.to_string(), target: Target::New }) }
+    if !q.is_empty() && !found.iter().any(|f| same_name(&f.name, query)) { found.push(Suggestion { name: query.to_string(), target: Target::New }) }
     found
 }
 
@@ -243,6 +247,8 @@ mod tests {
         assert_eq!(target(&s.cfg, "Groceries", s.today), Target::Note(groceries), "a note before a task");
         assert_eq!(target(&s.cfg, "Review Release plan", s.today), Target::Task(review));
         assert_eq!(target(&s.cfg, "Nowhere", s.today), Target::New);
+        assert_eq!(target(&s.cfg, "#Release plan", s.today), Target::Note(plan), "a name written as a heading finds its note");
+        assert!(suggest(&s.cfg, "# release plan", s.today, None).iter().all(|f| f.target != Target::New));
         assert_eq!(target(&s.cfg, "see spec", s.today), Target::Note(s.cfg.notes[2].key), "a title's links count as their names");
 
         s.follow_link("Release plan");
