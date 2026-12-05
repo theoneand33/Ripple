@@ -1,10 +1,10 @@
+<div align="center">
+
 # Ripple
 
 Dynamic Island, but for everyone.
 
 Ripple is a native desktop app for Windows, Linux, and macOS, written in Rust with [Rune](https://github.com/anomalyco/rune). It puts a Dynamic Island-style bar at the top of your screen. It shows notifications, widgets, and an AI assistant, and stays compact until you hover over it or click it.
-
-<div align="center">
 
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
 [![Version](https://img.shields.io/badge/Version-0.11.0-blue)](Cargo.toml)
