@@ -39,9 +39,6 @@ pure-onnx-ocr = "0.3.2"
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-# Glass: Windows 11's Acrylic behind the Island (El::system_material). Rune keeps it off by default.
-# Same rev as above: bump them together.
-rune = { git = "https://github.com/anomalyco/rune", rev = "f64ce275d21d4396aa3864b34c89f2dc0f994724", features = ["windows-system-material"] }
 # Discord: the pipe server's session, so the token goes only to a Discord in the user's own (src/discord.rs).
 # Games: the shell hook that hears a game window flash, and its exe (src/games.rs).
 # Pick: the window that covers the screen while sampling (src/pick.rs). System: which network cards are physical (src/system.rs).

@@ -113,15 +113,6 @@ fn island_spec() -> AppSpec<Island> {
             ("offline", |s| { s.set_online(Some(false)); s.set_online(Some(false)); }),
             ("hidden", |s| { s.cfg.hide_inactive = true; s.mode = Mode::Still }),
             ("large", |s| s.mode = Mode::Large),
-            // Headless has no blur behind the window: Glass draws its rim on the solid colour.
-            ("glass", |s| { s.cfg.glass = true; s.mode = Mode::Large }),
-            ("glass-bubbles", |s| { s.cfg.glass = true; s.cfg.standby = true; s.mode = Mode::Quick; s.set_caps_lock(true); }),
-            ("pill", |s| { s.cfg.animated_pill = true; s.cfg.standby = true; s.mode = Mode::Quick }),
-            ("pill-playing", |s| {
-                s.cfg.animated_pill = true;
-                s.mode = Mode::Quick;
-                s.set_track(Some(system::Track { name: "Song".into(), artist: "Artist".into(), playing: true, ..Default::default() }), &mut rune::Tx::default());
-            }),
             ("weather-empty", |s| { s.mode = Mode::Large; s.tab = Tab::Weather }),
             ("weather", |s| {
                 s.mode = Mode::Large;

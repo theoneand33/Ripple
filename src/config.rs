@@ -484,11 +484,8 @@ pub struct Config {
     /// A reminder to get up once an hour.
     pub hourly_breaks: bool,
     pub island_border: bool,
-    /// The Island, its dock and bubbles show the system's blur of what is behind them, under a
-    /// tint of the Island colour.
+    /// The Island, its dock and bubbles are Liquid Glass. macOS 26 only (`island::liquid_glass`).
     pub glass: bool,
-    /// The compact Island breathes while it rests, and bobs while music plays.
-    pub animated_pill: bool,
     /// The Island's size, in percent (80-200).
     pub island_scale: f32,
     /// The Island colour's opacity in percent, compact and open (Large).
@@ -644,7 +641,6 @@ impl Default for Config {
             hourly_breaks: false,
             island_border: false,
             glass: false,
-            animated_pill: false,
             island_scale: 100.0,
             compact_opacity: 100.0,
             large_opacity: 100.0,
