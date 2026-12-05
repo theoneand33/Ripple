@@ -444,6 +444,12 @@ fn island_spec() -> AppSpec<Island> {
                 let mut tx = rune::Tx::default();
                 s.set_track(Some(system::Track { name: "A Very Long Song Title That Scrolls".into(), artist: "Artist".into(), playing: true, ..Default::default() }), &mut tx);
             }),
+            ("playing-metered", |s| {
+                s.mode = Mode::Quick;
+                s.metered = true;
+                let mut tx = rune::Tx::default();
+                s.set_track(Some(system::Track { name: "Song".into(), artist: "Artist".into(), playing: true, ..Default::default() }), &mut tx);
+            }),
             ("playing-bubbles", |s| {
                 let mut tx = rune::Tx::default();
                 s.set_track(Some(system::Track { name: "Song".into(), artist: "Artist".into(), playing: true, ..Default::default() }), &mut tx);

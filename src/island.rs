@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 
 use rune::time::LocalTime;
 use rune::{
-    AppHandle, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, GesturePhase, El, Image, ImageCache, Key, KeyEvent, LoopSpec, OverlayHandle, OverlayInput, OverlayPlacement,
+    AppHandle, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, GesturePhase, El, Image, ImageCache, Key, KeyEvent, Live, LoopSpec, OverlayHandle, OverlayInput, OverlayPlacement,
     Phase, Shadow, Shortcut, ShortcutError, ShortcutId, Spring, SurfaceFit, Transition, Tx, Vec2, Waker, WheelEvent, WindowHandle, col, el, icon, row, text,
 };
 
@@ -387,6 +387,10 @@ pub struct Island {
     pub charging: bool,
     pub weather: Weather,
     pub track: Option<Track>,
+    /// The visualizer's bars, driven by the audio output's level.
+    pub meter: Meter,
+    /// The output's level has been read, so the bars follow it instead of a canned motion.
+    pub metered: bool,
     pub art: Option<Image>,
     /// The track's synced lyrics, once LRCLIB has them.
     pub lyrics: Option<Vec<crate::net::Lyric>>,
@@ -564,6 +568,8 @@ impl Island {
             charging: false,
             weather: Weather::default(),
             track: None,
+            meter: Meter::default(),
+            metered: false,
             lyrics: None,
             lyric_ms: 0,
             track_at: None,
@@ -1697,6 +1703,7 @@ impl Island {
         let new_song = song(&self.track) != song(&track);
         let art_url = |t: &Option<Track>| t.as_ref().and_then(|t| t.artwork_url.clone());
         let (old_art, new_art) = (art_url(&self.track), art_url(&track));
+        self.meter.playing.store(track.as_ref().is_some_and(|t| t.playing), Ordering::Relaxed);
         self.track = track;
         self.track_at = Some(tx.clock());
         // Polls round down, so one up to 1.5 s behind the run-on position is the same moment; further back is a seek.
@@ -1897,6 +1904,9 @@ impl Island {
         every(1000, move || { let f = { let c = store.get(); (c.fullscreen != FullscreenRule::NoChange || c.eye_breaks || c.hourly_breaks || c.quiet_fullscreen) && platform::fullscreen() }; h.update_if(move |s, _| s.set_fullscreen(f)); });
         let h = me.clone();
         every(250, move || { let on = system::caps_lock().unwrap_or(false); h.update_if(move |s, _| s.set_caps_lock(on)); });
+        let h = me.clone();
+        let meter = self.meter.clone();
+        std::thread::spawn(move || meter.run(move |on| h.update_if(move |s, _| std::mem::replace(&mut s.metered, on) != on)));
         let h = me.clone();
         std::thread::spawn(move || system::watch_levels(|v, b| h.update_if(move |s, tx| s.set_levels(v, b, tx))));
         let h = me.clone();
@@ -2379,7 +2389,7 @@ fn now_playing(s: &Island, fg: Color) -> El {
             .child(icon(if track.playing { &icons::PAUSE } else { &icons::PLAY }, 15.0).color(Color::WHITE))
             .on_press(|s: &mut Island| control(s, MediaCommand::PlayPause))
     } else {
-        visualizer(track.playing, accent::pink())
+        visualizer(track.playing, s.metered.then_some(&s.meter), accent::pink())
     });
     let wrap = el().key("now-playing").w_full().h_full().child(line);
     let Some((position, length)) = track.progress else { return wrap };
@@ -2393,19 +2403,69 @@ fn now_playing(s: &Island, fg: Color) -> El {
     )
 }
 
-/// Four bars that jump up and fall back while music plays, and rest low while it is paused.
-/// shortcut: a canned motion, not the real audio level; tap the OS audio output to drive it.
-pub fn visualizer(playing: bool, fg: Color) -> El {
-    // (period, share hidden while paused) per bar; uneven periods keep the bars out of step.
+/// A visualizer bar's pill height in points.
+const PILL: f32 = 14.0;
+
+/// The visualizer's bars, set off the UI thread from the audio output's level: no rebuild per reading.
+#[derive(Clone)]
+pub struct Meter {
+    /// Each bar's pill offset: how far it sits below full, in points.
+    bars: [Live<[f32; 2]>; 4],
+    /// Music is playing, so the output is worth reading.
+    playing: Arc<AtomicBool>,
+}
+
+impl Default for Meter {
+    fn default() -> Self {
+        let shown = [0.6, 0.9, 0.7, 0.5];
+        Meter { bars: shown.map(|l| Live::new([0.0, PILL * (1.0 - l)])), playing: Arc::default() }
+    }
+}
+
+impl Meter {
+    /// Reads the output while music plays and moves the bars, calling `metered(true)` when readings
+    /// start and `metered(false)` when they stop, so the bars never freeze on a stale level.
+    /// Blocks for good; run it on its own thread.
+    fn run(self, metered: impl Fn(bool)) {
+        // Bar i shows the level from DELAY[i] readings ago (about 33 ms apart), so a beat ripples
+        // out from the middle instead of moving all four bars as one.
+        const DELAY: [usize; 4] = [2, 0, 1, 3];
+        let (mut recent, mut reading) = ([0f32; 4], false);
+        system::watch_output_level(|| self.playing.load(Ordering::Relaxed), |peak| {
+            if let Some(peak) = peak {
+                recent.rotate_right(1);
+                recent[0] = bar_level(peak, recent[1]);
+                for (bar, delay) in self.bars.iter().zip(DELAY) { bar.set([0.0, PILL * (1.0 - recent[delay])]); }
+            }
+            if peak.is_some() != reading { reading = peak.is_some(); metered(reading) }
+        });
+    }
+}
+
+/// A bar's share of its height (0.15 to 1) for a peak sample (0 to 1), given the last share:
+/// loudness in decibels (-48 to 0), jumping up at once and falling at most 0.08 per reading.
+fn bar_level(peak: f32, last: f32) -> f32 {
+    let loud = ((20.0 * peak.max(1e-6).log10() + 48.0) / 48.0).clamp(0.0, 1.0);
+    (0.15 + 0.85 * loud).max(last - 0.08)
+}
+
+/// Four bars that jump up and fall back while music plays, and rest low while it is paused. They
+/// follow the output's level once it has been read (`meter`), else a canned motion.
+pub fn visualizer(playing: bool, meter: Option<&Meter>, fg: Color) -> El {
+    // (period, share hidden while paused) per bar; uneven periods keep the canned bars out of step.
     const BARS: [(f64, f32); 4] = [(0.62, 0.55), (0.81, 0.3), (0.53, 0.45), (0.94, 0.6)];
     let mut bars = row().key("visualizer").a11y_hidden().size(25.0, 24.0).gap(2.0).center()
         .transition(Transition::opacity());
     for (i, (period, rest)) in BARS.into_iter().enumerate() {
-        let mut pill = el().key("pill").size(3.0, 14.0).radius(1.5).fill(fg);
-        // Each period the bar snaps full and falls 70% down its clip, the way a level meter decays.
-        pill = if playing { pill.looping(LoopSpec::slide(period, [0.0, 0.0], [0.0, 0.7]).easing(Easing::EASE_OUT)) }
-            else { pill.absolute(0.0, 14.0 * rest) };
-        bars = bars.child(el().key(format!("bar-{i}")).size(3.0, 14.0).clip_soft(0.0).child(pill));
+        let pill = el().key("pill").size(3.0, PILL).radius(1.5).fill(fg);
+        let pill = match meter {
+            _ if !playing => pill.absolute(0.0, PILL * rest),
+            // Readings come about 30 times a second; the spring glides between them.
+            Some(m) => pill.live_offset(m.bars[i].smooth(Spring::new(0.08, 0.0))),
+            // Each period the bar snaps full and falls 70% down its clip, the way a level meter decays.
+            None => pill.looping(LoopSpec::slide(period, [0.0, 0.0], [0.0, 0.7]).easing(Easing::EASE_OUT)),
+        };
+        bars = bars.child(el().key(format!("bar-{i}")).size(3.0, PILL).clip_soft(0.0).child(pill));
     }
     bars
 }
@@ -2452,6 +2512,17 @@ pub fn next_player(s: &mut Island) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bars_jump_with_the_level_and_fall_slowly() {
+        // Silence rests at the floor; full scale fills the bar.
+        assert_eq!(bar_level(0.0, 0.0), 0.15);
+        assert_eq!(bar_level(1.0, 0.0), 1.0);
+        // -24 dB is halfway up the loudness scale.
+        assert!((bar_level(10f32.powf(-24.0 / 20.0), 0.0) - (0.15 + 0.85 * 0.5)).abs() < 1e-4);
+        // After a peak, silence falls 0.08 a reading rather than dropping at once.
+        assert!((bar_level(0.0, 1.0) - 0.92).abs() < 1e-6);
+    }
 
     fn island(cfg: Config) -> Island {
         Island::new(Store::memory(cfg), Vec::new())
