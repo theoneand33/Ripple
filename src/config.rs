@@ -477,6 +477,8 @@ pub struct Config {
     /// The user's own service for a VPN's exit IP and country; empty for ipinfo.io, which also
     /// stands in when this one fails (Settings says so).
     pub vpn_lookup: String,
+    /// Other apps' desktop notifications shown as alerts, a code in one with a Copy button (Linux).
+    pub mirror_notifications: bool,
     /// 20-20-20: every 20 minutes, look 20 feet away for 20 seconds.
     pub eye_breaks: bool,
     /// A reminder to get up once an hour.
@@ -632,6 +634,7 @@ impl Default for Config {
             battery_alerts: true,
             vpn_alerts: false,
             vpn_lookup: String::new(),
+            mirror_notifications: false,
             eye_breaks: false,
             hourly_breaks: false,
             island_border: false,

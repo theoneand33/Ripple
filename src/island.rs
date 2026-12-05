@@ -439,6 +439,8 @@ pub struct Island {
     reminder: String,
     /// The reminder's meeting link, for its Join button.
     reminder_link: Option<String>,
+    /// The reminder's verification code, for its Copy button.
+    reminder_code: Option<String>,
     /// Reminders waiting for the Island to show them.
     reminders: Reminders,
     /// The hour of rain or snow already alerted (Unix seconds).
@@ -598,6 +600,7 @@ impl Island {
             fullscreen: false,
             reminder: String::new(),
             reminder_link: None,
+            reminder_code: None,
             reminders: Reminders::default(),
             water_mark: None,
             rain_alerted: None,
@@ -794,8 +797,11 @@ impl Island {
     /// The alert showing is an event's, with a meeting to join.
     fn joinable(&self) -> bool { self.alert() == Some(Alert::Reminder) && self.reminder_link.is_some() }
 
-    /// The alert showing has a button: an event's Join or a match's Show or Accept.
-    fn has_button(&self) -> bool { self.joinable() || self.alert() == Some(Alert::Match) }
+    /// The alert showing carries a verification code to copy.
+    fn copyable(&self) -> bool { self.alert() == Some(Alert::Reminder) && self.reminder_code.is_some() }
+
+    /// The alert showing has a button: an event's Join, a code's Copy, or a match's Show or Accept.
+    fn has_button(&self) -> bool { self.joinable() || self.copyable() || self.alert() == Some(Alert::Match) }
 
     /// The Island colour at the opacity set for the mode it is in.
     fn island_bg(&self) -> Color {
@@ -1375,7 +1381,7 @@ impl Island {
 
     fn put_up(&mut self, alert: crate::reminders::Alert, now: f64) {
         self.show_alert(Alert::Reminder, now + alert.secs, &[]);
-        (self.reminder, self.reminder_link) = (alert.title, alert.link);
+        (self.reminder, self.reminder_link, self.reminder_code) = (alert.title, alert.link, alert.code);
         if let Some(tab) = alert.tab { self.set_tab(tab) }
         if !self.large_open() { self.set_mode(Mode::Quick) }
     }
@@ -1483,18 +1489,45 @@ impl Island {
         self.set_mode(Mode::Still);
     }
 
+    /// The alert's Copy button: copies the code, and the alert says so before it ends. A meeting
+    /// batched with the code keeps the alert, its Join button now in Copy's place.
+    fn copy_code(&mut self, tx: &mut Tx) {
+        let Some(code) = self.reminder_code.take() else { return };
+        tx.copy(code);
+        if self.reminder_link.is_some() { return }
+        // Reminders arriving meanwhile wait for "Copied" to end, rather than bring back the code copied.
+        self.reminders.ended();
+        self.reminder = "Copied".into();
+        self.show_alert(Alert::Reminder, tx.clock() + 1.5, &[]);
+    }
+
     /// Once a second: the alerts `ripple notify` queued, to show like any reminder.
     fn notifications(&mut self) {
         let Some(dir) = self.store.dir() else { return };
         for title in crate::notify::take(&dir) { self.script_alert(title) }
     }
 
+    /// Another app's notification, while mirroring is on.
+    pub fn mirror(&mut self, notice: crate::mirror::Notice) {
+        if !self.cfg.mirror_notifications { return }
+        let (title, code) = (notice.title(), notice.code());
+        // An update (a download's progress, the next track) is news only when it brings a code.
+        if title.is_empty() || (notice.update && code.is_none()) { return }
+        self.offer_script(title, code)
+    }
+
     /// A script's or a plugin's alert, or Ripple's own news: it goes stale like a queued one.
+    /// A code in its text gets a Copy button.
     pub fn script_alert(&mut self, title: String) {
+        let code = crate::mirror::code(&title);
+        self.offer_script(title, code)
+    }
+
+    fn offer_script(&mut self, title: String, code: Option<String>) {
         // The count keeps two equal texts offered in one millisecond two alerts.
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.offer(Reminder { source: Source::Script, id: format!("{}-{n}", crate::date::now_ms()), title, link: None })
+        self.offer(Reminder { source: Source::Script, id: format!("{}-{n}", crate::date::now_ms()), title, link: None, code })
     }
 
     fn set_battery(&mut self, battery: Option<(u8, bool)>, tx: &mut Tx) -> bool {
@@ -1778,7 +1811,7 @@ impl Island {
                 // Leaves Large alone, as `set_levels` did.
                 Alert::Volume | Alert::Brightness => self.mode != Mode::Large,
                 Alert::Camera | Alert::Microphone => { self.next_capture(tx); !self.capturing() }
-                Alert::Reminder => { self.reminder_link = None; true }
+                Alert::Reminder => { (self.reminder_link, self.reminder_code) = (None, None); true }
                 _ => true,
             };
         }
@@ -1915,6 +1948,11 @@ impl Island {
         std::thread::spawn({
             let store = self.store.clone();
             move || crate::vpn::watch(move || { let c = store.get(); c.vpn_alerts.then_some(c.vpn_lookup) }, |e| h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_vpn(e, tx))))
+        });
+        let h = me.clone();
+        std::thread::spawn({
+            let store = self.store.clone();
+            move || crate::mirror::watch(move || store.get().mirror_notifications, |n| h.update_if(move |s, _| { s.mirror(n); false }))
         });
         let h = me.clone();
         std::thread::spawn(move || crate::games::watch(|g| h.update_if(move |s, tx| s.report(tx, |s, _| s.set_game(g)))));
@@ -2251,13 +2289,17 @@ fn glance(s: &Island, fg: Color) -> El {
         row().key("battery").gap(2.0).center_y().child(icon(&icons::ZAP, 14.0).color(color)).child(percent())
     } else { percent() };
     let right = match alert {
+        // A code goes before a meeting batched with it: it expires in minutes.
+        Some(alert) if let Some(code) = s.reminder_code.as_deref().filter(|_| s.copyable()) => row().key("label").gap(8.0).center_y()
+            .child(text(s.alert_label(alert)).font(style).color(color))
+            .child(alert_button(cfg, "copy-code", format!("Copy code {code}"), code).on_press_tx(Island::copy_code)),
         Some(alert) if s.joinable() => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(alert)).font(style).color(color))
             // The button shows the host: a shared event's link is someone else's, so the user sees where it goes.
-            .child(alert_button(cfg, "join", format!("Join {}", crate::ics::link_host(s.reminder_link.as_deref().unwrap_or(""))), crate::ics::link_host(s.reminder_link.as_deref().unwrap_or("")), Island::join)),
+            .child(alert_button(cfg, "join", format!("Join {}", crate::ics::link_host(s.reminder_link.as_deref().unwrap_or(""))), crate::ics::link_host(s.reminder_link.as_deref().unwrap_or(""))).on_press(Island::join)),
         Some(Alert::Match) if let Some(game) = &s.game => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(Alert::Match)).font(style).color(color))
-            .child(alert_button(cfg, "answer", format!("{} {}", game.action(), game.game), game.action(), Island::answer_match)),
+            .child(alert_button(cfg, "answer", format!("{} {}", game.action(), game.game), game.action()).on_press(Island::answer_match)),
         Some(alert) => text(s.alert_label(alert)).key("label").font(style).color(color),
         // The first live activity takes the right side; the rest take bubbles.
         None if let Some(kind) = s.activities().first().filter(|k| **k != Bubble::CapsLock) => match kind {
@@ -2305,11 +2347,10 @@ fn vpn_bubble(cfg: &Config, exit: &crate::vpn::Exit, h: f32) -> El {
 }
 
 /// A green button at the alert's right end, labelled for screen readers with what it acts on.
-fn alert_button(cfg: &Config, key: &'static str, label: String, shown: &str, act: fn(&mut Island)) -> El {
+fn alert_button(cfg: &Config, key: &'static str, label: String, shown: &str) -> El {
     el().key(key).role("button").label(label).focusable(true).h(26.0).px(12.0).center()
         .radius(cfg.radius(13.0)).fill(accent::green()).hover(accent::green().alpha(0.8)).press_scale(0.96)
         .child(text(shown).font(cfg.font(12.0, 700.0)).color(Color::BLACK).max_w(130.0).truncate().a11y_hidden())
-        .on_press(act)
 }
 
 /// Blue while downloading; once done, the text colour (white on the default Island, readable on a light theme).
@@ -2534,7 +2575,7 @@ mod tests {
         s.script_alert("Deploy done".into());
         s.script_alert("Deploy done".into());
         // Offered at 1970: stale by the time it may show.
-        s.offer(Reminder { source: Source::Script, id: "0".into(), title: "Old news".into(), link: None });
+        s.offer(Reminder { source: Source::Script, id: "0".into(), title: "Old news".into(), link: None, code: None });
         s.poll(1.0, &mut Tx::default());
         assert!(!s.reminding(), "quiet");
         s.cfg.quiet_hours = false;
@@ -2544,6 +2585,34 @@ mod tests {
         s.set_mode(Mode::Still);
         s.poll(3.0, &mut Tx::default());
         assert_eq!((s.alert(), s.reminder.as_str()), (Some(Alert::Reminder), "2 alerts"));
+    }
+
+    #[test]
+    fn a_mirrored_notification_with_a_code_offers_to_copy_it() {
+        let notice = || crate::mirror::Notice { app: "Messages".into(), summary: "Bank".into(), body: "Your verification code is 482913".into(), update: false };
+        let mut s = island(Config { standby: false, ..Config::default() });
+        s.mirror(notice());
+        s.poll(1.0, &mut Tx::default());
+        assert!(!s.reminding(), "mirroring is off until the user turns it on");
+        s.cfg.mirror_notifications = true;
+        s.mirror(crate::mirror::Notice { app: "Files".into(), summary: "Copying".into(), body: "40%".into(), update: true });
+        s.mirror(notice());
+        s.poll(2.0, &mut Tx::default());
+        assert_eq!((s.alert(), s.reminder.as_str(), s.reminder_code.as_deref(), s.has_button()), (Some(Alert::Reminder), "Bank", Some("482913"), true), "alone: an update without a code is no news");
+        let mut tx = Tx::default();
+        s.copy_code(&mut tx);
+        assert_eq!((s.reminder.as_str(), s.copyable()), ("Copied", false), "copied once, then it says so");
+        s.poll(30.0, &mut tx);
+        assert_eq!(s.alert(), None, "and ends");
+        s.script_alert("Login code: K7Q2P9".into());
+        s.poll(31.0, &mut tx);
+        assert_eq!(s.reminder_code.as_deref(), Some("K7Q2P9"), "a script's alert gets the button too");
+        s.poll(60.0, &mut tx);
+        assert_eq!((s.alert(), s.reminder_code.as_deref()), (None, None), "an ended reminder takes its code with it");
+        s.show_reminder(crate::reminders::Alert::new("2 alerts".into(), Some("https://meet.example/x".into())).with_code(Some("482913".into())), 61.0);
+        assert!(s.copyable(), "the code's button first");
+        s.copy_code(&mut tx);
+        assert_eq!((s.reminder.as_str(), s.copyable(), s.joinable()), ("2 alerts", false, true), "then the meeting's Join");
     }
 
     #[test]

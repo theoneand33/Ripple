@@ -37,6 +37,8 @@ pub struct Reminder {
     pub title: String,
     /// A meeting to join from the alert.
     pub link: Option<String>,
+    /// A verification code to copy from the alert.
+    pub code: Option<String>,
 }
 
 /// The one alert that shows for a batch, and for how many seconds.
@@ -44,6 +46,7 @@ pub struct Reminder {
 pub struct Alert {
     pub title: String,
     pub link: Option<String>,
+    pub code: Option<String>,
     pub secs: f64,
     /// The tab Large opens on, should the user open it.
     pub tab: Option<Tab>,
@@ -55,7 +58,13 @@ impl Alert {
     pub fn new(title: String, link: Option<String>) -> Alert {
         // An event's alert stays long enough for its Join button to be reached.
         let secs = if link.is_some() { 30.0 } else { 6.0 };
-        Alert { title, link, secs, tab: None, fresh: Vec::new() }
+        Alert { title, link, code: None, secs, tab: None, fresh: Vec::new() }
+    }
+
+    /// One with a code stays long enough to read the code and reach its Copy button.
+    pub fn with_code(self, code: Option<String>) -> Alert {
+        let secs = if code.is_some() { self.secs.max(20.0) } else { self.secs };
+        Alert { code, secs, ..self }
     }
 }
 
@@ -92,7 +101,9 @@ impl Reminders {
             _ => format!("{} alerts", batch.len()),
         };
         let link = batch.iter().find_map(|r| r.link.clone());
-        Some(Alert { tab: batch.iter().find_map(|r| r.source.tab()), fresh, ..Alert::new(title, link) })
+        // The newest code: one resent replaces the one before.
+        let code = batch.iter().rev().find_map(|r| r.code.clone());
+        Some(Alert { tab: batch.iter().find_map(|r| r.source.tab()), fresh, ..Alert::new(title, link).with_code(code) })
     }
 
     /// The reminder on screen ended, or another took its place.
@@ -103,7 +114,7 @@ impl Reminders {
 mod tests {
     use super::*;
 
-    fn r(source: Source, title: &str) -> Reminder { Reminder { source, id: title.into(), title: title.into(), link: None } }
+    fn r(source: Source, title: &str) -> Reminder { Reminder { source, id: title.into(), title: title.into(), link: None, code: None } }
 
     #[test]
     fn waiting_reminders_share_one_alert_worded_by_their_source() {
@@ -117,6 +128,15 @@ mod tests {
         assert_eq!((a.title.as_str(), a.link.as_deref(), a.secs), ("2 events", Some("https://meet.example.com/a"), 30.0));
         q.offer(r(Source::Task, "Ship it"));
         assert_eq!(q.next(false).map(|a| a.title), Some("Ship it".into()), "the last alert ended: a new batch");
+    }
+
+    #[test]
+    fn a_batch_offers_its_newest_code_and_stays_to_copy_it() {
+        let mut q = Reminders::default();
+        q.offer(Reminder { code: Some("111111".into()), ..r(Source::Script, "Bank") });
+        assert_eq!(q.next(false).map(|a| (a.code, a.secs)), Some((Some("111111".into()), 20.0)));
+        q.offer(Reminder { code: Some("222222".into()), ..r(Source::Script, "Bank again") });
+        assert_eq!(q.next(true).and_then(|a| a.code), Some("222222".into()), "a resent code replaces the old one");
     }
 
     #[test]

@@ -811,6 +811,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                 toggle(s, k, "VPN alerts", cfg.vpn_alerts, |c| c.vpn_alerts = !c.vpn_alerts),
                 stacked(s, "VPN lookup URL (ipinfo.io when empty or down)", TextInput::new(&s.vpn_lookup).width(None).label("VPN lookup URL").placeholder("https://ipinfo.io/json")
                     .binds(|s| &mut s.vpn_lookup, |c, v| c.vpn_lookup = v.into()).build(k)),
+                toggle(s, k, if cfg!(target_os = "linux") { "Mirror notifications" } else { "Mirror notifications (Linux only)" }, cfg.mirror_notifications, |c| c.mirror_notifications = !c.mirror_notifications),
                 toggle(s, k, "Standby mode", cfg.standby, |c| c.standby = !c.standby),
                 toggle(s, k, "Large standby mode", cfg.large_standby, |c| c.large_standby = !c.large_standby),
                 setting(s, "When an app is full screen", pick(s, k, layer, "fullscreen", "When an app is full screen",
