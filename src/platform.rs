@@ -548,7 +548,8 @@ fn x11_activate(window: u32) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Keeps the Island's window off the taskbar and on every desktop.
+/// Keeps the Island's window off the taskbar and on every desktop, and, on Windows, clear
+/// around the Island.
 pub fn adopt(window: &WindowHandle) {
     #[cfg(target_os = "linux")]
     if let Ok(Some(id)) = window.with_raw_handle(x11_window)
@@ -561,15 +562,24 @@ pub fn adopt(window: &WindowHandle) {
             fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
             fn SetWindowLongPtrW(hwnd: isize, index: i32, value: isize) -> isize;
         }
+        #[link(name = "dwmapi")]
+        unsafe extern "system" { fn DwmSetWindowAttribute(hwnd: isize, attribute: u32, value: *const i32, size: u32) -> i32; }
         const GWL_EXSTYLE: i32 = -20;
         const WS_EX_TOOLWINDOW: isize = 0x80;
         const WS_EX_APPWINDOW: isize = 0x40000;
+        const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+        const DWMSBT_NONE: i32 = 1;
         let _ = window.with_raw_handle(|h| if let RawWindowHandle::Win32(h) = h.as_raw() {
             let hwnd = h.hwnd.get();
-            // SAFETY: a live window handle, on the UI thread that owns it.
+            // SAFETY: a live window handle, on the UI thread that owns it; the backdrop value is
+            // a 4-byte DWM_SYSTEMBACKDROP_TYPE.
             unsafe {
                 let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (style | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW);
+                // winit leaves the backdrop on Auto, and Windows 11 fills a transparent window's
+                // clear pixels with the backdrop's solid colour (#202020 in dark mode), so the
+                // whole window showed as a grey box. Older Windows refuses the attribute: nothing to do.
+                DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &DWMSBT_NONE, 4);
             }
         });
     }
