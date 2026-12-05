@@ -865,6 +865,61 @@ pub fn watch_levels(on: impl Fn(Option<u8>, Option<u8>)) {
     follow_lines(program, args.as_slice(), from_stderr, |line| on(parse_levels(line).0, crate::mac::brightness()));
 }
 
+/// Calls `on` with the default audio output's peak level (0 to 1) about 30 times a second while
+/// `active()`; idle otherwise, so nothing holds the output open between songs. Blocks for good;
+/// run it on its own thread. Never calls `on` where the level can't be read: on macOS, which
+/// lets an app hear the output only through a screen-recording grant, and on Linux without `parec`.
+pub fn watch_output_level(active: impl Fn() -> bool, mut on: impl FnMut(f32)) {
+    let idle = || std::thread::sleep(std::time::Duration::from_millis(500));
+    // The monitor of the default sink as 8 kHz mono, read 33 ms at a time. A monitor stream doesn't
+    // count as recording (`pulse_recording`), so it shows no microphone dot.
+    #[cfg(target_os = "linux")]
+    loop {
+        use std::io::Read;
+        if !active() { idle(); continue }
+        let args = ["--device=@DEFAULT_MONITOR@", "--raw", "--format=s16le", "--rate=8000", "--channels=1", "--latency-msec=33"];
+        let (mut chunk, mut read) = ([0u8; 2 * 264], false);
+        if let Ok(mut child) = command("parec").args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() {
+            if let Some(mut out) = child.stdout.take() {
+                while active() && out.read_exact(&mut chunk).is_ok() { read = true; on(pcm_peak(&chunk)) }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        // Missing, or no sound server to read: look again later, without spinning.
+        if !read { std::thread::sleep(std::time::Duration::from_secs(10)) }
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Media::Audio::{Endpoints::IAudioMeterInformation, IMMDeviceEnumerator, MMDeviceEnumerator, eConsole, eRender};
+        use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+        // SAFETY: COM calls on interfaces COM handed back. This thread lives for good, so its COM
+        // init is never undone; one already in another apartment can still make these calls.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let open = || unsafe { CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)?.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None) };
+        let mut meter = None;
+        for tick in 0u64.. {
+            if !active() { meter = None; idle(); continue }
+            // The default output can change under a song: open it again every few seconds.
+            if tick % 90 == 0 { meter = None }
+            if meter.is_none() { meter = open().ok() }
+            match meter.as_ref().map(|m| unsafe { m.GetPeakValue() }) {
+                Some(Ok(peak)) => on(peak),
+                _ => { meter = None; idle() }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(33));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    { let _ = (active, &mut on, idle); }
+}
+
+/// The loudest sample in signed 16-bit little-endian PCM, from 0 to 1.
+#[cfg(any(target_os = "linux", test))]
+fn pcm_peak(pcm: &[u8]) -> f32 {
+    pcm.chunks_exact(2).map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs()).max().map_or(0.0, |p| f32::from(p) / 32768.0)
+}
+
 /// Runs `program` and calls `on_line` with each line it writes (to stderr with `from_stderr`),
 /// starting it again whenever it exits. Blocks for good; run it on its own thread.
 pub(crate) fn follow_lines<S: AsRef<std::ffi::OsStr>>(program: &str, args: &[S], from_stderr: bool, mut on_line: impl FnMut(&str)) -> ! {
@@ -1883,6 +1938,14 @@ Get-StartApps -EA SilentlyContinue | ForEach-Object {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pcm_peak_is_the_loudest_sample() {
+        assert_eq!(pcm_peak(&[]), 0.0);
+        let pcm: Vec<u8> = [100i16, -16384, 8192].iter().flat_map(|s| s.to_le_bytes()).collect();
+        assert_eq!(pcm_peak(&pcm), 0.5);
+        assert_eq!(pcm_peak(&i16::MIN.to_le_bytes()), 1.0);
+    }
 
     #[test]
     fn top_adds_up_processes_by_name_and_keeps_the_largest() {

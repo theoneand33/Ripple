@@ -825,7 +825,7 @@ fn media(s: &Island, w: f32, h: f32) -> El {
                     .size(25.0, 25.0).center().radius(s.cfg.radius(8.0)).hover(fg.alpha(0.1 * fg.a)).press(fg.alpha(0.2 * fg.a)).press_scale(0.97)
                     .child(icon(&icons::ARROW_LEFT_RIGHT, 16.0).color(fg).a11y_hidden())
                     .on_press(next_player)
-            } else { visualizer(track.playing, accent::pink()) });
+            } else { visualizer(track.playing, s.metered.then_some(&s.meter), accent::pink()) });
     }
     let mut body = col().key(key).w_full().h_full().padding(12.0).gap(10.0)
         .opacity(if track.playing { 1.0 } else { 0.5 })
