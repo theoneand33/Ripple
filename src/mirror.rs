@@ -51,9 +51,10 @@ pub fn code(text: &str) -> Option<String> {
         }
         let parts: Vec<&str> = w.split('-').collect();
         if parts.len() > 1 && parts.iter().all(|p| digits(p)) {
-            // "482-913" is one code; a phone number ("555-123-4567") is none of its parts.
+            // "482-913" is one code in two halves; a date ("2026-12-05") or phone number
+            // ("555-123-4567") has more parts and is none of them.
             let joined = parts.concat();
-            if (4..=8).contains(&joined.len()) { return Some(joined) }
+            if parts.len() == 2 && (4..=8).contains(&joined.len()) { return Some(joined) }
             continue;
         }
         // "G-482913": the code after a prefix.
@@ -135,6 +136,9 @@ mod tests {
         assert_eq!(code("Pinned message from 5551234"), None, "whole words only: \"pinned\" is not \"pin\"");
         assert_eq!(code("Security update installed 2026"), None);
         assert_eq!(code("Your PIN: 7391"), Some("7391".into()));
+        assert_eq!(code("New login on 2026-12-05 from Chrome"), None, "a date is no code");
+        assert_eq!(code("Payment verified 12-05-2026"), None);
+        assert_eq!(code("On 2026-12-05 use login code 482913"), Some("482913".into()), "the code, not the date before it");
     }
 
     #[test]

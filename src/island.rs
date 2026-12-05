@@ -2287,13 +2287,14 @@ fn glance(s: &Island, fg: Color) -> El {
         row().key("battery").gap(2.0).center_y().child(icon(&icons::ZAP, 14.0).color(color)).child(percent())
     } else { percent() };
     let right = match alert {
+        // A code goes before a meeting batched with it: it expires in minutes.
+        Some(alert) if let Some(code) = s.reminder_code.as_deref().filter(|_| s.copyable()) => row().key("label").gap(8.0).center_y()
+            .child(text(s.alert_label(alert)).font(style).color(color))
+            .child(alert_button(cfg, "copy-code", format!("Copy code {code}"), code).on_press_tx(Island::copy_code)),
         Some(alert) if s.joinable() => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(alert)).font(style).color(color))
             // The button shows the host: a shared event's link is someone else's, so the user sees where it goes.
             .child(alert_button(cfg, "join", format!("Join {}", crate::ics::link_host(s.reminder_link.as_deref().unwrap_or(""))), crate::ics::link_host(s.reminder_link.as_deref().unwrap_or(""))).on_press(Island::join)),
-        Some(alert) if let Some(code) = s.reminder_code.as_deref().filter(|_| s.copyable()) => row().key("label").gap(8.0).center_y()
-            .child(text(s.alert_label(alert)).font(style).color(color))
-            .child(alert_button(cfg, "copy-code", format!("Copy code {code}"), code).on_press_tx(Island::copy_code)),
         Some(Alert::Match) if let Some(game) = &s.game => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(Alert::Match)).font(style).color(color))
             .child(alert_button(cfg, "answer", format!("{} {}", game.action(), game.game), game.action()).on_press(Island::answer_match)),
