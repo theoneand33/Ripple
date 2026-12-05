@@ -1489,10 +1489,12 @@ impl Island {
         self.set_mode(Mode::Still);
     }
 
-    /// The alert's Copy button: copies the code, and the alert says so before it ends.
+    /// The alert's Copy button: copies the code, and the alert says so before it ends. A meeting
+    /// batched with the code keeps the alert, its Join button now in Copy's place.
     fn copy_code(&mut self, tx: &mut Tx) {
         let Some(code) = self.reminder_code.take() else { return };
         tx.copy(code);
+        if self.reminder_link.is_some() { return }
         // Reminders arriving meanwhile wait for "Copied" to end, rather than bring back the code copied.
         self.reminders.ended();
         self.reminder = "Copied".into();
@@ -2607,6 +2609,10 @@ mod tests {
         assert_eq!(s.reminder_code.as_deref(), Some("K7Q2P9"), "a script's alert gets the button too");
         s.poll(60.0, &mut tx);
         assert_eq!((s.alert(), s.reminder_code.as_deref()), (None, None), "an ended reminder takes its code with it");
+        s.show_reminder(crate::reminders::Alert::new("2 alerts".into(), Some("https://meet.example/x".into())).with_code(Some("482913".into())), 61.0);
+        assert!(s.copyable(), "the code's button first");
+        s.copy_code(&mut tx);
+        assert_eq!((s.reminder.as_str(), s.copyable(), s.joinable()), ("2 alerts", false, true), "then the meeting's Join");
     }
 
     #[test]
