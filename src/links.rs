@@ -162,8 +162,9 @@ impl Island {
             }
             Target::Task(key) => {
                 self.set_tab(Tab::Tasks);
-                // A new task half typed in the field stays: the task shows in the list.
-                if self.tasks.field.text.trim().is_empty() { crate::tabs::start_edit(self, key) }
+                // A new task half typed in the field stays: the task shows in the list. An edit
+                // of another task gives way, as it does whenever the tab opens.
+                if self.tasks.draft.editing.is_some() || self.tasks.field.text.trim().is_empty() { crate::tabs::start_edit(self, key) }
             }
             Target::New => {
                 self.save(|c| c.notes.insert(0, Item::new(format!("{name}\n"))));
@@ -255,6 +256,10 @@ mod tests {
         assert_eq!((s.tab, s.notes.index), (Tab::Notes, 0));
         s.follow_link("Review Release plan");
         assert_eq!((s.tab, s.tasks.draft.editing, s.tasks.field.text.as_str()), (Tab::Tasks, Some(review), "Review [[Release plan]]"));
+        s.tasks.draft.editing = Some(s.cfg.tasks[1].key);
+        s.tasks.field.replace_text("groceries run, edited");
+        s.follow_link("Review Release plan");
+        assert_eq!(s.tasks.draft.editing, Some(review), "an edit of another task gives way");
         s.tasks.draft = Default::default();
         s.tasks.field.replace_text("half typed");
         s.follow_link("Review Release plan");
