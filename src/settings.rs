@@ -785,6 +785,8 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             style.push(setting(s, &format!("Opacity, compact ({}%)", cfg.compact_opacity.round()), slider(s, "compact-opacity", "Opacity when compact", (10.0, 100.0, 5.0), |c| c.compact_opacity, |c, v| c.compact_opacity = v)).key("compact-opacity-row"));
             style.push(setting(s, &format!("Opacity, open ({}%)", cfg.large_opacity.round()), slider(s, "large-opacity", "Opacity when open", (10.0, 100.0, 5.0), |c| c.large_opacity, |c, v| c.large_opacity = v)).key("large-opacity-row"));
             style.push(toggle(s, k, "Island border", cfg.island_border, |c| c.island_border = !c.island_border));
+            style.push(toggle(s, k, "Glass", cfg.glass, |c| c.glass = !c.glass));
+            style.push(toggle(s, k, "Animated pill", cfg.animated_pill, |c| c.animated_pill = !c.animated_pill));
             // Only the Wayland layer-shell overlay can be pushed below a panel.
             if s.island.as_ref().is_some_and(Host::is_overlay) {
                 style.push(toggle(s, k, "Overlap panels", cfg.overlap_panels, |c| c.overlap_panels = !c.overlap_panels));
