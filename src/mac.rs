@@ -112,6 +112,14 @@ pub fn watch_drags(on: impl Fn(bool)) {
     }
 }
 
+// --- Liquid Glass ---
+
+/// Whether AppKit has Liquid Glass (`NSGlassEffectView`, macOS 26 and later). Looked up once.
+pub fn liquid_glass() -> bool {
+    static HAS: OnceLock<bool> = OnceLock::new();
+    *HAS.get_or_init(|| objc2::runtime::AnyClass::get(c"NSGlassEffectView").is_some())
+}
+
 // --- Focus hand-back ---
 
 pub fn frontmost_pid() -> Option<i32> {

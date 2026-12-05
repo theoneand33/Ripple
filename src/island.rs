@@ -7,8 +7,8 @@ use std::sync::mpsc::Sender;
 
 use rune::time::LocalTime;
 use rune::{
-    AppHandle, Beat, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, GesturePhase, El, Image, ImageCache, Key, KeyEvent, Live, LoopSpec, OverlayHandle, OverlayInput, OverlayPlacement,
-    MaterialParams, Phase, Sequence, Shadow, Shortcut, ShortcutError, ShortcutId, Spring, SurfaceFit, SystemMaterial, Transition, Tx, Vec2, Waker, WheelEvent, WindowBackdrop, WindowHandle, col, el, icon, row, text,
+    AppHandle, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, GesturePhase, El, Image, ImageCache, Key, KeyEvent, Live, LoopSpec, OverlayHandle, OverlayInput, OverlayPlacement,
+    Phase, Shadow, Shortcut, ShortcutError, ShortcutId, Spring, SurfaceFit, SystemMaterial, Transition, Tx, Vec2, Waker, WheelEvent, WindowHandle, col, el, icon, row, text,
 };
 
 use crate::config::{Config, FullscreenRule, Position, Store, Tab};
@@ -36,16 +36,6 @@ pub const SPRING: Spring = Spring::new(0.5, 0.3);
 const COLLAPSE: Spring = Spring::new(0.35, 0.1);
 /// The Island grows this much under the pointer, past its layout rect.
 const HOVER_SCALE: f32 = 1.02;
-/// The animated pill at rest: a slow breath. It swells no further than the hover lift, so it
-/// stays inside the Island's input shape (`parts`).
-static BREATHE: [Beat; 3] = [Beat::new(0.0), Beat::new(2.0).scale(HOVER_SCALE), Beat::new(4.0)];
-/// The animated pill while music plays: a bob at 120 beats a minute, quick up and slow down.
-static BOB: [Beat; 3] = [Beat::new(0.0), Beat::new(0.12).scale(HOVER_SCALE).easing(Easing::EASE_OUT), Beat::new(0.5)];
-/// With Glass on, the most of the Island colour laid over the blur: Liquid Glass's Regular
-/// variant, the frosted one for surfaces with text (Clear, near 0.3, is for media).
-const GLASS_TINT: f32 = 0.8;
-/// Liquid Glass lifts the colour of what it blurs, so it reads wet rather than washed out.
-const GLASS_SATURATION: f32 = 1.8;
 /// How much of a hidden Island stays on the display, tucked into its edge, for the pointer to find.
 const TUCK_LIP: f32 = 6.0;
 /// The tucked Island slides into a wall, the display edge: no bounce, or the lip would dip out of sight.
@@ -2091,13 +2081,10 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     // The tucked lip keeps the Island's fill; its content stays out of sight.
     let (bg, fg) = if !hidden { (s.island_bg(), cfg.text()) } else if tucked { (s.island_bg(), Color::TRANSPARENT) } else { (Color::TRANSPARENT, Color::TRANSPARENT) };
     let radii = s.corner_radii();
-    let glass = Glass::of(cfg, cx);
 
-    // iOS-style continuous corners when expanded; compact stays a true capsule.
-    let surface = Surface::new(glass, radii, large && !cfg.win95());
-    let mut island = surface.paint(el().key("island").role("group").label("Ripple").hit(), bg)
+    let mut island = glass(cfg, el().key("island").role("group").label("Ripple").hit(), bg)
         .absolute(left, top).size(w, h)
-        .clip_corners(radii)
+        .corners(radii).clip_corners(radii)
         .motion(if tucked { TUCK } else if s.hiding() && s.mode == Mode::Quick { REVEAL } else if s.mode == Mode::Still { COLLAPSE } else { SPRING })
         // Large is always under the pointer, so the hover lift only tells the compact Island apart.
         // Hover passes are frequent: no bounce.
@@ -2111,11 +2098,8 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     if shelf {
         island = island.on_drop_files(Island::drop_files).on_drop_hover(Island::drop_hover);
     }
-    // Not while hovered: the hover lift owns the scale then. Under Reduce Motion, Rune holds a
-    // repeating sequence at its first beat, the Island's own size.
-    if cfg.animated_pill && !large && !hidden && !s.hovered {
-        island = island.sequence(Sequence::new(if s.playing() { &BOB } else { &BREATHE }).repeating());
-    }
+    // iOS-style continuous corners when expanded; compact stays a true capsule.
+    if large && !cfg.win95() { island = island.continuous_corners() }
     if !hidden {
         let (blur, alpha) = if s.hovered { (32.0, 0.25) } else { (24.0, 0.12) };
         island = island.box_shadow(Shadow { x: 0.0, y: 0.0, blur, spread: 0.0, color: Color::BLACK.alpha(alpha), inset: false });
@@ -2159,7 +2143,7 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     if !large && let Some(dot) = capture_dot(s) { island = island.child(dot) }
 
     // The border draws over the content, as a CSS border does.
-    island = island.children(surface.rim(bg)).child(border(s, radii, hidden));
+    island = island.child(border(s, radii, hidden));
     let mut canvas = el().key("canvas").w_full().h_full();
     // Behind everything, so the Island, its dock and bubbles still take their own presses.
     for (i, Rounded { rect: [x, y, w, h], .. }) in s.safe_zones().into_iter().enumerate() {
@@ -2180,20 +2164,19 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     let mut canvas = canvas.child(island);
     // A select's menu opens outside the Island: the whole overlay takes clicks while one is open.
     if s.open_select.is_some() { canvas = canvas.hit() }
-    if let Some(rect) = s.dock_rect() { canvas = canvas.child(dock(s, rect, glass)) }
-    for (kind, rect) in s.bubbles() { canvas = canvas.child(bubble(s, kind, rect, glass)) }
+    if let Some(rect) = s.dock_rect() { canvas = canvas.child(dock(s, rect)) }
+    for (kind, rect) in s.bubbles() { canvas = canvas.child(bubble(s, kind, rect)) }
     rune_kit::root(canvas, layer)
 }
 
 /// The Large Island's tabs as a row of icons in a pill of their own.
-fn dock(s: &Island, [x, y, w, h]: [f32; 4], glass: Glass) -> El {
+fn dock(s: &Island, [x, y, w, h]: [f32; 4]) -> El {
     let cfg = &s.cfg;
     let (bg, fg) = (s.island_bg(), cfg.text());
     let (height, gap, button, space) = DOCK;
     let round = |r: f32| cfg.radius(r);
-    let surface = Surface::new(glass, [round(height / 2.0); 4], false);
-    let mut pill = surface.paint(row().key("dock").role("group").label("Tabs").on_key(Island::dock_key), bg)
-        .w_full().h(height).px(space).gap(space).center_y()
+    let mut pill = glass(cfg, row().key("dock").role("group").label("Tabs").on_key(Island::dock_key), bg)
+        .w_full().h(height).px(space).gap(space).center_y().radius(round(height / 2.0))
         .border(1.0, fg.alpha(0.12 * fg.a))
         .box_shadow(Shadow { x: 0.0, y: 0.0, blur: 24.0, spread: 0.0, color: Color::BLACK.alpha(0.2), inset: false });
     for tab in s.visible_tabs() {
@@ -2207,7 +2190,6 @@ fn dock(s: &Island, [x, y, w, h]: [f32; 4], glass: Glass) -> El {
                 .on_press(move |s: &mut Island| s.open_tab(tab)),
         );
     }
-    let pill = pill.children(surface.rim(bg));
     // The gap to the Island is part of the dock, so crossing it keeps the Island open.
     // It grows out of the Island's edge, not its own centre.
     let enter = Transition::blur_replace();
@@ -2219,7 +2201,7 @@ fn dock(s: &Island, [x, y, w, h]: [f32; 4], glass: Glass) -> El {
 }
 
 /// A live activity in a circle beside the compact Island, styled like it. A press opens Large.
-fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4], glass: Glass) -> El {
+fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
     let cfg = &s.cfg;
     let fg = cfg.text();
     let (key, content) = match kind {
@@ -2243,8 +2225,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4], glass: Glass) -> El 
         Bubble::Vpn => s.vpn.as_ref().map_or_else(|| "VPN".into(), |e| format!("VPN, {}: open Ripple", vpn_spoken(e))),
         Bubble::CapsLock => "Caps Lock is on: open Ripple".into(),
     });
-    let surface = Surface::new(glass, [cfg.radius(h / 2.0); 4], false);
-    surface.paint(bubble, cfg.bg()).hit().absolute(x, y).size(w, h).center()
+    glass(cfg, bubble, cfg.bg()).hit().absolute(x, y).size(w, h).center().radius(cfg.radius(h / 2.0))
         .border(1.0, fg.alpha(0.12 * fg.a))
         .box_shadow(Shadow { x: 0.0, y: 0.0, blur: 24.0, spread: 0.0, color: Color::BLACK.alpha(0.12), inset: false })
         .motion(SPRING).transition(Transition { removal: Effect { opacity: 0.0, ..enter.insertion }, ..enter })
@@ -2255,70 +2236,24 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4], glass: Glass) -> El 
         })
         .on_press_tx(move |s: &mut Island, tx| s.open_bubble(kind, tx))
         .child(content)
-        .children(surface.rim(cfg.bg()))
 }
 
-/// How the Island's surfaces draw the Glass setting, Apple's Liquid Glass look.
-#[derive(Clone, Copy, PartialEq)]
-enum Glass {
-    Off,
-    /// No blur behind the window here (X11, older Windows): the rim light on the solid colour,
-    /// as a see-through tint over an unblurred desktop leaves the text hard to read.
-    Solid,
-    /// A tint of the Island colour over the system's blur, and the rim light. macOS 26 draws its
-    /// own Liquid Glass, rim and all; Windows 11 and Wayland blur and Ripple draws the rim.
-    Clear,
+/// Whether this system has Apple's Liquid Glass (macOS 26's `NSGlassEffectView`), which the
+/// Glass setting needs. Elsewhere there is only blur, which is not Liquid Glass, so the setting
+/// stays hidden and off.
+pub fn liquid_glass() -> bool {
+    #[cfg(target_os = "macos")]
+    { crate::mac::liquid_glass() }
+    #[cfg(not(target_os = "macos"))]
+    { false }
 }
 
-impl Glass {
-    fn of(cfg: &Config, cx: &Cx<Island>) -> Glass {
-        if !cfg.glass { return Glass::Off }
-        // Where the system turns its blur off by itself (Windows on Battery Saver, say), the
-        // element draws its fill, the capped tint, which still reads.
-        let blurs = cfg!(target_os = "macos") || cx.window_backdrop_supported(WindowBackdrop::Blur) || cx.window_backdrop_supported(WindowBackdrop::Acrylic);
-        if blurs && !cx.system_reduced_transparency() { Glass::Clear } else { Glass::Solid }
-    }
-}
-
-/// One of the Island's surfaces (the Island, its dock, a bubble) in the `glass` look, rounded by
-/// `radii`. A clear fill (the hidden Island) stays clear and plain: the material would draw its own
-/// tint.
-struct Surface {
-    glass: Glass,
-    radii: [f32; 4],
-    continuous: bool,
-}
-
-impl Surface {
-    fn new(glass: Glass, radii: [f32; 4], continuous: bool) -> Surface {
-        // The Glass material draws only continuous corners; the fill and rim follow it.
-        Surface { glass, radii, continuous: continuous || glass == Glass::Clear }
-    }
-
-    fn on(&self, fill: Color) -> bool { self.glass != Glass::Off && fill.a > 0.0 }
-
-    /// `e` filled with `fill`: with Clear glass, a tint of it over the system's blur.
-    fn paint(&self, e: El, fill: Color) -> El {
-        let e = e.corners(self.radii);
-        let e = if self.continuous { e.continuous_corners() } else { e };
-        if !self.on(fill) || self.glass == Glass::Solid { return e.fill(fill) }
-        e.fill(fill.alpha(fill.a.min(GLASS_TINT))).system_material_with(SystemMaterial::Glass, MaterialParams::new().saturation(GLASS_SATURATION))
-    }
-
-    /// The light on the glass's edge, to add as the surface's last child so it draws over the
-    /// rest. macOS draws its own.
-    fn rim(&self, fill: Color) -> Option<El> {
-        if !self.on(fill) || cfg!(target_os = "macos") { return None }
-        let light = |a: f32| Color::WHITE.alpha(a);
-        let inset = |y: f32, a: f32| Shadow { x: 0.0, y, blur: 1.0, spread: 0.0, color: light(a), inset: true };
-        // A 1px hairline lit along the top and, about half as bright, along the bottom, with dim
-        // sides. White only, so it suits any Island colour.
-        let rim = el().key("glass-rim").pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).corners(self.radii).inert().a11y_hidden()
-            .border(1.0, light(0.12))
-            .box_shadow(inset(1.0, 0.5))
-            .box_shadow(inset(-1.0, 0.25));
-        Some(if self.continuous { rim.continuous_corners() } else { rim })
-    }
+/// `e` filled with `fill`, with Liquid Glass behind it when Glass is on. AppKit's glass replaces
+/// the fill, which still draws wherever the glass can't (an opaque window, say). A clear fill (the
+/// hidden Island) stays clear: glass would show where nothing should.
+fn glass(cfg: &Config, e: El, fill: Color) -> El {
+    let e = e.fill(fill);
+    if cfg.glass && fill.a > 0.0 && liquid_glass() { e.system_material(SystemMaterial::Glass) } else { e }
 }
 
 fn border(s: &Island, radii: [f32; 4], hidden: bool) -> El {
@@ -3736,63 +3671,19 @@ mod tests {
         assert_eq!((rt.state.open_select, rt.state.mode), (None, Mode::Still));
     }
 
-    /// The Island's fill alpha, and whether the glass rim draws, with the given system support.
-    fn glass_look(cfg: Config, mode: Mode, blur: bool, reduced: bool) -> (f32, bool) {
-        let mut s = island(cfg);
-        s.mode = mode;
-        let mut rt = rune::Runtime::new(s, view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
-        rt.set_window_backdrop_supported(WindowBackdrop::Blur, blur);
-        rt.set_system_reduced_transparency(reduced);
-        rt.frame(0.0);
-        let elements = rt.elements();
-        let fill = elements.iter().find(|e| e.key.as_deref() == Some("island")).map(|e| e.fill.a);
-        (fill.expect("the Island draws"), elements.iter().any(|e| e.key.as_deref() == Some("glass-rim")))
-    }
-
     #[test]
-    fn glass_tints_over_the_blur_only_where_the_system_blurs() {
-        let glass = || Config { glass: true, ..Config::default() };
-        let rim = !cfg!(target_os = "macos");
-        assert_eq!(glass_look(Config::default(), Mode::Large, true, false), (1.0, false), "off");
-        assert_eq!(glass_look(glass(), Mode::Large, true, false), (GLASS_TINT, rim));
-        assert_eq!(glass_look(glass(), Mode::Quick, true, false), (GLASS_TINT, rim));
-        if !cfg!(target_os = "macos") {
-            assert_eq!(glass_look(glass(), Mode::Large, false, false), (1.0, true), "no blur: solid, with the rim");
-            assert_eq!(glass_look(glass(), Mode::Large, true, true), (1.0, true), "reduced transparency: solid");
-        }
-        let faint = Config { glass: true, large_opacity: 50.0, ..Config::default() };
-        assert_eq!(glass_look(faint, Mode::Large, true, false).0, 0.5, "a fainter Island colour stays as it is");
-    }
-
-    #[test]
-    fn the_animated_pill_moves_only_while_compact_and_not_hovered() {
-        let moving = |mode: Mode, hovered: bool, animated: bool| {
-            let mut s = island(Config { animated_pill: animated, standby: true, ..Config::default() });
+    fn glass_is_liquid_glass_or_nothing() {
+        let materials = |glass: bool, mode: Mode| {
+            let mut s = island(Config { glass, ..Config::default() });
             s.mode = mode;
-            s.hovered = hovered;
             let mut rt = rune::Runtime::new(s, view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
             rt.frame(0.0);
-            rt.frame(1.0);
-            rt.elements().iter().find(|e| e.key.as_deref() == Some("island")).is_some_and(|e| e.loop_phase.is_some())
+            let fill = rt.elements().iter().find(|e| e.key.as_deref() == Some("island")).map(|e| e.fill.a);
+            assert_eq!(fill, Some(1.0), "the Island colour stays as the fallback");
+            rt.system_materials().len()
         };
-        assert!(moving(Mode::Quick, false, true));
-        assert!(!moving(Mode::Quick, true, true), "the hover lift owns the scale");
-        assert!(!moving(Mode::Large, false, true));
-        assert!(!moving(Mode::Quick, false, false), "off");
-    }
-
-    #[test]
-    fn reduce_motion_holds_the_animated_pill_still() {
-        let scale_at_peak = |reduced: bool| {
-            let mut s = island(Config { animated_pill: true, standby: true, ..Config::default() });
-            s.mode = Mode::Quick;
-            let mut rt = rune::Runtime::new(s, view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
-            rt.set_system_reduced_motion(reduced);
-            rt.frame(0.0);
-            rt.frame(2.0); // the breath's peak
-            rt.presented_pose("island").expect("the Island draws").scale()
-        };
-        assert!(scale_at_peak(false) > 1.01);
-        assert_eq!(scale_at_peak(true), 1.0);
+        assert_eq!(materials(false, Mode::Large), 0, "off");
+        assert_eq!(materials(true, Mode::Large) > 0, liquid_glass());
+        assert_eq!(materials(true, Mode::Quick) > 0, liquid_glass());
     }
 }

@@ -25,8 +25,7 @@ https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 - The open Island closes once the pointer leaves it and a safe zone around it (16pt by default); a click in that zone closes it too. You can keep Large Mode open after the pointer leaves, until you click the Island or press the shortcut.
 - Corners use iOS-style radii.
 - Themes include Win95, SleekBlack, and more.
-- Glass gives the Island, its dock and bubbles a Liquid Glass look: the system blurs what is behind them under a tint of the Island colour, with light along the edge. macOS draws its own Liquid Glass (macOS 26) or vibrancy. Windows 11 and Wayland compositors with a blur protocol (KDE, and others with `ext-background-effect`) blur; elsewhere the Island keeps its solid colour and gets the edge light.
-- Animated pill makes the compact Island breathe while it rests and bob to a beat while music plays. Reduce Motion stops it.
+- Glass (macOS 26 and later) makes the Island, its dock and bubbles Apple's Liquid Glass, drawn by macOS itself. Windows and Linux have no Liquid Glass, only blur, so the setting isn't offered there.
 - On Linux, clicks pass through the empty area around the Island to the windows underneath.
 
 ### Tabs
