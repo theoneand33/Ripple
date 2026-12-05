@@ -50,7 +50,7 @@ pub use stocks::Stocks;
 pub use stremflix::Stremflix;
 pub use sync::{SyncState, Syncs};
 pub use t3::T3;
-pub use tasks::{TaskDraft, Tasks};
+pub use tasks::{TaskDraft, Tasks, start_edit};
 
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, el, icon, row, text, text_input};
 
@@ -439,10 +439,15 @@ fn button(s: &Island, key: &str, label: &str, enabled: bool) -> El {
 
 /// A one-line field in the Island's colours.
 fn field(s: &Island, key: &str, edit: &TextEdit, placeholder: &str, access: impl for<'a> Fn(&'a mut Island) -> &'a mut TextEdit + 'static, submit: impl Fn(&mut Island, &mut Tx) + 'static) -> El {
+    keyed_field(s, key, edit, placeholder, access, submit, tab_arrows)
+}
+
+/// A `field` whose keys go to `keys` before the editor.
+fn keyed_field(s: &Island, key: &str, edit: &TextEdit, placeholder: &str, access: impl for<'a> Fn(&'a mut Island) -> &'a mut TextEdit + 'static, submit: impl Fn(&mut Island, &mut Tx) + 'static, keys: impl Fn(&mut Island, &KeyEvent, &mut Tx) -> bool + 'static) -> El {
     let fg = s.cfg.text();
     let input = text_input(edit, s.cfg.font(14.0, 400.0).lh(20.0)).key(key).label(placeholder).single_line().grow(1.0).min_w(0.0)
         .color(fg).placeholder(placeholder, fg.alpha(0.5 * fg.a))
-        .on_edit(access).on_submit(submit).on_input_key(tab_arrows);
+        .on_edit(access).on_submit(submit).on_input_key(keys);
     row().key(format!("{key}-field")).grow(1.0).min_w(0.0).h(36.0).px(14.0).center_y()
         .radius(s.cfg.radius(18.0))
         .fill(fg.alpha(0.05 * fg.a)).border(1.0, fg.alpha(0.1 * fg.a))

@@ -15,6 +15,7 @@ mod icons;
 mod ics;
 mod island;
 mod limits;
+mod links;
 mod mirror;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -172,6 +173,20 @@ fn island_spec() -> AppSpec<Island> {
                 s.tasks.draft = tabs::TaskDraft { priority: 3, due: Some((2026, 1, 2)), time: Some((17, 0)), every: Some(crate::task::Every::Week), editing: Some(key) };
                 s.tasks.field.replace_text("Ship v0.5");
             }),
+            ("tasks-links", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Tasks;
+                s.cfg.notes = vec![config::Item::new("Release plan\nShip it")];
+                s.cfg.tasks = ["!! Review [[Release plan]] with [[Bob]] due:2026-01-02", "Book flights"].map(config::Item::new).into();
+            }),
+            ("tasks-link-menu", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Tasks;
+                s.cfg.notes = ["Release plan\nShip it", "Retro notes"].map(config::Item::new).into();
+                s.cfg.tasks = ["Review the budget", "Book flights"].map(config::Item::new).into();
+                s.tasks.field.replace_text("Prep for [[re");
+                s.tasks.field.focused = true;
+            }),
             ("reminder", |s| s.remind("Ship v0.5 release notes".into(), 0.0)),
             ("event-alert", |s| s.show_reminder(reminders::Alert::new("Standup".into(), Some("https://meet.example.com/abc".into())), 0.0)),
             ("notify", |s| s.remind("Build passed".into(), 0.0)),
@@ -320,6 +335,26 @@ fn island_spec() -> AppSpec<Island> {
                 let at = s.notes.editor.text.find("tag it.").unwrap_or(0);
                 s.notes.editor.set_caret(at);
                 s.notes.editor.focused = true;
+            }),
+            ("notes-links", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Notes;
+                s.cfg.notes = ["Release plan\nFirst [[Book flights]], then read [[Trip ideas]].\nThe caret's line shows [[Book flights]] as typed.", "Trip ideas\nLisbon"].map(config::Item::new).into();
+                s.cfg.tasks = vec![config::Item::new("Book flights due:2026-01-09")];
+                s.open_note(0);
+                let at = s.notes.editor.text.find("as typed").unwrap_or(0);
+                s.notes.editor.set_caret(at);
+                s.notes.editor.focused = true;
+            }),
+            ("notes-link-menu", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Notes;
+                s.cfg.notes = ["Sprint\nAsk about @re", "Release plan", "Retro notes"].map(config::Item::new).into();
+                s.cfg.tasks = vec![config::Item::new("Review the budget")];
+                s.open_note(0);
+                s.notes.editor.set_caret(s.notes.editor.text.len());
+                s.notes.editor.focused = true;
+                s.picker.pick = 1;
             }),
             ("notes-table", |s| {
                 s.mode = Mode::Large;

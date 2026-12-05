@@ -20,6 +20,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/stremflix.rs` | Stremflix-rs's local API: Continue Watching and playback |
 | `src/nextcloud.rs` | Notes API, CalDAV, WebDAV, and the merge that keeps local edits. `tabs/sync.rs` starts syncs and applies their outcome |
 | `src/ics.rs` | iCalendar text: tasks and events to and from their one-line texts (an event's span and repeat rule included), in-place edits |
+| `src/links.rs` | `[[Name]]` links between notes and tasks: finding, following, and the `@` / `[[` picker |
 | `src/task.rs` | A task's one-line text (`!! Title due:… every:…`) |
 | `src/recur.rs` | A repeat rule (RRULE) as the days its occurrences start on |
 | `src/discord.rs` | Discord local RPC (IPC socket or named pipe): voice channel, members, speakers, mute/deafen/leave |

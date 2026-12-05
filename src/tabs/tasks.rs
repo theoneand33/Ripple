@@ -3,12 +3,13 @@
 //! to its next due date; a due task raises a reminder. A task is saved as one line of text
 //! (`!! Title due:2026-11-25T17:00 every:week`). With a Nextcloud account the list syncs with
 //! Nextcloud Tasks, where these are PRIORITY, DUE and RRULE. A new task's title may say when it
-//! is due in words ("call Bob tomorrow 9am", "pay rent friday", "standup at 9:30").
+//! is due in words ("call Bob tomorrow 9am", "pay rent friday", "standup at 9:30"). `[[Name]]`
+//! in a title links to a note or a task (`links.rs`), shown under the title to follow.
 
 use rune::time::LocalTime;
-use rune::{El, Transition, Tx, col, el, row, text};
+use rune::{El, Transition, Tx, col, el, icon, row, text};
 
-use super::{Scrolls, accent, button, checkbox, chip_button, empty, field, tool};
+use super::{Scrolls, accent, button, checkbox, chip_button, empty, keyed_field, tab_arrows, tool};
 use crate::reminders::{Reminder, Source};
 use crate::config::Item;
 use crate::date::{add_days, format_date};
@@ -42,7 +43,12 @@ fn weekday_named(w: &str) -> Option<i64> {
 /// midnight). Nothing found, or nothing left of the title, leaves it as it is.
 fn natural_due(title: &str, today: Date, now: u32) -> (String, Option<(Date, Option<(u32, u32)>)>) {
     let words: Vec<&str> = title.split_whitespace().collect();
-    let lower: Vec<String> = words.iter().map(|w| w.to_lowercase().trim_end_matches([',', '.', ';']).to_string()).collect();
+    // A link's words are a name, never a date: "[[Plan for friday]]" stays as it is.
+    let links = crate::links::find(title);
+    let lower: Vec<String> = words.iter().map(|w| {
+        let at = w.as_ptr() as usize - title.as_ptr() as usize;
+        if links.iter().any(|(r, _)| r.start < at + w.len() && at < r.end) { String::new() } else { w.to_lowercase().trim_end_matches([',', '.', ';']).to_string() }
+    }).collect();
     let at = |i: usize| lower.get(i).map(String::as_str);
     let (mut day, mut time, mut tonight) = (None, None, false);
     let mut keep = vec![true; words.len()];
@@ -167,12 +173,16 @@ fn reset_draft(s: &mut Island) {
     s.tasks.field.clear();
 }
 
-fn start_edit(s: &mut Island, key: u64) {
+/// Puts task `key` in the field and controls for editing.
+pub fn start_edit(s: &mut Island, key: u64) {
     let Some(task) = s.cfg.tasks.iter().find(|t| t.key == key).map(|t| Task::parse(&t.text, s.today)) else { return };
     s.tasks.field.replace_text(task.title.clone());
     s.tasks.field.focused = true;
     s.tasks.draft = TaskDraft { priority: task.priority, due: task.due.map(|d| d.0), time: task.due.and_then(|d| d.1), every: task.every, editing: Some(key) };
 }
+
+/// The task field, where typing `@` or `[[` offers notes and tasks to link to.
+const FIELD: crate::links::Field = crate::links::Field { read: |s| &s.tasks.field, write: |s| &mut s.tasks.field, edited: |_| {}, skip: |s| s.tasks.draft.editing };
 
 /// The time 30 minutes either way, round the clock.
 fn step_time((h, m): (u32, u32), by: i32) -> (u32, u32) {
@@ -265,6 +275,23 @@ impl Island {
     }
 }
 
+/// A link under a task's title: what it opens, by its icon, and its name.
+fn link_chip(s: &Island, i: usize, name: &str) -> El {
+    use crate::links::Target;
+    let tint = accent::blue();
+    let (glyph, label) = match crate::links::target(&s.cfg, name, s.today) {
+        Target::Note(_) => (&icons::STICKY_NOTE, format!("Open note {name}")),
+        Target::Task(_) => (&icons::CHECK, format!("Edit task {name}")),
+        Target::New => (&icons::PLUS, format!("New note {name}")),
+    };
+    let follow = name.to_string();
+    row().key(format!("link-{i}")).role("link").label(label).focusable(true).h(22.0).max_w(220.0).px(8.0).gap(4.0).center_y()
+        .radius(s.cfg.radius(11.0)).fill(tint.alpha(0.16)).hover(tint.alpha(0.26)).press(tint.alpha(0.34))
+        .on_press(move |s: &mut Island| s.follow_link(&follow))
+        .child(icon(glyph, 11.0).color(tint).a11y_hidden())
+        .child(text(name).font(s.cfg.font(12.0, 600.0)).color(tint).shrink().min_w(0.0).truncate().a11y_hidden())
+}
+
 fn priority_color(p: u8) -> rune::Color {
     match p { 3 => accent::red(), 2 => accent::orange(), _ => accent::blue() }
 }
@@ -291,10 +318,14 @@ pub fn view(s: &Island) -> El {
             let label = if every == Every::Custom { "↻ repeats (set in Nextcloud)".to_string() } else { format!("↻ every {}", every.name()) };
             meta = meta.child(text(label).font(s.cfg.font(12.0, 500.0)).color(muted));
         }
-        let mut body = col().key("edit").role("button").label(format!("Edit {}", task.title)).focusable(true).grow(1.0).min_w(0.0).gap(2.0)
+        let title = crate::links::plain(&task.title);
+        let mut edit = col().key("edit").role("button").label(format!("Edit {title}")).focusable(true).w_full().gap(2.0)
             .on_press(move |s: &mut Island| start_edit(s, key))
-            .child(text(&task.title).font(s.cfg.font(14.0, 500.0)).color(fg).wrap_anywhere());
-        if task.due.is_some() || task.every.is_some() { body = body.child(meta) }
+            .child(text(&title).font(s.cfg.font(14.0, 500.0)).color(fg).wrap_anywhere());
+        if task.due.is_some() || task.every.is_some() { edit = edit.child(meta) }
+        let mut body = col().grow(1.0).min_w(0.0).gap(4.0).child(edit);
+        let links = crate::links::find(&task.title);
+        if !links.is_empty() { body = body.child(row().key("links").w_full().gap(4.0).wrap().children(links.into_iter().enumerate().map(|(i, (_, name))| link_chip(s, i, name)))) }
         let mut line = row().key(format!("task-{key}")).w_full().px(12.0).py(8.0).gap(10.0).center_y()
             .radius(s.cfg.radius(16.0)).fill(super::card(fg))
             .transition(Transition::opacity().combined(Transition::scale(0.97)))
@@ -311,10 +342,13 @@ pub fn view(s: &Island) -> El {
     }
     let editing = s.tasks.draft.editing.is_some();
     let mut input = row().key("task-input").w_full().gap(8.0).center_y()
-        .child(field(s, "new-task", &s.tasks.field, if editing { "Task title" } else { "New task, like call Bob tomorrow 9am" }, |s: &mut Island| &mut s.tasks.field, add_task));
+        .child(keyed_field(s, "new-task", &s.tasks.field, if editing { "Task title" } else { "New task, like call Bob tomorrow 9am" }, |s: &mut Island| &mut s.tasks.field, add_task,
+            |s: &mut Island, ev, tx| crate::links::key(s, FIELD, ev) || tab_arrows(s, ev, tx)));
     if editing { input = input.child(tool(s, "cancel-edit", &icons::X, "Cancel edit").on_press(reset_draft)) }
-    col().key("tasks").w_full().h_full().px(16.0).pt(18.0).pb(14.0).gap(10.0)
-        .child(col().key("task-scroll").w_full().grow(1.0).min_h(0.0).scrolls().child(list))
+    let mut tab = col().key("tasks").w_full().h_full().px(16.0).pt(18.0).pb(14.0).gap(10.0)
+        .child(col().key("task-scroll").w_full().grow(1.0).min_h(0.0).scrolls().child(list));
+    if let Some(menu) = s.link_menu(FIELD) { tab = tab.child(crate::links::menu_view(s, FIELD, menu)) }
+    tab
         .child(input.child(button(s, "add-task", if editing { "Save" } else { "Add" }, true).on_press_tx(add_task)))
         .child(controls(s))
 }
@@ -398,6 +432,9 @@ mod tests {
         assert_eq!(due("Water plants every monday 9am"), ("Water plants every monday 9am".into(), None));
         assert_eq!(due("Submit report by friday"), ("Submit report".into(), Some(((2026, 11, 27), None))));
         assert_eq!(due("Pay rent due tomorrow"), ("Pay rent".into(), Some(((2026, 11, 21), None))));
+        assert_eq!(due("Read [[Plan for friday 9am]]"), ("Read [[Plan for friday 9am]]".into(), None), "a link is a name");
+        assert_eq!(due("Read [[Plan]] tomorrow"), ("Read [[Plan]]".into(), Some(((2026, 11, 21), None))));
+        assert_eq!(due("Buy [[ milk tomorrow").1, Some(((2026, 11, 21), None)), "an unclosed [[ is no link");
         assert_eq!(due("Look at 3 options"), ("Look at 3 options".into(), None));
         for plain in ["Read Monday's paper", "Buy 3 apples", "Tomorrow", "Fix bug 1:5", "Buy sun cream", "Sat exam prep"] {
             assert_eq!(due(plain), (plain.into(), None), "{plain}");
