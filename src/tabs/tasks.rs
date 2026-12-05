@@ -245,7 +245,7 @@ impl Island {
         let mark = now_key();
         if std::mem::replace(&mut self.tasks.mark, mark.clone()) == mark { return }
         for (id, title) in due_reminders(&self.cfg.tasks, &self.cfg.reminded_tasks, &mark, self.today) {
-            self.offer(Reminder { source: Source::Task, id, title, link: None })
+            self.offer(Reminder { source: Source::Task, id, title, link: None, code: None })
         }
     }
 

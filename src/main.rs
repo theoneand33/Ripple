@@ -15,6 +15,7 @@ mod icons;
 mod ics;
 mod island;
 mod limits;
+mod mirror;
 #[cfg(target_os = "macos")]
 mod mac;
 mod net;
@@ -165,6 +166,7 @@ fn island_spec() -> AppSpec<Island> {
             ("reminder", |s| s.remind("Ship v0.5 release notes".into(), 0.0)),
             ("event-alert", |s| s.show_reminder(reminders::Alert::new("Standup".into(), Some("https://meet.example.com/abc".into())), 0.0)),
             ("notify", |s| s.remind("Build passed".into(), 0.0)),
+            ("code-alert", |s| s.show_reminder(reminders::Alert::new("Bank".into(), None).with_code(Some("482913".into())), 0.0)),
             ("rain-alert", |s| { s.weather.precip = Some((date::now_secs() + 3000, false)); s.remind(s.precip_label(), 0.0) }),
             ("break-reminder", |s| s.remind("Look away 20s".into(), 0.0)),
             ("update-alert", |s| s.remind("Ripple v0.7.0 is out".into(), 0.0)),

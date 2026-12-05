@@ -31,6 +31,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/mac.rs` | macOS pieces Rune lacks: the notch window frame, screen-capture sharing, the frontmost app, file drags, download progress |
 | `src/date.rs` | Calendar date maths and the wall clock |
 | `src/agents.rs` | `ripple hook <agent>`: records agent sessions and waits for the Island's answer to a permission or question. Called from `integrations/opencode/ripple.ts` |
+| `src/mirror.rs` | Notification mirroring: other apps' notifications (Linux, a D-Bus monitor) and the verification code in an alert's text |
 | `src/notify.rs` | `ripple notify "text"`: queues a script's alert as a file the Island picks up |
 | `src/paths.rs` | The app folder, `~` expansion, atomic file writes |
 | `src/command.rs` | Splits a launch string into argv without a shell |

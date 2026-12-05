@@ -86,7 +86,7 @@ impl Island {
         let lead = i64::from(self.cfg.event_alert_minutes);
         if lead == 0 { return }
         for (id, title, link) in due_events(&self.cfg.events, this_minute(), lead, &self.cfg.alerted_events) {
-            self.offer(Reminder { source: Source::Event, id, title, link })
+            self.offer(Reminder { source: Source::Event, id, title, link, code: None })
         }
     }
 

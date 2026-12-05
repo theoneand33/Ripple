@@ -42,7 +42,7 @@ impl Island {
         // Open, Large already shows the request.
         if let Some(r) = fresh.and_then(|k| self.agents.requests.iter().find(|r| r.key == k).cloned()) && !self.large_open() {
             let agent = self.agents.sessions.iter().find(|s| s.key == r.session).map_or("An agent", |s| agents::name(&s.agent)).to_string();
-            self.offer(Reminder { source: Source::Agent, id: r.key, title: format!("{agent} needs you"), link: None });
+            self.offer(Reminder { source: Source::Agent, id: r.key, title: format!("{agent} needs you"), link: None, code: None });
             return true
         }
         changed
