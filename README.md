@@ -6,9 +6,8 @@ Ripple is a native desktop app for Windows, Linux, and macOS, written in Rust wi
 
 <div align="center">
 
-[![Discord](https://img.shields.io/badge/Discord-Join%20Us-5865F2)](https://discord.gg/a2xzVkxFVg)
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.3.1-blue)](Cargo.toml)
+[![Version](https://img.shields.io/badge/Version-0.11.0-blue)](Cargo.toml)
 
 https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 
