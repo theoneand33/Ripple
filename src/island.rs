@@ -1048,8 +1048,9 @@ impl Island {
 
     /// The compact Island under the pointer opens: Quick, or Large when idle info asks for it.
     fn open_on_hover(&mut self, part: usize) {
-        // Not from a bubble: Large has none, so the hover would vanish and close it again.
-        if self.mode == Mode::Still && self.cfg.show_info_idle && !self.playing() && part != 2 { self.set_mode(Mode::Large) }
+        // Not from a bubble: Large has none, so the hover would vanish and close it again. Not
+        // from hiding either: the idle info was out of sight, so the hover first shows it.
+        if self.mode == Mode::Still && self.cfg.show_info_idle && !self.playing() && part != 2 && !self.hidden() { self.set_mode(Mode::Large) }
         else if self.mode != Mode::Large { self.set_mode(Mode::Quick) }
     }
 
@@ -2971,6 +2972,13 @@ mod tests {
         s.poll(3.0, &mut Tx::default());
         s.poll(3.0 + REVEAL_DWELL, &mut Tx::default());
         assert!(!s.hidden(), "still under the pointer, so it slides out again");
+
+        // With info shown when idle, the hover first reveals the info; it doesn't open Large.
+        let mut s = island(Config { hide_inactive: true, show_info_idle: true, ..Config::default() });
+        s.hover(true, &mut Tx::default());
+        s.poll(0.0, &mut Tx::default());
+        s.poll(REVEAL_DWELL, &mut Tx::default());
+        assert_eq!(s.mode, Mode::Quick);
 
         // Away from the display's top, a bottom or low Free Island hides in place.
         let s = island(Config { hide_inactive: true, position_mode: Position::BottomCenter, ..Config::default() });
