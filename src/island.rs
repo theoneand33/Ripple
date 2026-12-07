@@ -614,7 +614,7 @@ impl Island {
             finder: tabs::Finder::default(),
             ai: tabs::Assistant::default(),
             clipboard: tabs::Clipboard::new(&cfg, store.dir().as_deref()),
-            pomodoro: tabs::Pomodoro::default(),
+            pomodoro: tabs::Pomodoro::new(tabs::PomodoroLengths::of(&cfg)),
             download: None,
             download_done: None,
             calc: tabs::Calculator::default(),

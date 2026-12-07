@@ -445,7 +445,7 @@ fn tab_pages(cfg: &Config) -> impl Iterator<Item = Page> + '_ {
 
 /// A part of a tab's settings page; tabs that share a feature share its section.
 #[derive(Clone, Copy)]
-enum Section { Search, Weather, Water, Music, Contributions, QuickApps, Workflows, Ai, T3, Limits, Nextcloud(NextcloudList), EventAlerts, CalendarLinks, Sure, Discord }
+enum Section { Search, Weather, Water, Music, Contributions, QuickApps, Workflows, Ai, T3, Limits, Nextcloud(NextcloudList), EventAlerts, CalendarLinks, Sure, Discord, Pomodoro }
 
 /// The list a Nextcloud section names besides the account: the one its tab syncs with.
 #[derive(Clone, Copy)]
@@ -468,7 +468,8 @@ fn sections(tab: Tab) -> &'static [Section] {
         Tab::Shelf => &[Section::Nextcloud(NextcloudList::Shelf)],
         Tab::Stocks => &[Section::Sure],
         Tab::Discord => &[Section::Discord],
-        Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Pomodoro | Tab::Calculator | Tab::Habits | Tab::Clocks | Tab::Colors | Tab::ScreenText | Tab::Agents | Tab::Controls => &[],
+        Tab::Pomodoro => &[Section::Pomodoro],
+        Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Calculator | Tab::Habits | Tab::Clocks | Tab::Colors | Tab::ScreenText | Tab::Agents | Tab::Controls => &[],
     }
 }
 
@@ -499,6 +500,10 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
             toggle(s, k, "Hourly reminders", cfg.water_reminders, |c| c.water_reminders = !c.water_reminders),
             setting(s, &format!("From {}:00", cfg.water_from), slider(s, "water-from", "Reminders from", (0.0, 24.0, 1.0), |c| c.water_from as f32, |c, v| c.water_from = v as u32)).key("water-from-row"),
             setting(s, &format!("Until {}:00", cfg.water_to), slider(s, "water-to", "Reminders until", (0.0, 24.0, 1.0), |c| c.water_to as f32, |c, v| c.water_to = v as u32)).key("water-to-row"),
+        ]),
+        Section::Pomodoro => section(s, "pomodoro", "Pomodoro", vec![
+            setting(s, &format!("Focus ({} min)", cfg.pomodoro_focus), slider(s, "pomodoro-focus", "Focus minutes", (1.0, 120.0, 1.0), |c| c.pomodoro_focus as f32, |c, v| c.pomodoro_focus = v as u32)).key("pomodoro-focus-row"),
+            setting(s, &format!("Break ({} min)", cfg.pomodoro_break), slider(s, "pomodoro-break", "Break minutes", (1.0, 60.0, 1.0), |c| c.pomodoro_break as f32, |c, v| c.pomodoro_break = v as u32)).key("pomodoro-break-row"),
         ]),
         Section::Music => section(s, "music", "Music", vec![
             toggle(s, k, "Synced lyrics (from LRCLIB)", cfg.lyrics, |c| c.lyrics = !c.lyrics),

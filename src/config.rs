@@ -562,6 +562,9 @@ pub struct Config {
     pub water_reminders: bool,
     pub water_from: u32,
     pub water_to: u32,
+    /// Pomodoro: how long a focus phase and a break last, in minutes.
+    pub pomodoro_focus: u32,
+    pub pomodoro_break: u32,
     /// Contributions: the GitHub and LeetCode user names whose graphs show; empty leaves one out.
     pub github_user: String,
     pub leetcode_user: String,
@@ -693,6 +696,8 @@ impl Default for Config {
             water_reminders: true,
             water_from: 9,
             water_to: 21,
+            pomodoro_focus: 25,
+            pomodoro_break: 5,
             github_user: String::new(),
             leetcode_user: String::new(),
             notes: Vec::new(),
@@ -755,6 +760,8 @@ impl Config {
         self.safe_zone = self.safe_zone.clamp(0.0, 60.0);
         self.island_scale = if self.island_scale.is_finite() { self.island_scale.clamp(80.0, 200.0) } else { 100.0 };
         for o in [&mut self.compact_opacity, &mut self.large_opacity] { *o = if o.is_finite() { o.clamp(10.0, 100.0) } else { 100.0 } }
+        self.pomodoro_focus = self.pomodoro_focus.clamp(1, 120);
+        self.pomodoro_break = self.pomodoro_break.clamp(1, 60);
         if !SEARCH_ENGINES.iter().any(|e| e.0 == self.search_engine) { self.search_engine = "google".into() }
         if !PROVIDERS.iter().any(|p| p.id == self.ai_provider) { self.ai_provider = PROVIDERS[0].id.into() }
         self
