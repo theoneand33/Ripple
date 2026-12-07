@@ -87,6 +87,7 @@ icons! {
         FILE = File,
         X = X,
         PLUS = Plus,
+        QR_CODE = QrCode,
         EYE = Eye,
         EYE_OFF = EyeOff,
         GRIP = GripVertical,

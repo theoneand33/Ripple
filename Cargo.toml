@@ -33,6 +33,12 @@ zip = { version = "9.8.0", default-features = false, features = ["deflate-flate2
 pulldown-cmark = { version = "0.13", default-features = false }
 # Screen Text: PP-OCRv6 in pure Rust (tract), no ONNX Runtime to ship (src/ocr.rs).
 pure-onnx-ocr = "0.3.2"
+# Screen Text: QR codes in the shot (src/qr.rs).
+rqrr = { version = "0.11", default-features = false }
+
+[dev-dependencies]
+# Draws the codes src/qr.rs's tests read.
+qrcode = { version = "0.14", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 # Discord: the user's id, so the token goes only to a Discord socket they own (src/discord.rs).
