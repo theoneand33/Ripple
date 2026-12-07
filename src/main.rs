@@ -133,7 +133,19 @@ fn island_spec() -> AppSpec<Island> {
             }),
             ("search-sum", |s| { s.mode = Mode::Large; s.tab = Tab::Search; s.finder.field.replace_text("(12+30)*1.5") }),
             ("workflows", |s| { s.mode = Mode::Large; s.tab = Tab::Workflows }),
-            ("assistant", |s| { s.mode = Mode::Large; s.tab = Tab::Assistant; s.ai.asked = true; s.ai.answer = Some("**Rust** is a systems language.\n\n```rust\nfn main() {}\n```".into()) }),
+            ("assistant-empty", |s| { s.mode = Mode::Large; s.tab = Tab::Assistant }),
+            ("assistant", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Assistant;
+                s.ai.turns = [("What is Rust?", "**Rust** is a systems language."), ("Show me a program", "```rust\nfn main() {}\n```")]
+                    .map(|(q, a)| tabs::Turn { question: q.into(), answer: a.into(), ended: Some(Ok(())) }).into();
+            }),
+            ("assistant-error", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Assistant;
+                s.ai.turns = vec![tabs::Turn { question: "What is Rust?".into(), answer: "**Rust** is".into(), ended: Some(Err("Error: connection closed".into())) }];
+            }),
+            ("assistant-thinking", |s| { s.mode = Mode::Large; s.tab = Tab::Assistant; s.ai.turns = vec![tabs::Turn { question: "What is Rust?".into(), answer: String::new(), ended: None }] }),
             ("clipboard", |s| { s.mode = Mode::Large; s.tab = Tab::Clipboard; s.clipboard.push(tabs::Content::Text("Hello from Ripple".into())); }),
             ("clipboard-tools", |s| {
                 s.mode = Mode::Large;
