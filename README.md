@@ -21,6 +21,7 @@ https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 - Notch Mode on macOS moves the Island into the MacBook notch. Mini notch keeps that look, pinned to the top edge, on displays without a notch.
 - Standby mode is on by default, so the Island rests in Quick Mode instead of hiding. You can also make it rest in Large Mode.
 - While an app is full screen, the Island can switch to standby mode, hide when inactive, turn standby mode off, or make no change (the default). Native Wayland windows don't report full screen.
+- Hide for apps (Settings → Features) hides the Island while an app you chose has focus, even with music playing. Alerts, a hover and the shortcut still bring it out. On Wayland it works only on GNOME with the [Window Calls](https://github.com/ickyicky/window-calls) extension.
 - The open Island closes once the pointer leaves it and a safe zone around it (16pt by default); a click in that zone closes it too. You can keep Large Mode open after the pointer leaves, until you click the Island or press the shortcut.
 - On Windows and macOS, Hide from screen capture (Settings → Appearance, off by default) keeps the Island out of screenshots, recordings and screen sharing.
 - Corners use iOS-style radii.

@@ -133,6 +133,25 @@ pub fn frontmost_pid() -> Option<i32> {
     }
 }
 
+/// The frontmost app's name as macOS shows it, and its bundle's file name without `.app`.
+pub fn frontmost_names() -> Vec<String> {
+    // SAFETY: as in `frontmost_pid`; each string is checked for nil and copied inside the pool.
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let workspace: *mut AnyObject = msg_send![class!(NSWorkspace), sharedWorkspace];
+        let app: *mut AnyObject = msg_send![workspace, frontmostApplication];
+        if app.is_null() { return Vec::new() }
+        let name: *mut AnyObject = msg_send![app, localizedName];
+        let bundle: *mut AnyObject = msg_send![app, bundleURL];
+        let file: *mut AnyObject = if bundle.is_null() { bundle } else { msg_send![bundle, lastPathComponent] };
+        [name, file].into_iter().filter(|s| !s.is_null()).map(|s| {
+            let utf8: *const std::ffi::c_char = msg_send![s, UTF8String];
+            if utf8.is_null() { return String::new() }
+            let s = std::ffi::CStr::from_ptr(utf8).to_string_lossy();
+            s.strip_suffix(".app").unwrap_or(&s).to_string()
+        }).collect()
+    })
+}
+
 /// The frontmost app has a window covering a whole display at the normal level: a full screen
 /// Space (a zoomed window leaves the menu bar showing, so it doesn't count).
 pub fn frontmost_fullscreen() -> bool {

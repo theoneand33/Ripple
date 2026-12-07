@@ -1757,7 +1757,7 @@ pub fn install_desktop_entry(app_id: &str) {
     if let Err(e) = set_file(&file, Some(entry)) { eprintln!("Ripple: failed to write {}: {e}", file.display()) }
 }
 
-// --- Installed apps (Search results; on Windows also suggestions for the quick apps field) ---
+// --- Installed apps (Search results, and suggestions for Settings' app fields) ---
 
 /// `.desktop` files in the XDG applications folders, as (Name, Exec without field codes).
 #[cfg(target_os = "linux")]

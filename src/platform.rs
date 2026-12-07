@@ -314,6 +314,69 @@ pub fn focused_window() -> Option<WindowId> {
     { crate::mac::frontmost_pid().map(WindowId::App) }
 }
 
+/// What names the focused window's app: its program or class names, and its title (not on
+/// macOS). Empty when no window has focus or none can be asked for: on Wayland only GNOME
+/// tells, through the Window Calls extension. Blocks; call it off the UI thread.
+pub fn focused_names() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    {
+        if gnome_wayland() { return gnome_windows().and_then(|l| focused_in(&l).map(gnome_names)).unwrap_or_default() }
+        let names = || -> Result<Vec<String>, Box<dyn std::error::Error>> {
+            let Some(window) = x11_active()? else { return Ok(Vec::new()) };
+            x11_names(&x11rb::connect(None)?.0, window)
+        };
+        names().unwrap_or_default()
+    }
+    #[cfg(windows)]
+    { match focused_window() { Some(WindowId::Hwnd(hwnd)) => window_names(hwnd), None => Vec::new() } }
+    #[cfg(target_os = "macos")]
+    { crate::mac::frontmost_names() }
+}
+
+/// The window's exe name without `.exe`, and its title.
+#[cfg(windows)]
+pub fn window_names(hwnd: isize) -> Vec<String> {
+    use windows_sys::Win32::Foundation::{CloseHandle, HWND};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowTextW, GetWindowThreadProcessId};
+    let hwnd = hwnd as HWND;
+    let mut names = Vec::new();
+    // SAFETY: sized buffers with their lengths; a stale window or a process we may not open only makes the calls fail.
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if !process.is_null() {
+            let (mut buf, mut len) = ([0u16; 1024], 1024u32);
+            if QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0 {
+                let path = String::from_utf16_lossy(&buf[..len as usize]);
+                if let Some(stem) = std::path::Path::new(&path).file_stem() { names.push(stem.to_string_lossy().into_owned()) }
+            }
+            CloseHandle(process);
+        }
+        let mut title = [0u16; 512];
+        let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
+        if n > 0 { names.push(String::from_utf16_lossy(&title[..n as usize])) }
+    }
+    names
+}
+
+/// The window's class names and its title. A window that just closed has none.
+#[cfg(target_os = "linux")]
+pub fn x11_names(conn: &impl x11rb::connection::Connection, window: u32) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    let (name, utf8) = (conn.intern_atom(false, b"_NET_WM_NAME")?.reply()?.atom, conn.intern_atom(false, b"UTF8_STRING")?.reply()?.atom);
+    let class = conn.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)?.reply().map(|r| r.value).unwrap_or_default();
+    let title = conn.get_property(false, window, name, utf8, 0, 256)?.reply().map(|r| r.value).unwrap_or_default();
+    Ok(split_names(&class, &title))
+}
+
+/// WM_CLASS is the instance and class names, each NUL-terminated; then the title.
+#[cfg(target_os = "linux")]
+fn split_names(class: &[u8], title: &[u8]) -> Vec<String> {
+    class.split(|b| *b == 0).chain([title]).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect()
+}
+
 /// The focused app is full screen (a game, a video, a presentation). Blocks; call it off the UI thread.
 pub fn fullscreen() -> bool {
     #[cfg(target_os = "linux")]
@@ -406,17 +469,28 @@ fn window_calls(method_args: &[&str]) -> Option<String> {
 #[cfg(target_os = "linux")]
 pub fn gnome_focused_window() -> Option<WindowId> {
     if !gnome_wayland() { return None }
+    focused_in(&gnome_windows()?)?["id"].as_u64().map(WindowId::Gnome)
+}
+
+/// Window Calls' list of every window.
+#[cfg(target_os = "linux")]
+fn gnome_windows() -> Option<Vec<serde_json::Value>> {
     // busctl --json prints {"type":"s","data":["<the extension's JSON list>"]}.
     let reply: serde_json::Value = serde_json::from_str(&window_calls(&["List"])?).ok()?;
-    let list: Vec<serde_json::Value> = serde_json::from_str(reply["data"][0].as_str()?).ok()?;
-    focused_in(&list).map(WindowId::Gnome)
+    serde_json::from_str(reply["data"][0].as_str()?).ok()
+}
+
+/// The class names and title of a window in Window Calls' list; older versions list no title.
+#[cfg(target_os = "linux")]
+fn gnome_names(window: &serde_json::Value) -> Vec<String> {
+    ["wm_class_instance", "wm_class", "title"].iter().filter_map(|k| window[*k].as_str()).map(str::to_string).collect()
 }
 
 /// The focused window in Window Calls' list, unless it is Ripple's own.
 #[cfg(target_os = "linux")]
-fn focused_in(list: &[serde_json::Value]) -> Option<u64> {
+fn focused_in(list: &[serde_json::Value]) -> Option<&serde_json::Value> {
     let me = u64::from(std::process::id());
-    list.iter().find(|w| w["focus"] == true && w["pid"].as_u64() != Some(me))?["id"].as_u64()
+    list.iter().find(|w| w["focus"] == true && w["pid"].as_u64() != Some(me))
 }
 
 #[cfg(target_os = "linux")]
@@ -690,9 +764,16 @@ mod tests {
     fn focused_in_skips_ripple_and_unfocused_windows() {
         let me = std::process::id();
         let list: Vec<serde_json::Value> = serde_json::from_str(&format!(
-            r#"[{{"id":1,"pid":10,"focus":false}},{{"id":2,"pid":{me},"focus":true}},{{"id":3,"pid":11,"focus":true}}]"#
+            r#"[{{"id":1,"pid":10,"focus":false}},{{"id":2,"pid":{me},"focus":true}},{{"id":3,"pid":11,"focus":true,"wm_class":"firefox","wm_class_instance":null}}]"#
         )).unwrap();
-        assert_eq!(super::focused_in(&list), Some(3));
+        assert_eq!(super::focused_in(&list), Some(&list[2]));
         assert_eq!(super::focused_in(&list[..2]), None);
+        assert_eq!(super::gnome_names(&list[2]), ["firefox"]);
+    }
+
+    #[test]
+    fn x11_windows_go_by_class_and_title() {
+        assert_eq!(super::split_names(b"steam_app_730\0steam_app_730\0", b"Counter-Strike 2"), ["steam_app_730", "steam_app_730", "Counter-Strike 2"]);
+        assert_eq!(super::split_names(b"", b""), Vec::<String>::new());
     }
 }

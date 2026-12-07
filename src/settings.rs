@@ -37,6 +37,30 @@ impl Page {
     }
 }
 
+/// A field that names an app to add: typed, or picked from the installed ones.
+#[derive(Default)]
+pub struct AppField {
+    pub edit: TextEdit,
+    /// The suggestion picked for `edit`, with its own launch target.
+    picked: Option<QuickApp>,
+}
+
+impl AppField {
+    fn suggestions(&self, installed: &[QuickApp]) -> Vec<QuickApp> {
+        let q = self.edit.text.trim().to_lowercase();
+        if q.chars().count() < 2 || self.picked.is_some() { return Vec::new() }
+        installed.iter().filter(|a| a.name.to_lowercase().contains(&q)).take(8).cloned().collect()
+    }
+
+    /// The app it names, leaving it empty.
+    fn take(&mut self) -> Option<QuickApp> {
+        let name = self.edit.text.trim().to_string();
+        if name.is_empty() { return None }
+        self.edit.clear();
+        Some(self.picked.take().unwrap_or(QuickApp { launch: name.clone(), name }))
+    }
+}
+
 pub struct Settings {
     pub store: Store,
     pub cfg: Config,
@@ -56,10 +80,9 @@ pub struct Settings {
     ai_model: TextEdit,
     ai_url: TextEdit,
     api_key: TextEdit,
-    new_app: TextEdit,
-    /// The suggestion picked for `new_app`, with its own launch target.
-    picked_app: Option<QuickApp>,
-    /// Windows: installed apps, found once in the background.
+    new_app: AppField,
+    pub hide_app: AppField,
+    /// Installed apps, found once in the background.
     pub installed: Vec<QuickApp>,
     app_names: Vec<TextEdit>,
     t3_name: TextEdit,
@@ -106,8 +129,8 @@ impl Settings {
             ai_model: edit(&cfg.ai_model),
             ai_url: edit(&cfg.ai_url),
             api_key: TextEdit::new("").secure(),
-            new_app: edit(""),
-            picked_app: None,
+            new_app: AppField::default(),
+            hide_app: AppField::default(),
             installed: Vec::new(),
             app_names: cfg.quick_apps.iter().map(|a| edit(&a.name)).collect(),
             t3_name: edit(""),
@@ -165,19 +188,15 @@ impl Settings {
         self.app_names = self.cfg.quick_apps.iter().map(|a| TextEdit::new(&a.name)).collect();
     }
 
-    fn suggestions(&self) -> Vec<QuickApp> {
-        let q = self.new_app.text.trim().to_lowercase();
-        if q.chars().count() < 2 || self.picked_app.is_some() { return Vec::new() }
-        self.installed.iter().filter(|a| a.name.to_lowercase().contains(&q)).take(8).cloned().collect()
+    fn add_quick_app(&mut self) {
+        let Some(app) = self.new_app.take() else { return };
+        self.save(|c| c.quick_apps.push(app));
+        self.reset_app_names();
     }
 
-    fn add_quick_app(&mut self) {
-        let name = self.new_app.text.trim().to_string();
-        if name.is_empty() { return }
-        let entry = self.picked_app.take().unwrap_or(QuickApp { launch: name.clone(), name });
-        self.save(|c| c.quick_apps.push(entry));
-        self.new_app.clear();
-        self.reset_app_names();
+    fn add_hide_app(&mut self) {
+        let Some(app) = self.hide_app.take() else { return };
+        self.save(|c| if !c.hide_apps.contains(&app) { c.hide_apps.push(app) });
     }
 
     fn add_workflow(&mut self) {
@@ -351,6 +370,33 @@ fn stacked(s: &Settings, label: &str, control: El) -> El {
         .child(control))
 }
 
+/// An `AppField` with its add button, and the installed apps that match it.
+#[allow(clippy::too_many_arguments)] // as `choice`
+fn add_app(s: &Settings, k: &Kit, key: &'static str, label: &str, placeholder: &str, field: &AppField, at: fn(&mut Settings) -> &mut AppField, add: fn(&mut Settings)) -> Vec<El> {
+    let (cfg, fg) = (&s.cfg, s.cfg.text().alpha(1.0));
+    let mut rows = vec![
+        row().key(key).w_full().gap(8.0).center_y()
+            .child(TextInput::new(&field.edit).label(label).placeholder(placeholder)
+                .on_edit(move |s: &mut Settings| &mut at(s).edit)
+                .on_change(move |s: &mut Settings, _| at(s).picked = None)
+                .on_submit(move |s: &mut Settings, _| add(s))
+                .build(k).grow(1.0))
+            .child(IconButton::new(&icons::PLUS).label(label).on_press(add).build(k)),
+    ];
+    let suggestions = field.suggestions(&s.installed);
+    if !suggestions.is_empty() {
+        rows.push(suggestions.into_iter().enumerate().fold(col().key(format!("{key}-suggestions")).w_full().padding(4.0).radius(12.0).fill(fg.alpha(0.05)).border(1.0, fg.alpha(0.13)), |list, (i, app)| {
+            list.child(
+                col().key(format!("{key}-suggestion-{i}")).role("button").label(app.name.clone()).focusable(true).w_full().px(12.0).py(6.0).radius(8.0).hover(fg.alpha(0.07))
+                    .child(text(&app.name).font(cfg.font(13.0, 600.0)).color(fg))
+                    .child(text(&app.launch).font(cfg.font(11.0, 400.0)).color(fg.alpha(0.4)).truncate())
+                    .on_press(move |s: &mut Settings| { let f = at(s); f.edit.replace_text(&app.name); f.picked = Some(app.clone()) }),
+            )
+        }));
+    }
+    rows
+}
+
 /// A labelled row as it is, or while a search builds the pages, kept aside when it matches.
 fn found(s: &Settings, label: &str, row: El) -> El {
     let mut found = s.found.borrow_mut();
@@ -516,27 +562,7 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                 .binds(|s| &mut s.leetcode_user, |c, v| c.leetcode_user = v.trim().into()).build(k)),
         ]),
         Section::QuickApps => {
-            let mut apps = vec![
-                row().key("add-app").w_full().gap(8.0).center_y()
-                    .child(TextInput::new(&s.new_app).label("Add app").placeholder("Add app, like Apple Music")
-                        .on_edit(|s: &mut Settings| &mut s.new_app)
-                        .on_change(|s: &mut Settings, _| s.picked_app = None)
-                        .on_submit(|s: &mut Settings, _| s.add_quick_app())
-                        .build(k).grow(1.0))
-                    .child(IconButton::new(&icons::PLUS).label("Add app").on_press(Settings::add_quick_app).build(k)),
-            ];
-            let suggestions = s.suggestions();
-            if !suggestions.is_empty() {
-                let list = suggestions.into_iter().enumerate().fold(col().key("suggestions").w_full().padding(4.0).radius(12.0).fill(fg.alpha(0.05)).border(1.0, fg.alpha(0.13)), |list, (i, app)| {
-                    list.child(
-                        col().key(format!("suggestion-{i}")).role("button").label(app.name.clone()).focusable(true).w_full().px(12.0).py(6.0).radius(8.0).hover(fg.alpha(0.07))
-                            .child(text(&app.name).font(cfg.font(13.0, 600.0)).color(fg))
-                            .child(text(&app.launch).font(cfg.font(11.0, 400.0)).color(fg.alpha(0.4)).truncate())
-                            .on_press(move |s: &mut Settings| { s.new_app.replace_text(&app.name); s.picked_app = Some(app.clone()) }),
-                    )
-                });
-                apps.push(list);
-            }
+            let mut apps = add_app(s, k, "add-app", "Add app", "Add app, like Apple Music", &s.new_app, |s| &mut s.new_app, Settings::add_quick_app);
             for (i, edit) in s.app_names.iter().enumerate() {
                 apps.push(
                     row().key(format!("app-{i}")).w_full().gap(8.0).center_y()
@@ -832,6 +858,19 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                     .child(slider(s, "safe-zone", "Safe zone around the Island", (0.0, 60.0, 4.0), |c| c.safe_zone, |c, v| c.safe_zone = v)),
             ]));
             let hour = |h: u32| crate::date::hour_label(h, cfg.hour12);
+            let mut hide = add_app(s, k, "add-hide-app", "Hide for app", "Add app, like Spotify", &s.hide_app, |s| &mut s.hide_app, Settings::add_hide_app);
+            for (i, app) in cfg.hide_apps.iter().enumerate() {
+                hide.push(row().key(format!("hide-app-{i}")).w_full().gap(8.0).center_y().justify_between()
+                    .child(text(&app.name).font(cfg.font(14.0, 500.0)).color(fg.alpha(0.85)).truncate().shrink().min_w(0.0))
+                    .child(IconButton::new(&icons::TRASH).label(format!("Stop hiding for {}", app.name))
+                        .on_press(move |s: &mut Settings| s.save(|c| { if i < c.hide_apps.len() { c.hide_apps.remove(i); } })).build(k).key(format!("remove-hide-app-{i}"))));
+            }
+            let hide = hide.into_iter().fold(col().key("hide-apps-list").w_full().gap(6.0), El::child);
+            let note = if cfg!(target_os = "linux") { " On Wayland this works only on GNOME with the Window Calls extension." } else { "" };
+            sections.push(section(s, "hide-apps", "Hide for apps", vec![
+                text(format!("While one of these apps has focus the Island hides, even with music playing. Alerts still show, and so does a hover or the shortcut.{note}")).font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
+                stacked(s, "Hide the Island for these apps", hide),
+            ]));
             let mut quiet = vec![
                 text("Water, break, rain, task, event, agent and script alerts wait until it ends; downloads don't show and timers end without a sound. Low battery still shows.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
                 toggle(s, k, "Quiet hours", cfg.quiet_hours, |c| c.quiet_hours = !c.quiet_hours),
@@ -972,6 +1011,36 @@ mod tests {
         s.load(cfg, &mut Tx::default());
         assert_eq!((store.get().location.as_str(), store.get().quiet_hours), ("Oslo", true));
         assert_eq!((s.location.text.as_str(), s.page), ("Oslo", Page::Features), "the fields show it, the page stays");
+    }
+
+    #[test]
+    fn apps_to_hide_for_are_typed_or_picked_once_each_and_removed() {
+        let store = Store::memory(Config::default());
+        let mut s = Settings::new(store.clone(), None, &[]);
+        s.page = Page::Features;
+        let chrome = QuickApp { name: "Google Chrome".into(), launch: "/usr/bin/google-chrome".into() };
+        s.installed = vec![chrome.clone()];
+        s.hide_app.edit.replace_text("chro");
+        let mut rt = rune::Runtime::new(s, view, (720.0, 2600.0), rune::Env { system_dark: true, scale: 1.0 });
+        let click = |rt: &mut rune::Runtime<Settings>, key: &str| {
+            rt.frame(0.0);
+            let (x, y) = rt.find(key).unwrap();
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        click(&mut rt, "add-hide-app-suggestion-0");
+        rt.state.add_hide_app();
+        assert_eq!(store.get().hide_apps, [chrome.clone()], "with its own launch target");
+        rt.state.add_hide_app();
+        rt.state.hide_app.edit.replace_text(" Zoom ");
+        rt.state.add_hide_app();
+        rt.state.hide_app.edit.replace_text("Zoom");
+        rt.update(|s, _| s.add_hide_app());
+        let zoom = QuickApp { name: "Zoom".into(), launch: "Zoom".into() };
+        assert_eq!(store.get().hide_apps, [chrome, zoom.clone()]);
+        click(&mut rt, "remove-hide-app-0");
+        assert_eq!(store.get().hide_apps, [zoom]);
     }
 
     #[test]
