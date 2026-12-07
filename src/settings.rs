@@ -504,6 +504,7 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
         Section::Pomodoro => section(s, "pomodoro", "Pomodoro", vec![
             setting(s, &format!("Focus ({} min)", cfg.pomodoro_focus), slider(s, "pomodoro-focus", "Focus minutes", (1.0, 120.0, 1.0), |c| c.pomodoro_focus as f32, |c, v| c.pomodoro_focus = v as u32)).key("pomodoro-focus-row"),
             setting(s, &format!("Break ({} min)", cfg.pomodoro_break), slider(s, "pomodoro-break", "Break minutes", (1.0, 60.0, 1.0), |c| c.pomodoro_break as f32, |c, v| c.pomodoro_break = v as u32)).key("pomodoro-break-row"),
+            toggle(s, k, "Sound when a phase or timer ends", cfg.timer_sound, |c| c.timer_sound = !c.timer_sound),
         ]),
         Section::Music => section(s, "music", "Music", vec![
             toggle(s, k, "Synced lyrics (from LRCLIB)", cfg.lyrics, |c| c.lyrics = !c.lyrics),
@@ -832,7 +833,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             ]));
             let hour = |h: u32| crate::date::hour_label(h, cfg.hour12);
             let mut quiet = vec![
-                text("Water, break, rain, task, event, agent and script alerts wait until it ends; downloads don't show. Low battery still shows.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
+                text("Water, break, rain, task, event, agent and script alerts wait until it ends; downloads don't show and timers end without a sound. Low battery still shows.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
                 toggle(s, k, "Quiet hours", cfg.quiet_hours, |c| c.quiet_hours = !c.quiet_hours),
             ];
             if cfg.quiet_hours {

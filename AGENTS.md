@@ -40,6 +40,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/mirror.rs` | Notification mirroring: other apps' notifications (Linux, a D-Bus monitor) and the verification code in an alert's text |
 | `src/reminders.rs` | Reminders held until the Island may show them, then shown as one alert |
 | `src/notify.rs` | `ripple notify "text"`: queues a script's alert as a file the Island picks up |
+| `src/sound.rs` | The chime when a Pomodoro phase or the timer ends, and each OS's way to play it |
 | `src/paths.rs` | The app folder, `~` expansion, atomic file writes |
 | `src/url.rs` | Percent-encoding and a URL's origin |
 | `src/command.rs` | Splits a launch string into argv without a shell |
