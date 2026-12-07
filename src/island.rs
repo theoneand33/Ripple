@@ -63,6 +63,8 @@ pub enum Alert {
     Match,
     Charging,
     Battery,
+    /// A Bluetooth device's battery runs low.
+    BluetoothLow,
     Bluetooth,
     /// A VPN connected, or reconnected with other addresses (and so, likely, another exit).
     Vpn,
@@ -80,7 +82,7 @@ impl Alert {
     fn color(self) -> Option<Color> {
         match self {
             Alert::Charging => Some(accent::charge()),
-            Alert::Battery => Some(accent::low()),
+            Alert::Battery | Alert::BluetoothLow => Some(accent::low()),
             Alert::Bluetooth => Some(accent::bluetooth()),
             Alert::Vpn => Some(accent::green()),
             Alert::VpnOff => Some(accent::low()),
@@ -95,6 +97,7 @@ impl Alert {
     fn icon(self) -> &'static rune::Icon {
         match self {
             Alert::Charging | Alert::Battery => &icons::ZAP,
+            Alert::BluetoothLow => &icons::BLUETOOTH,
             Alert::Bluetooth => &icons::HEADPHONES,
             Alert::Vpn => &icons::SHIELD,
             Alert::VpnOff => &icons::SHIELD_OFF,
@@ -112,6 +115,7 @@ impl Alert {
         match self {
             Alert::Charging => "charging",
             Alert::Battery => "battery",
+            Alert::BluetoothLow => "bluetooth-low",
             Alert::Bluetooth => "bluetooth",
             Alert::Vpn => "vpn",
             Alert::VpnOff => "vpn-off",
@@ -412,7 +416,11 @@ pub struct Island {
     /// The pointer last moved over the open menu, or over the Island under its scrim.
     near_menu: bool,
     pub background: Option<Image>,
-    bluetooth: bool,
+    /// The Bluetooth devices connected.
+    pub bluetooth: Vec<crate::bluetooth::Device>,
+    bluetooth_low: crate::bluetooth::LowAlerts,
+    /// The low battery alert's text: the device and its level.
+    bluetooth_low_label: String,
     /// The last Bluetooth poll found nothing connected; a disconnect needs two in a row.
     bluetooth_missed: bool,
     /// The VPN's exit while one is up (`vpn::watch`).
@@ -586,7 +594,9 @@ impl Island {
             menu_was_open: false,
             near_menu: false,
             background: None,
-            bluetooth: false,
+            bluetooth: Vec::new(),
+            bluetooth_low: Default::default(),
+            bluetooth_low_label: String::new(),
             bluetooth_missed: false,
             vpn: None,
             camera: false,
@@ -821,7 +831,8 @@ impl Island {
         match alert {
             Alert::Charging | Alert::Battery => self.percent_label(),
             // It shows on connect and on disconnect.
-            Alert::Bluetooth => if self.bluetooth { "Connected" } else { "Disconnected" }.into(),
+            Alert::Bluetooth => if self.bluetooth.is_empty() { "Disconnected" } else { "Connected" }.into(),
+            Alert::BluetoothLow => self.bluetooth_low_label.clone(),
             // The country it exits from; the live activity after it shows the IP. Fits the alert's width.
             Alert::Vpn => match &self.vpn {
                 Some(exit) if !exit.country.is_empty() => tabs::clip(&exit.country, 13),
@@ -886,6 +897,7 @@ impl Island {
             Mode::Large if self.tab == Tab::Notes => tabs::notes_width(self),
             Mode::Large => large.0,
             _ if matches!(self.alert(), Some(Alert::Volume | Alert::Brightness)) && !notch => 100.0, // just the ring
+            _ if self.alert() == Some(Alert::BluetoothLow) && !notch => (68.0 + estimate_width(&self.bluetooth_low_label, 16.0)).ceil().max(176.0), // padding, icon and gap
             _ if alerting => if notch { self.notch_glance_width() + if self.has_button() { 70.0 } else { 0.0 } } else if self.has_button() { 246.0 } else { 176.0 }, // fits icon + "Disconnected"
             _ if track => self.now_playing_width(),
             _ if notch => if self.mode == Mode::Quick || self.cfg.show_info_idle || self.live().is_some() { self.notch_glance_width() } else { 210.0 },
@@ -1551,13 +1563,23 @@ impl Island {
         true
     }
 
-    pub fn set_bluetooth(&mut self, connected: bool, tx: &mut Tx) -> bool {
+    /// The first device connecting and the last one leaving show an alert, and so does a device
+    /// whose battery runs low, in place of its "Connected".
+    pub fn set_bluetooth(&mut self, devices: Vec<crate::bluetooth::Device>, tx: &mut Tx) -> bool {
         // A failed query reads as "nothing connected": one miss alone is not a disconnect.
-        let missed = std::mem::replace(&mut self.bluetooth_missed, !connected);
-        if connected == self.bluetooth || (!connected && !missed) { return false }
-        self.bluetooth = connected;
+        let missed = std::mem::replace(&mut self.bluetooth_missed, devices.is_empty());
+        if devices.is_empty() && !missed { return false }
+        let turned = devices.is_empty() != self.bluetooth.is_empty();
+        let changed = devices != self.bluetooth;
+        self.bluetooth = devices;
+        // Asked even while the alerts are off, so a charge meanwhile counts once they are on again.
+        let low = self.bluetooth_low.next(&self.bluetooth).filter(|_| self.cfg.battery_alerts);
+        let alert = if let Some((d, battery)) = low.and_then(|d| Some((d, d.battery?))) {
+            self.bluetooth_low_label = format!("{} {battery}%", tabs::clip(&d.name, 13));
+            Alert::BluetoothLow
+        } else if turned { Alert::Bluetooth } else { return changed };
         self.set_mode(Mode::Quick);
-        self.show_alert(Alert::Bluetooth, tx.clock() + 3.0, &[]);
+        self.show_alert(alert, tx.clock() + 3.0, &[Alert::Bluetooth, Alert::BluetoothLow]);
         self.schedule(tx);
         true
     }
@@ -1928,7 +1950,7 @@ impl Island {
         let (h, store) = (me.clone(), self.store.clone());
         every(2000, move || { let t = system::media(&store.get().player); h.update_if(move |s, tx| s.poll_track(t, tx)); });
         let h = me.clone();
-        every(10000, move || { let b = system::bluetooth_connected(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_bluetooth(b, tx))); });
+        every(10000, move || { let b = crate::bluetooth::connected(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_bluetooth(b, tx))); });
         let h = me.clone();
         every(3000, move || { let c = system::camera_in_use(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(Some(c), None, tx))); });
         let h = me.clone();
@@ -2274,7 +2296,7 @@ fn border(s: &Island, radii: [f32; 4], hidden: bool) -> El {
         else if s.microphone { Some(Alert::Microphone) }
         else if s.charging || s.alert() == Some(Alert::Charging) { Some(Alert::Charging) }
         else if s.low_battery() || s.alert() == Some(Alert::Battery) { Some(Alert::Battery) }
-        else { s.alert().filter(|a| *a == Alert::Bluetooth) };
+        else { s.alert().filter(|a| matches!(a, Alert::Bluetooth | Alert::BluetoothLow)) };
     let color = match state.and_then(Alert::color) {
         Some(color) => color,
         None if s.hiding() || hidden => return ring,
@@ -2805,10 +2827,10 @@ mod tests {
         let asked = |tx: &Tx| format!("{tx:?}").contains("asked_motion: true");
         let mut s = island(Config::default());
         let mut tx = Tx::default();
-        assert!(s.report(&mut tx, |s, tx| s.set_bluetooth(true, tx)));
+        assert!(s.report(&mut tx, |s, tx| s.set_bluetooth(headset(None), tx)));
         assert!(asked(&tx), "the Island grows open for the alert");
         let mut tx = Tx::default();
-        assert!(!s.report(&mut tx, |s, tx| s.set_bluetooth(true, tx)));
+        assert!(!s.report(&mut tx, |s, tx| s.set_bluetooth(headset(None), tx)));
         assert!(!asked(&tx), "nothing new, nothing moves");
         let mut tx = Tx::default();
         assert!(s.poll(1e9, &mut tx));
@@ -3129,19 +3151,47 @@ mod tests {
         assert_eq!((s.alert(), s.reminder_link.as_deref()), (None, None), "an ended reminder takes its link with it");
     }
 
+    fn headset(battery: Option<u8>) -> Vec<crate::bluetooth::Device> {
+        vec![crate::bluetooth::Device { address: "AA:BB:CC:DD:EE:FF".into(), name: "WH-1000XM4".into(), battery }]
+    }
+
+    #[test]
+    fn a_bluetooth_device_running_low_alerts_unless_turned_off() {
+        let mut s = island(Config::default());
+        let mut tx = Tx::default();
+        assert!(s.set_bluetooth(headset(Some(60)), &mut tx));
+        s.poll(10.0, &mut tx);
+        assert!(s.set_bluetooth(headset(Some(40)), &mut tx), "the System tab shows the new level");
+        assert_eq!(s.alert(), None);
+        assert!(s.set_bluetooth(headset(Some(20)), &mut tx));
+        assert_eq!((s.alert(), s.alert_label(Alert::BluetoothLow).as_str()), (Some(Alert::BluetoothLow), "WH-1000XM4 20%"));
+        s.poll(20.0, &mut tx);
+        assert!(!s.set_bluetooth(headset(Some(20)), &mut tx));
+        assert_eq!(s.alert(), None, "once per level");
+
+        let mut s = island(Config { battery_alerts: false, ..Config::default() });
+        assert!(s.set_bluetooth(headset(Some(8)), &mut tx));
+        assert_eq!(s.alert(), Some(Alert::Bluetooth), "only that it connected");
+        s.poll(30.0, &mut tx);
+        s.set_bluetooth(headset(Some(100)), &mut tx);
+        s.cfg.battery_alerts = true;
+        s.set_bluetooth(headset(Some(18)), &mut tx);
+        assert_eq!(s.alert(), Some(Alert::BluetoothLow), "charged while the alerts were off");
+    }
+
     #[test]
     fn bluetooth_alerts_on_connect_and_on_a_disconnect_seen_twice() {
         let mut s = island(Config::default());
         let mut tx = Tx::default();
-        assert!(s.set_bluetooth(true, &mut tx));
+        assert!(s.set_bluetooth(headset(None), &mut tx));
         assert_eq!((s.alert(), s.alert_label(Alert::Bluetooth).as_str()), (Some(Alert::Bluetooth), "Connected"));
         s.poll(10.0, &mut tx);
         // One failed poll, then the device again: no alert.
-        assert!(!s.set_bluetooth(false, &mut tx));
-        assert!(!s.set_bluetooth(true, &mut tx));
+        assert!(!s.set_bluetooth(Vec::new(), &mut tx));
+        assert!(!s.set_bluetooth(headset(None), &mut tx));
         assert_eq!(s.alert(), None);
-        assert!(!s.set_bluetooth(false, &mut tx));
-        assert!(s.set_bluetooth(false, &mut tx));
+        assert!(!s.set_bluetooth(Vec::new(), &mut tx));
+        assert!(s.set_bluetooth(Vec::new(), &mut tx));
         assert_eq!((s.alert(), s.alert_label(Alert::Bluetooth).as_str()), (Some(Alert::Bluetooth), "Disconnected"));
     }
 

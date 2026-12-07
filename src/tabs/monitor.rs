@@ -1,5 +1,5 @@
-//! System: CPU, memory, storage, network and battery, as gauges, and the apps using the most
-//! CPU and memory.
+//! System: CPU, memory, storage, network and battery, as gauges, the apps using the most CPU and
+//! memory, and the battery levels of Bluetooth devices.
 
 use rune::{El, col, el, icon, row, text};
 
@@ -62,9 +62,16 @@ pub fn view(s: &Island) -> El {
         }
         list
     };
-    root.child(row().key("monitor-top").w_full().gap(10.0)
+    let mut lists = row().key("monitor-top").w_full().gap(10.0)
         .child(list("top-cpu", "Top CPU", accent::indigo(), st.top_cpu.iter().map(|(n, v)| (n.clone(), format!("{v:.1}%"))).collect()))
-        .child(list("top-memory", "Top memory", accent::teal(), st.top_mem.iter().map(|(n, v)| (n.clone(), bytes(*v))).collect())))
+        .child(list("top-memory", "Top memory", accent::teal(), st.top_mem.iter().map(|(n, v)| (n.clone(), bytes(*v))).collect()));
+    // The lowest first, as many as the lists beside it hold.
+    let mut levels: Vec<(u8, &str)> = s.bluetooth.iter().filter_map(|d| Some((d.battery?, d.name.as_str()))).collect();
+    levels.sort_unstable();
+    if !levels.is_empty() {
+        lists = lists.child(list("bluetooth", "Bluetooth", accent::bluetooth(), levels.into_iter().take(3).map(|(p, n)| (n.to_string(), format!("{p}%"))).collect()));
+    }
+    root.child(lists)
 }
 
 /// "29 / 48 GB", the unit said once when both share it.

@@ -1,4 +1,4 @@
-//! What Ripple asks the OS: now playing, battery, Bluetooth, camera and microphone use,
+//! What Ripple asks the OS: now playing, battery, camera and microphone use,
 //! CPU, memory, disk and network load, launching apps and links. Everything here blocks, so callers run it off the UI thread.
 
 use std::ffi::OsString;
@@ -129,7 +129,7 @@ fn start_ps_server() -> Option<PsServer> {
 /// one-off scripts use their own process. Trimmed output, or "" on failure; a script that runs past
 /// `TIMEOUT` (or a dead process) takes the process down, and the next call starts another.
 #[cfg(windows)]
-fn powershell(script: &str) -> String {
+pub(crate) fn powershell(script: &str) -> String {
     static SERVER: PsSlot = std::sync::Mutex::new(None);
     powershell_in(&SERVER, script)
 }
@@ -667,21 +667,7 @@ fn pointer_grabbed(conn: &impl x11rb::connection::Connection, root: u32) -> bool
     true
 }
 
-// --- Bluetooth, camera, microphone ---
-
-pub fn bluetooth_connected() -> bool {
-    #[cfg(target_os = "linux")]
-    { output("bluetoothctl", &["devices", "Connected"]).is_some_and(|o| !o.is_empty()) }
-    #[cfg(target_os = "macos")]
-    {
-        output("system_profiler", &["SPBluetoothDataType", "-json"])
-            .and_then(|o| serde_json::from_str::<serde_json::Value>(&o).ok())
-            .is_some_and(|d| d["SPBluetoothDataType"][0]["device_connected"].as_array().is_some_and(|a| !a.is_empty()))
-    }
-    #[cfg(windows)]
-    // A paired device keeps status OK while away; DEVPKEY_Device_IsConnected says whether it is linked now.
-    { powershell("$ids = @(Get-PnpDevice -Class Bluetooth -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'BTHENUM\\DEV_*' } | ForEach-Object { $_.InstanceId }); if ($ids.Count -eq 0) { 'false' } else { @(Get-PnpDeviceProperty -InstanceId $ids -KeyName '{83DA6326-97A6-4088-9453-A1923F573B29} 15' -ErrorAction SilentlyContinue | Where-Object { $_.Data -eq $true }).Count -gt 0 }").eq_ignore_ascii_case("true") }
-}
+// --- Camera, microphone ---
 
 pub fn camera_in_use() -> bool {
     #[cfg(target_os = "linux")]
@@ -2079,8 +2065,8 @@ mod tests {
         let battery = battery();
         assert!(battery.is_none_or(|(percent, _)| percent <= 100));
         let track = media("");
-        let (bluetooth, camera, microphone) = (bluetooth_connected(), camera_in_use(), microphone_in_use());
-        println!("battery={battery:?} media={track:?} bluetooth={bluetooth} camera={camera} microphone={microphone}");
+        let (bluetooth, camera, microphone) = (crate::bluetooth::connected(), camera_in_use(), microphone_in_use());
+        println!("battery={battery:?} media={track:?} bluetooth={bluetooth:?} camera={camera} microphone={microphone}");
         assert!(started.elapsed() < TIMEOUT * 5, "a hung tool must time out");
     }
 
