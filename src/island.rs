@@ -1572,8 +1572,9 @@ impl Island {
         let turned = devices.is_empty() != self.bluetooth.is_empty();
         let changed = devices != self.bluetooth;
         self.bluetooth = devices;
-        // Asked even while the alerts are off, so a charge meanwhile counts once they are on again.
-        let low = self.bluetooth_low.next(&self.bluetooth).filter(|_| self.cfg.battery_alerts);
+        // Off forgets what was shown, so a device low when the alerts come back on alerts then.
+        if !self.cfg.battery_alerts { self.bluetooth_low = Default::default() }
+        let low = if self.cfg.battery_alerts { self.bluetooth_low.next(&self.bluetooth) } else { None };
         let alert = if let Some((d, battery)) = low.and_then(|d| Some((d, d.battery?))) {
             self.bluetooth_low_label = format!("{} {battery}%", tabs::clip(&d.name, 13));
             Alert::BluetoothLow
@@ -3173,6 +3174,11 @@ mod tests {
         assert!(s.set_bluetooth(headset(Some(8)), &mut tx));
         assert_eq!(s.alert(), Some(Alert::Bluetooth), "only that it connected");
         s.poll(30.0, &mut tx);
+        s.cfg.battery_alerts = true;
+        assert!(s.set_bluetooth(headset(Some(8)), &mut tx));
+        assert_eq!(s.alert(), Some(Alert::BluetoothLow), "still low when the alerts are turned on");
+        s.poll(40.0, &mut tx);
+        s.cfg.battery_alerts = false;
         s.set_bluetooth(headset(Some(100)), &mut tx);
         s.cfg.battery_alerts = true;
         s.set_bluetooth(headset(Some(18)), &mut tx);
