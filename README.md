@@ -132,6 +132,10 @@ Quick Mode appears when you hover over the Island. It shows the time, weather, a
 
 Large Mode opens when you click the Island. It shows the full interface with every tab.
 
+### Chatting with the AI Assistant
+
+Ask a follow-up under the answer. Ripple sends the latest earlier questions and answers along with it, up to 10 of them and 16,000 characters. The conversation is kept in memory only: New chat, or quitting Ripple, clears it.
+
 ### Switching tabs
 
 - Arrow keys move between tabs.

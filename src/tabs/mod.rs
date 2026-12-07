@@ -29,7 +29,7 @@ mod weather;
 mod workflows;
 
 pub use agents::{Agents, live as agents_live};
-pub use assistant::Assistant;
+pub use assistant::{Assistant, Turn};
 pub use calculator::Calculator;
 pub use calendar::Calendar;
 pub use clipboard::{Clipboard, Content};
@@ -107,7 +107,7 @@ pub const fn size(tab: Tab) -> (f32, f32) {
         Tab::Calendar => (560.0, 280.0),
         Tab::Overview => (560.0, 320.0),
         Tab::Stocks => (560.0, 350.0),
-        Tab::Assistant => (420.0, 230.0),
+        Tab::Assistant => (440.0, 300.0),
         Tab::Clipboard => (420.0, 290.0),
         Tab::Weather => (420.0, 190.0),
         Tab::Clocks => (480.0, 300.0),

@@ -220,9 +220,9 @@ pub fn newer(tag: &str, current: &str) -> bool {
 
 const SYSTEM_PROMPT: &str = "You are Ripple, a sleek and helpful desktop AI assistant. Your goal is to provide accurate, concise, and beautifully formatted answers that fit well in a compact desktop widget. \n- For general inquiries: Keep it to 2-4 sentences.\n- For complex or code-related questions: Provide detailed answers with Markdown code blocks, but stay as efficient as possible.\n- Use Markdown for bolding, lists, and headers to make information easy to scan.";
 
-/// Streams a chat completion from the OpenAI-compatible API at `base`, calling `on_delta` with
-/// each piece of the answer. Returns whether anything was received.
-pub fn ask_ai(base: &str, model: &str, api_key: &str, question: &str, mut on_delta: impl FnMut(&str)) -> Result<bool, String> {
+/// Streams the answer to `question` from the OpenAI-compatible API at `base`, calling `on_delta`
+/// with each piece. `history` is the chat so far, as (question, answer) pairs, oldest first. Returns whether anything was received.
+pub fn ask_ai(base: &str, model: &str, api_key: &str, history: &[(String, String)], question: &str, mut on_delta: impl FnMut(&str)) -> Result<bool, String> {
     // A stream runs as long as the answer takes; only connecting and the first byte are timed.
     let agent: ureq::Agent = config()
         .timeout_connect(Some(Duration::from_secs(15)))
@@ -238,12 +238,14 @@ pub fn ask_ai(base: &str, model: &str, api_key: &str, question: &str, mut on_del
     if !api_key.is_empty() {
         request = request.header("authorization", format!("Bearer {api_key}"));
     }
+    let mut messages = vec![json!({ "role": "system", "content": SYSTEM_PROMPT })];
+    for (asked, answer) in history {
+        messages.extend([json!({ "role": "user", "content": asked }), json!({ "role": "assistant", "content": answer })]);
+    }
+    messages.push(json!({ "role": "user", "content": question }));
     let body = json!({
         "model": model,
-        "messages": [
-            { "role": "system", "content": SYSTEM_PROMPT },
-            { "role": "user", "content": question },
-        ],
+        "messages": messages,
         "temperature": 1,
         "stream": true,
     });
@@ -525,7 +527,9 @@ mod tests {
             // A keyless (local) model gets no authorization header at all.
             let auth = if body["model"] == "local" { None } else { Some("Bearer gsk_test") };
             let ok = r.path == "/v1/chat/completions" && r.header("authorization") == auth
-                && body["stream"] == true && body["messages"][1]["content"] == "Hi?" && (body["model"] == "m" || body["model"] == "local");
+                && body["stream"] == true && body["messages"].as_array().is_some_and(|m| m.len() == 4 && m[0]["role"] == "system")
+                && body["messages"][1] == json!({ "role": "user", "content": "Hi?" }) && body["messages"][2] == json!({ "role": "assistant", "content": "Hello" })
+                && body["messages"][3] == json!({ "role": "user", "content": "And?" }) && (body["model"] == "m" || body["model"] == "local");
             if !ok { return Response { status: 401, headers: vec![], body: String::new() } }
             let events = ["Hel", "lo **", "you** [DONE]"].iter()
                 .map(|d| format!("data: {}\n\n", json!({ "choices": [{ "delta": { "content": d } }] })))
@@ -533,11 +537,12 @@ mod tests {
             Response { status: 200, headers: vec![("content-type".into(), "text/event-stream".into())], body: events }
         });
         let mut answer = String::new();
-        assert_eq!(ask_ai(&format!("{base}/v1"), "m", "gsk_test", "Hi?", |d| answer.push_str(d)), Ok(true));
+        let history = [("Hi?".to_string(), "Hello".to_string())];
+        assert_eq!(ask_ai(&format!("{base}/v1"), "m", "gsk_test", &history, "And?", |d| answer.push_str(d)), Ok(true));
         assert_eq!(answer, "Hello **you** [DONE]");
-        let refused = ask_ai(&format!("{base}/v1"), "m", "wrong", "Hi?", |_| {});
+        let refused = ask_ai(&format!("{base}/v1"), "m", "wrong", &history, "And?", |_| {});
         assert!(refused.unwrap_err().starts_with("API Error: 401"));
-        assert_eq!(ask_ai(&format!("{base}/v1"), "local", "", "Hi?", |_| {}), Ok(true), "no authorization header for an empty key");
+        assert_eq!(ask_ai(&format!("{base}/v1"), "local", "", &history, "And?", |_| {}), Ok(true), "no authorization header for an empty key");
     }
 
 }
