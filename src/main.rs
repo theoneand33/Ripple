@@ -8,6 +8,7 @@ mod bluetooth;
 mod calc;
 mod command;
 mod config;
+mod convert;
 mod date;
 mod discord;
 mod downloads;
@@ -489,6 +490,13 @@ fn island_spec() -> AppSpec<Island> {
                 s.cfg.shelf = vec!["/home/me/Report final.pdf".into(), "/home/me/photo.png".into()];
                 s.shelf.menu = Some(("/home/me/photo.png".into(), rune::PointerPress { x: 500.0, y: 90.0 }));
                 (s.open_select, s.hovered) = (Some("shelf"), true);
+            }),
+            ("shelf-convert", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Shelf;
+                s.cfg.shelf = vec!["/home/me/Report final.pdf".into(), "/home/me/photo.png".into()];
+                s.shelf.menu = Some(("/home/me/photo.png".into(), rune::PointerPress { x: 500.0, y: 90.0 }));
+                (s.open_select, s.hovered) = (Some(tabs::SHELF_CONVERT), true);
             }),
             ("shelf-rename", |s| {
                 s.mode = Mode::Large;

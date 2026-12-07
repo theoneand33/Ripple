@@ -29,6 +29,8 @@ sysinfo = { version = "0.39", default-features = false, features = ["system", "d
 mlua = { version = "0.12", features = ["lua54", "vendored", "serde"] }
 # Shelf: compressing to and extracting from .zip.
 zip = { version = "9.8.0", default-features = false, features = ["deflate-flate2"] }
+# Shelf: converting images (src/convert.rs); already in the tree for Screen Text.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 # Notes' live Markdown preview (already built for rune-kit's Markdown).
 pulldown-cmark = { version = "0.13", default-features = false }
 # Screen Text: PP-OCRv6 in pure Rust (tract), no ONNX Runtime to ship (src/ocr.rs).

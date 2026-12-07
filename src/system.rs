@@ -32,7 +32,7 @@ pub fn wayland_session() -> bool { WAYLAND_DISPLAY.get().is_some() }
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn command(program: &str) -> Command {
+pub(crate) fn command(program: &str) -> Command {
     let mut cmd = Command::new(program);
     if let Some(display) = WAYLAND_DISPLAY.get() { cmd.env("WAYLAND_DISPLAY", display); }
     #[cfg(windows)]
