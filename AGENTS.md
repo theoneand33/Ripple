@@ -27,15 +27,21 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/limits.rs` | AI Limits: each coding agent's saved sign-in and plan usage |
 | `src/plugins.rs` | Lua plugins: the plugins folder, `ui.*` nodes, `--test-plugin` |
 | `src/t3.rs` | T3 Code client (HTTP, `/ws` RPC, `/mcp` sign-in) |
+| `src/shot.rs` | Screen capture: the part of the screen the user selects, as a PNG, per OS |
+| `src/ocr.rs` | Text in an image: PP-OCRv6 models, downloaded on first use and run in pure Rust |
+| `src/portal.rs` | xdg-desktop-portal's Screenshot interface (Linux), which `pick.rs` and `shot.rs` share |
 | `src/pick.rs` | Screen sampling: the colour of a clicked pixel, per OS |
 | `src/qr.rs` | QR codes in a captured image, and which of them are web links |
 | `src/platform.rs` | Displays, click-through around the Island (X11 input shape), focus hand-back |
 | `src/mac.rs` | macOS pieces Rune lacks: the notch window frame, screen-capture sharing, the frontmost app, file drags, download progress |
+| `src/calc.rs` | Calculator sums, unit and currency conversions, and the exchange rates they use |
 | `src/date.rs` | Calendar date maths and the wall clock |
 | `src/agents.rs` | `ripple hook <agent>`: records agent sessions and waits for the Island's answer to a permission or question. Called from `integrations/opencode/ripple.ts` |
 | `src/mirror.rs` | Notification mirroring: other apps' notifications (Linux, a D-Bus monitor) and the verification code in an alert's text |
+| `src/reminders.rs` | Reminders held until the Island may show them, then shown as one alert |
 | `src/notify.rs` | `ripple notify "text"`: queues a script's alert as a file the Island picks up |
 | `src/paths.rs` | The app folder, `~` expansion, atomic file writes |
+| `src/url.rs` | Percent-encoding and a URL's origin |
 | `src/command.rs` | Splits a launch string into argv without a shell |
 | `src/icons.rs` | Lucide icons as Rune icon bodies |
 | `src/testserver.rs` | Local HTTP/WebSocket server for tests |
