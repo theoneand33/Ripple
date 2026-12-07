@@ -83,7 +83,7 @@ Download the latest release for your platform:
 - macOS: `.dmg` (Intel and Apple Silicon)
 - Linux: `.AppImage` or `.tar.gz`
 
-[Download Latest Release](https://github.com/TopMyster/Ripple/releases)
+[Download Latest Release](https://github.com/theoneand33/Ripple/releases)
 
 ### First run
 
