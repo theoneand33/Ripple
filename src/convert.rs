@@ -145,6 +145,7 @@ fn ffmpeg(src: &Path, args: &[&str], out: &Path) -> io::Result<()> {
         .unwrap_or_else(|| Err(io::Error::new(io::ErrorKind::NotFound, "Install ffmpeg to convert audio and video")))?;
     if done.status.success() { return Ok(()) }
     let log = String::from_utf8_lossy(&done.stderr);
+    if log.contains("matches no streams") { return Err(io::Error::other("The file has no sound or picture to convert")) }
     // The first line is the cause; the rest follow from it.
     Err(io::Error::other(format!("ffmpeg: {}", log.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed"))))
 }
@@ -218,12 +219,16 @@ mod tests {
         let mut encoder = JpegEncoder::new(File::create(dir.join("a.jpg")).unwrap());
         encoder.set_icc_profile(icc.clone()).unwrap();
         encoder.set_exif_metadata(exif).unwrap();
-        DynamicImage::new_rgb8(16, 8).write_with_encoder(encoder).unwrap();
+        // `image` reads a TIFF's profile only when it is small beside the pixels, as in any real photo.
+        DynamicImage::new_rgb8(64, 32).write_with_encoder(encoder).unwrap();
 
-        convert(&dir.join("a.jpg"), to("a.jpg", "PNG"), &dir.join("a.png")).unwrap();
-        let mut got = ImageReader::open(dir.join("a.png")).unwrap().into_decoder().unwrap();
-        assert_eq!(got.dimensions(), (8, 16));
-        assert_eq!(got.icc_profile().unwrap(), Some(icc));
+        for format in IMAGE {
+            let out = dir.join(format!("out.{}", format.ext()));
+            convert(&dir.join("a.jpg"), format, &out).unwrap();
+            let mut got = ImageReader::open(&out).unwrap().into_decoder().unwrap();
+            assert_eq!(got.dimensions(), (32, 64), "{}", format.label);
+            assert_eq!(got.icc_profile().unwrap().as_ref(), Some(&icc), "{}", format.label);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -247,10 +252,11 @@ mod tests {
         convert(&opus, &MP3, &dir.join("song.mp3")).unwrap();
         let tags = system::output("ffprobe", &["-v", "error", "-show_entries", "format_tags=title", "-of", "csv=p=0", dir.join("song.mp3").to_str().unwrap()]);
         assert_eq!(tags.as_deref(), Some("Ripple song"));
-        // No sound at all is fine for a video.
+        // No sound at all is fine for a video, and said plainly for an MP3.
         let silent = dir.join("silent.mkv");
         assert!(system::command("ffmpeg").args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=160x90"]).arg(&silent).status().unwrap().success());
         for format in &VIDEO[..3] { convert(&silent, format, &dir.join(format!("silent.{}", format.ext()))).unwrap_or_else(|e| panic!("silent {}: {e}", format.label)) }
+        assert_eq!(convert(&silent, &MP3, &dir.join("silent.mp3")).unwrap_err().to_string(), "The file has no sound or picture to convert");
         std::fs::write(dir.join("bad.mp4"), "not a video").unwrap();
         assert!(convert(&dir.join("bad.mp4"), &MP3, &dir.join("bad.mp3")).unwrap_err().to_string().starts_with("ffmpeg: "));
         std::fs::remove_dir_all(&dir).unwrap();
