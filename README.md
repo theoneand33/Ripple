@@ -22,6 +22,7 @@ https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 - Standby mode is on by default, so the Island rests in Quick Mode instead of hiding. You can also make it rest in Large Mode.
 - While an app is full screen, the Island can switch to standby mode, hide when inactive, turn standby mode off, or make no change (the default). Native Wayland windows don't report full screen.
 - The open Island closes once the pointer leaves it and a safe zone around it (16pt by default); a click in that zone closes it too. You can keep Large Mode open after the pointer leaves, until you click the Island or press the shortcut.
+- On Windows and macOS, Hide from screen capture (Settings → Appearance, off by default) keeps the Island out of screenshots, recordings and screen sharing.
 - Corners use iOS-style radii.
 - Themes include Win95, SleekBlack, and more.
 - Glass (macOS 26 and later) makes the Island, its dock and bubbles Apple's Liquid Glass, drawn by macOS itself. Windows and Linux have no Liquid Glass, only blur, so the setting isn't offered there.
@@ -36,8 +37,8 @@ https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 - AI Assistant answers questions using Groq, OpenRouter, Ollama or LM Studio. Groq and OpenRouter need an API key; Ollama and LM Studio run on your own computer and need none. Pick the provider, model and base URL in its settings.
 - Clipboard keeps your clipboard history, images included. Search it, and pin items with the star to keep them on top and across restarts.
 - Tasks is a to-do list. The controls under the field set a task's priority, due date and time (the arrows step a day or 30 minutes), and whether it repeats daily, weekly or monthly. Press a task to edit it. Typing `@` or `[[` in a task links it to a note or another task, shown under its title to open. Ticking a repeating task brings it back due next time, and the Island shows a reminder when a task falls due (9:00 for a day without a time). One that fell due while Ripple was closed shows when it next runs. Tasks can sync with Nextcloud Tasks (CalDAV), where these are its priority, due date and repeat; ticking a task marks it done there. A repeat Ripple can't follow (every 2 weeks, set days) is left to Nextcloud: tick that task there.
-- Calendar shows a month with today marked, and the picked day's events beside it. Type an event to add it to the picked day (start it with a time, like `09:30 Standup`), and press an event to edit it. Page through months, and press Today to jump back. Events can sync with a Nextcloud calendar (CalDAV); a recurring or multi-day event shows on its first day only, and events that ended over a year ago drop out. An edit is written over the event there, so its description, alarms and length are kept. A repeating event can be renamed here but only moved in Nextcloud.
-- Notes keeps notes in a list beside an editor. A note's first line is its title. Pin a note with the star to keep it on top, and search to filter the list. Type `@` or `[[` to pick a note or task to link to (arrows and Enter, or a click; Escape closes the list), which writes `[[Name]]`. A link opens the note titled Name, or else the task, or starts that note if there is none. Notes can sync with Nextcloud Notes. Set the account in the tab's settings page.
+- Calendar shows a month with today marked, and the picked day's events beside it. Type an event to add it to the picked day (start it with a time, like `09:30 Standup`), and press an event to edit it. Page through months, and press Today to jump back. Events can sync with a Nextcloud calendar (CalDAV); a repeating or multi-day event shows on each of its days (one whose repeat rule Ripple can't follow, such as the last weekday of a month, shows only on its first), and events that ended over a year ago drop out. An edit is written over the event there, so its description, alarms and length are kept. A repeating event can be renamed here but only moved in Nextcloud.
+- Notes keeps notes in a list beside an editor. A note's first line is its title. The editor previews Markdown as you type: headings, bold, lists, checkboxes, code, links and tables show styled, and the line you're editing shows its markup. Pin a note with the star to keep it on top, and search to filter the list. Type `@` or `[[` to pick a note or task to link to (arrows and Enter, or a click; Escape closes the list), which writes `[[Name]]`. A link opens the note titled Name, or else the task, or starts that note if there is none. Notes can sync with Nextcloud Notes. Set the account in the tab's settings page.
 - Stremflix shows Continue Watching from [Stremflix-rs](https://github.com/theoneand33/stremflix-rs) when it is open. Click a title to resume it in Stremflix-rs. Set `STREMFLIX_RS_API` if Stremflix-rs serves its API on another address.
 - System shows CPU, memory, storage, network and battery use, and the apps using the most CPU and memory.
 - AI Limits shows how much of each coding agent's plan is used and when it resets: Claude Code, Codex, GitHub Copilot, OpenCode Go and Grok Build. It reads the sign-in each CLI already saved and lists only the agents signed in on this computer. For more accounts, add Claude Code or Codex config folders (one per account) in its settings; every Claude and Codex account in CLIProxyAPI's auth folder (`~/.cli-proxy-api` by default) shows too. When a token in a Claude Code or Codex config folder has expired, Ripple renews it with the saved refresh token and writes the new tokens back, so the CLI stays signed in. CLIProxyAPI renews its own.
@@ -54,7 +55,7 @@ https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 - Screen Text: select part of the screen and its text is read (OCR) and copied. It runs PaddleOCR's PP-OCRv6 small models on your machine; the first capture downloads them (about 30 MB). Copy or save the last shot as a PNG. A screenshot shortcut (off until you set one in Settings → General) takes a shot without reading it and opens it here.
 - World Clocks shows the time in the cities you add on the tab, with today's sunrise and sunset there and the moon's phase. Open-Meteo looks each city up.
 - Discord shows the voice channel you're in on the Discord desktop app: who is there, who is speaking, and who is muted. Mute, deafen or leave the call from the Island. The Overview's Discord Voice widget shows the channel's members and a mute button. Discord lets only an app's own testers read voice, so you use your own app: in the [Discord Developer Portal](https://discord.com/developers/applications), create an application, add `http://127.0.0.1` as an OAuth2 redirect, and paste its client ID and secret into the tab's settings. Discord asks you once to approve it. The tab stays hidden until you add an app.
-- Habits tracks things to do every day. Tick off today or any of the last six days; each habit shows its streak of days in a row.
+- Habits tracks things to do every day. Only today can be ticked off; the six days before it show as history, beside each habit's streak of days in a row.
 - Plugins shows panels you write in Lua, and their live activities on the compact Island: drop a `.lua` file in the `plugins` folder next to `prefs.json`. See [PLUGINS.md](PLUGINS.md) for the API and how to test a plugin without a display.
 
 You can reorder and hide tabs in Settings.
@@ -63,9 +64,17 @@ You can reorder and hide tabs in Settings.
 
 Ripple alerts you when a charger connects or the battery runs low, when a Bluetooth device connects or disconnects, and when an app starts using your camera or microphone.
 
+VPN alerts (off by default; Settings → Features) show when a VPN connects, changes exit or drops. While it is up, the compact Island shows its exit country and IP. Ripple looks those up on [ipinfo.io](https://ipinfo.io), or on a service whose URL you set; ipinfo.io also steps in when yours fails.
+
+When the computer goes offline, an Offline live activity shows until it is back. See [The three modes](#the-three-modes) for how Ripple tells.
+
+On Linux, Ripple can mirror other apps' desktop notifications as alerts. Turn on Mirror notifications in Settings → Features. Windows and macOS don't let Ripple read them.
+
+When a mirrored notification, a plugin's alert or a `ripple notify` text holds a verification code, the alert has a Copy button for it.
+
 Scripts can raise their own alert: `ripple notify "Build passed"`.
 
-Quiet hours hold back the alerts that can wait between the times you set, and can also hold them while an app is full screen. Water, break, rain, task, event, coding agent, plugin, update and `ripple notify` alerts show once quiet hours end. Downloads don't show. Low battery still shows.
+Quiet hours hold back the alerts that can wait between the times you set, and can also hold them while an app is full screen. Water, break, rain, task, event, coding agent and update alerts show once quiet hours end. So do plugin, `ripple notify` and mirrored notification alerts, unless they are over five minutes old by then. Downloads don't show. Low battery still shows.
 
 Once a day Ripple checks GitHub for a newer release and shows an alert when there is one. Turn it off in Settings → General.
 
