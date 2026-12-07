@@ -43,6 +43,8 @@ pub struct Pomodoro {
     pub ends: Option<f64>,
     /// Focus phases finished.
     pub rounds: u32,
+    /// A phase or the timer ran out since `Island::chime_due` last looked.
+    ended: bool,
 }
 
 /// "4:05", or "1:02:03" past an hour.
@@ -123,7 +125,7 @@ impl Stopwatch {
 
 impl Pomodoro {
     pub fn new(lengths: Lengths) -> Pomodoro {
-        Pomodoro { clock: Clock::default(), timer: Timer::default(), stopwatch: Stopwatch::default(), lengths, focus: true, length: lengths.focus, left: lengths.focus, ends: None, rounds: 0 }
+        Pomodoro { clock: Clock::default(), timer: Timer::default(), stopwatch: Stopwatch::default(), lengths, focus: true, length: lengths.focus, left: lengths.focus, ends: None, rounds: 0, ended: false }
     }
 
     /// Takes on new lengths: from the next phase, or now for one not started.
@@ -148,7 +150,12 @@ impl Pomodoro {
     pub fn live_label(&self) -> String { shown(self).time }
 
     /// Ticks every clock; false while none runs.
-    pub fn tick_all(&mut self, now: f64) -> bool { self.tick(now) | self.timer.tick(now) | self.stopwatch.tick(now) }
+    pub fn tick_all(&mut self, now: f64) -> bool {
+        let timing = self.timer.ends.is_some();
+        let ran = self.tick(now) | self.timer.tick(now) | self.stopwatch.tick(now);
+        self.ended |= timing && self.timer.rung;
+        ran
+    }
 
     /// Elapsed share of the phase, for the ring.
     pub fn percent(&self) -> u8 { ((1.0 - self.left / self.length) * 100.0).clamp(0.0, 100.0) as u8 }
@@ -173,6 +180,7 @@ impl Pomodoro {
     pub fn tick(&mut self, now: f64) -> bool {
         let Some(mut ends) = self.ends.filter(|_| now.is_finite()) else { return false };
         while now >= ends {
+            self.ended = true;
             if self.focus { self.rounds += 1 }
             self.enter(!self.focus);
             ends += self.length;
@@ -180,6 +188,12 @@ impl Pomodoro {
         (self.ends, self.left) = (Some(ends), ends - now);
         true
     }
+}
+
+impl Island {
+    /// Once for each end of a phase or the timer: whether it sounds. One that ends while it's
+    /// quiet stays silent, not late.
+    pub fn chime_due(&mut self) -> bool { std::mem::take(&mut self.pomodoro.ended) && self.cfg.timer_sound && !self.quiet() }
 }
 
 fn color(focus: bool) -> rune::Color { if focus { accent::orange() } else { accent::green() } }
@@ -331,6 +345,33 @@ mod tests {
         assert!(!p.focus && p.label() == "2:00", "the next phase takes the new one");
         p.tick(3120.0);
         assert!(p.focus && p.label() == "20:00");
+    }
+
+    #[test]
+    fn a_phase_or_timer_that_ends_chimes_once_unless_quiet_or_off() {
+        let mut s = Island::new(crate::config::Store::memory(Config { quiet_from: 0, quiet_to: 24, ..Config::default() }), Vec::new());
+        s.pomodoro.toggle(0.0);
+        s.pomodoro.tick_all(60.0);
+        assert!(!s.chime_due(), "still running");
+        s.pomodoro.tick_all(FOCUS);
+        assert!(s.chime_due() && !s.chime_due(), "focus ended");
+        s.pomodoro.skip(FOCUS);
+        s.pomodoro.tick_all(FOCUS + 1.0);
+        assert!(!s.chime_due(), "skipped by hand");
+        s.pomodoro.reset();
+        let ring = |s: &mut Island| { s.pomodoro.timer.reset(); s.pomodoro.timer.toggle(0.0); s.pomodoro.tick_all(3600.0); };
+        ring(&mut s);
+        assert!(s.chime_due(), "the timer rang");
+        s.pomodoro.tick_all(3601.0);
+        assert!(!s.chime_due(), "still rung, already heard");
+        s.cfg.quiet_hours = true;
+        ring(&mut s);
+        assert!(!s.chime_due(), "quiet hours");
+        s.cfg.quiet_hours = false;
+        assert!(!s.chime_due(), "not once they end either");
+        s.cfg.timer_sound = false;
+        ring(&mut s);
+        assert!(!s.chime_due(), "turned off");
     }
 
     #[test]

@@ -565,6 +565,8 @@ pub struct Config {
     /// Pomodoro: how long a focus phase and a break last, in minutes.
     pub pomodoro_focus: u32,
     pub pomodoro_break: u32,
+    /// A chime when a Pomodoro phase or the timer ends, except while it's quiet.
+    pub timer_sound: bool,
     /// Contributions: the GitHub and LeetCode user names whose graphs show; empty leaves one out.
     pub github_user: String,
     pub leetcode_user: String,
@@ -698,6 +700,7 @@ impl Default for Config {
             water_to: 21,
             pomodoro_focus: 25,
             pomodoro_break: 5,
+            timer_sound: true,
             github_user: String::new(),
             leetcode_user: String::new(),
             notes: Vec::new(),

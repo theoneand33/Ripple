@@ -34,6 +34,7 @@ mod recur;
 mod reminders;
 mod settings;
 mod shot;
+mod sound;
 mod stocks;
 mod stremflix;
 mod system;
