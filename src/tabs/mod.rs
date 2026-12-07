@@ -44,7 +44,7 @@ pub use habits::Habits;
 pub use limits::Limits;
 pub use notes::{Notes, width as notes_width};
 pub use shelf::Shelf;
-pub use pomodoro::{Clock, Pomodoro, bubble as pomodoro_bubble, live as pomodoro_live};
+pub use pomodoro::{Clock, Lengths as PomodoroLengths, Pomodoro, bubble as pomodoro_bubble, live as pomodoro_live};
 pub use search::Finder;
 pub use stocks::Stocks;
 pub use stremflix::Stremflix;
@@ -245,6 +245,7 @@ pub fn reloaded(s: &mut Island, old: &Config) {
     if (old.sure_url != s.cfg.sure_url || old.sure_key != s.cfg.sure_key || old.stocks_currency != s.cfg.stocks_currency) && !s.cfg.sure_key.is_empty() {
         (s.stocks.portfolio, s.stocks.generation, s.stocks.reload_in) = (None, s.stocks.generation + 1, Some(2));
     }
+    s.pomodoro.set_lengths(PomodoroLengths::of(&s.cfg));
     if old.github_user != s.cfg.github_user || old.leetcode_user != s.cfg.leetcode_user { s.contributions.reload_in = Some(2) }
 }
 
