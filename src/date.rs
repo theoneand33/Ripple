@@ -14,6 +14,11 @@ pub fn clock(hour: u32, minute: u32, hour12: bool) -> String {
     format!("{}:{minute:02}", if hour12 { (hour + 11) % 12 + 1 } else { hour })
 }
 
+/// A whole hour (0-24) that reads the same out of context: "9 PM", or "21:00" on a 24-hour clock.
+pub fn hour_label(hour: u32, hour12: bool) -> String {
+    if hour12 { format!("{}{}", (hour + 11) % 12 + 1, if hour % 24 < 12 { " AM" } else { " PM" }) } else { format!("{:02}:00", hour % 24) }
+}
+
 /// "2026-11-20" as (year, month, day); None for anything else or a day the month lacks.
 pub fn parse_ymd(s: &str) -> Option<(i32, u32, u32)> {
     let mut p = s.splitn(3, '-').map(str::parse::<u32>);
@@ -107,6 +112,12 @@ mod tests {
         assert_eq!((parse_ymd("2026-02-29"), parse_ymd("2026-13-01"), parse_ymd("today")), (None, None, None));
         assert_eq!(local_secs("1970-01-02T01:30"), Some(86_400 + 5400));
         assert_eq!((clock(21, 5, true), clock(0, 5, true), clock(21, 5, false)), ("9:05".into(), "12:05".into(), "21:05".into()));
+    }
+
+    #[test]
+    fn whole_hours_say_which_half_of_the_day() {
+        assert_eq!([0, 12, 21, 24].map(|h| hour_label(h, true)), ["12 AM", "12 PM", "9 PM", "12 AM"]);
+        assert_eq!([0, 9, 24].map(|h| hour_label(h, false)), ["00:00", "09:00", "00:00"]);
     }
 
     #[test]

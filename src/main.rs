@@ -120,7 +120,8 @@ fn island_spec() -> AppSpec<Island> {
                 s.tab = Tab::Weather;
                 s.cfg.location = "Paris".into();
                 let day = |date, code, high, low| net::Day { date, code: Some(code), high, low };
-                s.weather = net::Weather { temp: Some(12), code: Some(3), days: vec![day((2026, 1, 2), 3, 13, 4), day((2026, 1, 3), 61, 9, 5), day((2026, 1, 4), 0, 15, 6), day((2026, 1, 5), 71, 2, -3), day((2026, 1, 6), 95, 11, 7)], sun: None, precip: None };
+                let hours = (0..24).map(|i| net::Hour { at: 1_767_261_600 + i * 3600, code: Some([3, 61, 61, 2, 0, 0][i as usize % 6]), temp: 12 - (i as i32 - 6).abs() / 2 }).collect();
+                s.weather = net::Weather { temp: Some(12), code: Some(3), hours, days: vec![day((2026, 1, 2), 3, 13, 4), day((2026, 1, 3), 61, 9, 5), day((2026, 1, 4), 0, 15, 6), day((2026, 1, 5), 71, 2, -3), day((2026, 1, 6), 95, 11, 7)], sun: None, precip: None };
             }),
             ("search", |s| { s.mode = Mode::Large; s.tab = Tab::Search }),
             ("search-results", |s| {

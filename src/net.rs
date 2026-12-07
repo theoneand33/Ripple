@@ -26,6 +26,8 @@ pub struct Weather {
     pub temp: Option<i32>,
     /// The WMO weather code, for `icons::weather`.
     pub code: Option<u64>,
+    /// The next 24 hours' forecast, from the first hour yet to start.
+    pub hours: Vec<Hour>,
     /// The next days' forecast, from tomorrow.
     pub days: Vec<Day>,
     /// Today's sunrise and sunset at the location, in Unix seconds.
@@ -39,6 +41,18 @@ pub struct Weather {
 fn precip_kind(code: u64) -> Option<bool> {
     match code { 51..=67 | 80..=82 | 95..=99 => Some(false), 71..=77 | 85 | 86 => Some(true), _ => None }
 }
+
+/// One hour's forecast: when it starts (Unix seconds), its WMO code and rounded temperature.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hour {
+    pub at: i64,
+    pub code: Option<u64>,
+    pub temp: i32,
+}
+
+/// How many forecast hours, from the current one, `Weather::precip` looks through: four always
+/// cover the next 60 minutes, which is when the rain alert shows.
+const PRECIP_HOURS: usize = 4;
 
 /// One day's forecast: its date, WMO code, and rounded high and low.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,9 +91,9 @@ fn weather_from(geocoding: &str, forecast: &str, location: &str, unit: &str, now
         .query("latitude", lat.to_string()).query("longitude", lon.to_string())
         .query("current", "temperature_2m,weather_code")
         .query("daily", "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset")
-        .query("hourly", "weather_code")
-        // Starts at the current hour, which has already begun; four hours always cover the next 60 minutes.
-        .query("forecast_hours", "4")
+        .query("hourly", "weather_code,temperature_2m")
+        // Starts at the current hour, which has already begun: one more than the 24 shown.
+        .query("forecast_hours", "25")
         .query("forecast_days", "6")
         .query("timezone", "auto")
         .query("temperature_unit", if unit == "f" { "fahrenheit" } else { "celsius" }))?;
@@ -98,11 +112,15 @@ fn weather_from(geocoding: &str, forecast: &str, location: &str, unit: &str, now
     // Hours run one real hour apart, so only the first is read on the clock: the offset is right for
     // it, and a daylight saving change within the next hours doesn't shift the rest.
     let first = hourly["time"][0].as_str().and_then(unix);
-    let precip = hourly["weather_code"].as_array().into_iter().flatten().enumerate().filter(|_| !falling)
+    let hours = hourly["temperature_2m"].as_array().into_iter().flatten().enumerate().filter_map(|(i, temp)| {
+        Some(Hour { at: first? + i as i64 * 3600, code: hourly["weather_code"][i].as_u64(), temp: temp.as_f64()?.round() as i32 })
+    }).filter(|h| h.at > now).take(24).collect();
+    let precip = hourly["weather_code"].as_array().into_iter().flatten().take(PRECIP_HOURS).enumerate().filter(|_| !falling)
         .find_map(|(i, code)| Some((first? + i as i64 * 3600, precip_kind(code.as_u64()?)?)).filter(|&(at, _)| at > now));
     Some(Weather {
         temp: current["temperature_2m"].as_f64().map(|t| t.round() as i32),
         code: current["weather_code"].as_u64(),
+        hours,
         days,
         sun: sun("sunrise").zip(sun("sunset")),
         precip,
@@ -421,19 +439,26 @@ mod tests {
                 json(200, json!({ "current": { "temperature_2m": 17.6, "weather_code": 61 }, "utc_offset_seconds": 3600,
                     "daily": { "time": ["2026-11-20", "2026-11-21", "2026-11-22"], "weather_code": [61, 3, null], "temperature_2m_max": [18.2, 12.6, 9.0], "temperature_2m_min": [10.0, 4.4, null],
                         "sunrise": ["2026-11-20T08:10", "2026-11-21T08:11", null], "sunset": ["2026-11-20T17:00", "2026-11-21T16:59", null] } })),
-            p if p.starts_with("/v1/forecast?latitude=1.5&longitude=-2&") && p.contains("temperature_unit=fahrenheit") && p.contains("hourly=weather_code") =>
+            p if p.starts_with("/v1/forecast?latitude=1.5&longitude=-2&") && p.contains("temperature_unit=fahrenheit") && p.contains("hourly=weather_code") && p.contains("forecast_hours=25") =>
                 json(200, json!({ "current": { "temperature_2m": 70.2, "weather_code": 2 }, "utc_offset_seconds": -7200,
-                    "hourly": { "time": ["2026-11-20T10:00", "2026-11-20T11:00", "2026-11-20T12:00"], "weather_code": [2, 73, 61] } })),
+                    "hourly": { "time": ["2026-11-20T10:00", "2026-11-20T11:00", "2026-11-20T12:00"], "weather_code": [2, 73, 61], "temperature_2m": [70.2, 68.5, null] } })),
+            // Dry for 25 hours but for rain starting in the fifth.
+            p if p.starts_with("/v1/forecast?latitude=3&longitude=4&") =>
+                json(200, json!({ "current": { "weather_code": 2 }, "utc_offset_seconds": 0,
+                    "hourly": { "time": ["2026-11-20T12:00"], "weather_code": (0..25).map(|i| if i == 4 { 61 } else { 2 }).collect::<Vec<_>>(), "temperature_2m": (0..25).collect::<Vec<_>>() } })),
             _ => json(404, json!({})),
         });
         let tomorrow = Day { date: (2026, 11, 21), code: Some(3), high: 13, low: 4 };
         let day = crate::date::days_from_civil(2026, 11, 20) * 86_400;
         let sun = Some((day + 7 * 3600 + 600, day + 16 * 3600));
         let now = day + 12 * 3600 + 1800;
-        assert_eq!(weather_from(&base, &base, "Paris, France", "c", now), Some(Weather { temp: Some(18), code: Some(61), days: vec![tomorrow], sun, precip: None }), "a day missing a figure is left out");
+        assert_eq!(weather_from(&base, &base, "Paris, France", "c", now), Some(Weather { temp: Some(18), code: Some(61), hours: vec![], days: vec![tomorrow], sun, precip: None }), "a day missing a figure is left out");
         let snow_at = crate::date::days_from_civil(2026, 11, 20) * 86_400 + 13 * 3600;
-        assert_eq!(weather_from(&base, &base, "1.5, -2", "f", now), Some(Weather { temp: Some(70), code: Some(2), days: vec![], sun: None, precip: Some((snow_at, true)) }), "the first rain or snow hour");
+        assert_eq!(weather_from(&base, &base, "1.5, -2", "f", now), Some(Weather { temp: Some(70), code: Some(2), hours: vec![Hour { at: snow_at, code: Some(73), temp: 69 }], days: vec![], sun: None, precip: Some((snow_at, true)) }), "the first rain or snow hour");
         assert_eq!(weather_from(&base, &base, "1.5, -2", "f", snow_at + 1800).and_then(|w| w.precip), Some((snow_at + 3600, false)), "an hour already started is skipped");
+        let dry = weather_from(&base, &base, "3, 4", "c", now).unwrap();
+        assert_eq!(dry.precip, None, "rain past the fourth hour isn't the alert's yet");
+        assert_eq!((dry.hours.len(), dry.hours[0].at, dry.hours[3].code, dry.hours[23].temp), (24, day + 13 * 3600, Some(61), 24));
         assert_eq!(weather_from(&base, &base, "Nowhere", "c", now), None);
     }
 

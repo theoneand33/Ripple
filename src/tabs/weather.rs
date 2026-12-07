@@ -1,9 +1,10 @@
-//! Weather: now, and the next five days, from Open-Meteo for the location set in Settings.
+//! Weather: now, the next 24 hours, and the next five days, from Open-Meteo for the location set in Settings.
 
-use rune::{El, col, icon, row, text};
+use rune::time::LocalTime;
+use rune::{El, col, el, icon, row, text};
 
-use super::{card, empty};
-use crate::date::format_date;
+use super::{Scrolls, card, empty};
+use crate::date::{format_date, hour_label};
 use crate::icons;
 use crate::island::Island;
 
@@ -18,6 +19,18 @@ pub fn view(s: &Island) -> El {
         .child(text(w.temp.map_or("??º".to_string(), |t| format!("{t}º"))).font(s.cfg.font(32.0, 700.0).features("'tnum' 1")).color(fg))
         .child(text(s.cfg.location.trim()).font(s.cfg.font(14.0, 500.0)).color(muted).grow(1.0).min_w(0.0).truncate());
     if w.days.is_empty() { return root.child(now).child(empty(s, "Loading the forecast…")) }
+    // The user's clock, as the rain alert's time is.
+    let mut hours = row().key("hours").role("list").label("Next 24 hours").gap(2.0);
+    for h in &w.hours {
+        let time = hour_label(LocalTime::at(h.at * 1000).hour, s.cfg.hour12);
+        hours = hours.child(
+            col().key(format!("hour-{}", h.at)).role("listitem").label(format!("{time}: {}º", h.temp)).w(48.0).gap(6.0).items_center()
+                .child(text(time).font(s.cfg.font(11.0, 600.0).features("'tnum' 1")).color(muted).single_line().a11y_hidden())
+                .child(icon(icons::weather(h.code), 18.0).color(fg).a11y_hidden())
+                .child(text(format!("{}º", h.temp)).font(s.cfg.font(13.0, 700.0).features("'tnum' 1")).color(fg).a11y_hidden()),
+        );
+    }
+    let hours = el().key("hours-scroll").w_full().py(8.0).radius(s.cfg.radius(16.0)).fill(card(fg)).scroll_x().scroll_edge_fade(10.0).child(hours);
     let mut days = row().key("forecast").role("list").label("Forecast").w_full().gap(8.0);
     for d in &w.days {
         let (y, m, day) = d.date;
@@ -33,5 +46,8 @@ pub fn view(s: &Island) -> El {
                     .child(text(format!("{}º", d.low)).font(s.cfg.font(13.0, 500.0).features("'tnum' 1")).color(muted))),
         );
     }
-    root.child(now).child(days)
+    let mut body = col().w_full().gap(12.0).child(now);
+    if !w.hours.is_empty() { body = body.child(hours) }
+    // A short Overview tile scrolls down to the days.
+    root.child(col().key("weather-scroll").w_full().grow(1.0).min_h(0.0).scrolls().child(body.child(days)))
 }
