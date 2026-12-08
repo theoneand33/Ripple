@@ -75,11 +75,11 @@ impl Folder {
                     s.still = if s.stamp == stamp { s.still.saturating_add(1) } else { 0 };
                     (s.stamp, s.missing) = (stamp, 0);
                 }
-                // An empty file is a browser holding the name for a download: it arrives when it has content.
-                None => { self.seen.insert(name, Seen { stamp, still: 0, missing: 0, old: baseline && stamp.0 > 0 }); }
+                None => { self.seen.insert(name, Seen { stamp, still: 0, missing: 0, old: baseline }); }
             }
         }
         for name in taken { if let Some(s) = self.seen.get_mut(name) { s.old = true } }
+        // An empty file is a browser holding the name for a download: it arrives when it has content.
         let mut settled: Vec<(Option<SystemTime>, String)> = self.seen.iter()
             .filter(|(name, s)| !s.old && s.missing == 0 && s.still >= SETTLED && s.stamp.0 > 0 && !busy(&self.dir.join(name)))
             .map(|(name, s)| (s.stamp.1, name.clone())).collect();
@@ -267,8 +267,11 @@ mod tests {
     fn only_files_that_arrive_and_settle_are_found() {
         let dir = temp("new");
         write(&dir.join("old.txt"), "old");
+        write(&dir.join("blank.txt"), "");
         let mut f = Folder::new(dir.clone());
         assert_eq!(looks(&mut f), [], "what was there doesn't flood in");
+        write(&dir.join("blank.txt"), "filled");
+        assert_eq!(looks(&mut f), [], "nor when it was empty until now");
 
         // One that keeps growing waits, and is found once it stops.
         for n in 1..6 {
@@ -306,7 +309,7 @@ mod tests {
 
         // The originals are as they were.
         assert_eq!(std::fs::read_to_string(dir.join("a.pdf")).unwrap(), "pdf");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), if cfg!(unix) { 8 } else { 7 });
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), if cfg!(unix) { 9 } else { 8 });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
