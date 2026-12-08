@@ -98,6 +98,11 @@ struct Live {
     end: Option<End>,
 }
 
+impl Live {
+    /// Every file on offer was sent to its end; never when receiving.
+    fn all_sent(&self) -> bool { !self.sent.is_empty() && self.sent.iter().all(|s| s.1) }
+}
+
 struct Server { kind: Kind, limits: Limits, token: String, host: String, live: Mutex<Live> }
 
 /// What the UI shows of a transfer.
@@ -168,7 +173,7 @@ pub fn start(ip: Ipv4Addr, job: Job, limits: Limits) -> io::Result<Transfer> {
 
 impl Transfer {
     pub fn status(&self) -> Status {
-        let (l, limits) = (self.server.live(), &self.server.limits);
+        let l = self.server.live();
         let (done, all, so_far) = match &self.server.kind {
             Kind::Send(offers) => {
                 let all: u64 = offers.iter().map(|o| o.size).sum();
@@ -181,7 +186,7 @@ impl Transfer {
             client: l.client,
             done,
             progress: (so_far > 0).then(|| (so_far as f64 / all.max(1) as f64) as f32),
-            left: limits.idle.saturating_sub(l.active.elapsed()).min(limits.cap.saturating_sub(l.began.elapsed())),
+            left: self.server.left(&l),
             end: l.end,
         }
     }
@@ -246,13 +251,18 @@ impl Server {
 
     fn finish(&self, end: End) { self.live().end.get_or_insert(end); }
 
+    /// Until it closes by itself.
+    fn left(&self, l: &Live) -> Duration {
+        let quiet = if l.all_sent() { self.limits.linger } else { self.limits.idle };
+        quiet.saturating_sub(l.active.elapsed()).min(self.limits.cap.saturating_sub(l.began.elapsed()))
+    }
+
     /// Whether the transfer is over, ending it when its time is up.
     fn ended(&self) -> bool {
         let mut l = self.live();
         if l.end.is_none() {
-            let sent = !l.sent.is_empty() && l.sent.iter().all(|s| s.1);
-            if sent && l.active.elapsed() >= self.limits.linger { l.end = Some(End::Done) }
-            else if l.active.elapsed() >= self.limits.idle || l.began.elapsed() >= self.limits.cap { l.end = Some(End::Expired) }
+            let sent = l.all_sent();
+            if self.left(&l).is_zero() { l.end = Some(if sent { End::Done } else { End::Expired }) }
         }
         l.end.is_some()
     }
@@ -736,7 +746,9 @@ mod tests {
         std::fs::write(&shy, "back").unwrap();
         assert!(ask(&t, "GET", "/1", "", "").ends_with("back"));
         assert_eq!((t.status().done, t.status().end), (2, None));
+        assert!(t.status().left > Duration::from_secs(200));
         assert!(ask(&t, "GET", "/2", "", "").contains("Content-Length: 0\r\n"));
+        until("the time left says so", || t.status().left < Duration::from_secs(1));
         until("it ends by itself once all are sent", || t.status().end == Some(End::Done));
         std::fs::remove_dir_all(&dir).unwrap();
     }

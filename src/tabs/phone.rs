@@ -176,12 +176,12 @@ pub fn view(s: &Island, all: usize, selected: Vec<PathBuf>) -> Option<El> {
         (Some(ip), None) if open.receiving() && st.done == 0 => format!("{ip} is connected: choose files there."),
         (Some(ip), None) if !open.receiving() => format!("{ip} is connected. Tap a file there."),
         (Some(_), p) => {
-            let done = if open.receiving() { format!("{} received", count(st.done)) } else { format!("{} of {} sent", st.done, count(open.files)) };
+            let done = if open.receiving() { format!("{} received in Downloads/Ripple", count(st.done)) } else { format!("{} of {} sent", st.done, count(open.files)) };
             p.map_or_else(|| done.clone(), |p| format!("{done}, {:.0}%", (p * 100.0).floor()))
         }
     };
     if open.skipped > 0 && st.client.is_none() { now += &format!(" Left out: {} (folders or missing).", open.skipped) }
-    if open.receiving() && st.progress.is_none() { now += " They go to Downloads/Ripple." }
+    if open.receiving() && st.client.is_none() { now += " Files go to Downloads/Ripple." }
     let end = if st.progress.is_some_and(|p| p < 1.0) { "Stop" } else if st.done > 0 { "Done" } else { "Cancel" };
     let mut side = col().key("phone-side").grow(1.0).min_w(0.0).h_full().gap(6.0)
         .child(title(if open.receiving() { "Receive from a phone".into() } else { format!("Send {} to a phone", count(open.files)) }))
