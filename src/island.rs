@@ -901,7 +901,7 @@ impl Island {
         let notch = self.clears_notch();
         let alerting = self.alert().is_some();
         let track = self.shows_track();
-        let large = tabs::size(self.tab);
+        let large = tabs::markup_size(self).unwrap_or(tabs::size(self.tab));
         let mut w = match self.mode {
             Mode::Large if self.tab == Tab::Overview => tabs::overview_width(self),
             Mode::Large if self.tab == Tab::Notes => tabs::notes_width(self),
@@ -1080,8 +1080,9 @@ impl Island {
     fn leave(&mut self, tx: &mut Tx) -> bool {
         if self.hovered { return false }
         // Kept open by choice: Large waits for a click or the shortcut. A colour pick takes the
-        // pointer away on purpose; `pick_ended` gives it time to come back.
-        if self.mode == Mode::Large && (!self.cfg.close_on_leave || self.colors.picking) {
+        // pointer away on purpose, and a mark drawn on a screenshot may run past the Island's edge;
+        // `pick_ended` and `linger` then give it time to come back.
+        if self.mode == Mode::Large && (!self.cfg.close_on_leave || self.colors.picking || self.screen_text.held()) {
             self.close_at = None;
             return std::mem::take(&mut self.left);
         }
@@ -1121,6 +1122,14 @@ impl Island {
     /// A colour pick ended with the pointer wherever the user clicked: the picker shows the
     /// colour, and closes as usual unless the pointer comes back to it.
     pub(crate) fn pick_ended(&mut self, tx: &mut Tx) {
+        if self.mode == Mode::Large && self.cfg.close_on_leave { self.close_unless_reached(tx) }
+    }
+
+    /// A drag that held the Island open let go outside it. Rune may report the pointer gone only
+    /// after this, so the wait covers a leave still to come.
+    pub(crate) fn linger(&mut self, tx: &mut Tx) {
+        let at = tx.clock() + 3.0;
+        self.linger_until = Some(self.linger_until.map_or(at, |t| t.max(at)));
         if self.mode == Mode::Large && self.cfg.close_on_leave { self.close_unless_reached(tx) }
     }
 
@@ -1263,6 +1272,7 @@ impl Island {
     }
 
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.mode == Mode::Large && self.markup_key(ev, tx) { return true }
         match ev.key {
             Key::Right => self.move_tab(1),
             Key::Left => self.move_tab(-1),

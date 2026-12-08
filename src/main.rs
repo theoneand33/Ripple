@@ -18,6 +18,7 @@ mod ics;
 mod island;
 mod limits;
 mod links;
+mod markup;
 mod mirror;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -52,6 +53,7 @@ use rune::{App, AppHandle, AppSpec, MacWindowOptions, RunOptions, Tray, TrayEven
 
 use config::{Store, Tab};
 use island::{CANVAS, Host, Island, Mode};
+use markup::Mark;
 use platform::Screen;
 use settings::{Page, Settings};
 
@@ -99,6 +101,14 @@ fn start_tray(island: Host) {
         Ok(tray) => std::mem::forget(tray),
         Err(e) => eprintln!("Ripple: no tray icon: {e}"),
     }
+}
+
+/// A scene of Screen Text with `marks` on a made-up receipt.
+fn mark_up(s: &mut Island, marks: &[Mark]) {
+    (s.mode, s.tab) = (Mode::Large, Tab::ScreenText);
+    s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/scenes/receipt.png").as_slice()).map(|i| tabs::Shot::new(i, None));
+    s.markup_start();
+    s.markup_edit(|m| m.extend_from_slice(marks), &mut rune::Tx::default());
 }
 
 fn island_spec() -> AppSpec<Island> {
@@ -293,14 +303,25 @@ fn island_spec() -> AppSpec<Island> {
             ("screenshot", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::ScreenText;
-                s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/icons/icon.png").as_slice()).map(|i| (i, None));
+                s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/icons/icon.png").as_slice()).map(|i| tabs::Shot::new(i, None));
             }),
             ("screenshot-saved", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::ScreenText;
-                s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/icons/icon.png").as_slice()).map(|i| (i, None));
+                s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/icons/icon.png").as_slice()).map(|i| tabs::Shot::new(i, None));
                 s.screen_text.result = Some(Ok("PR review queue\nGitHub\n• PR #482 — notch profile switcher polish".into()));
                 s.screen_text.note = Some(Ok("Screenshot saved".into()));
+            }),
+            ("markup", |s| mark_up(s, &[
+                Mark::Box([396.0, 238.0], [492.0, 278.0]),
+                Mark::Blur([208.0, 338.0], [424.0, 370.0]),
+                Mark::Arrow([680.0, 330.0], [506.0, 264.0]),
+                Mark::Text([640.0, 350.0], "Wrong total".into()),
+            ])),
+            ("markup-text", |s| {
+                mark_up(s, &[Mark::Arrow([680.0, 330.0], [506.0, 264.0])]);
+                s.markup_type([640.0, 350.0], &mut rune::Tx::default());
+                s.screen_text.label.replace_text("Wrong to");
             }),
             ("screen-text-qr", |s| {
                 s.mode = Mode::Large;
