@@ -43,7 +43,7 @@ tabs! {
     Pomodoro = 16,
     Calculator = 17,
     Habits = 18,
-    ScreenTime = 27,
+    ScreenTime = 28,
     Stocks = 20,
     Discord = 25,
     Clocks = 21,
