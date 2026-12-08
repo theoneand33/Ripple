@@ -132,6 +132,15 @@ fn island_spec() -> AppSpec<Island> {
                 let hours = (0..24).map(|i| net::Hour { at: 1_767_261_600 + i * 3600, code: Some([3, 61, 61, 2, 0, 0][i as usize % 6]), temp: 12 - (i as i32 - 6).abs() / 2 }).collect();
                 s.weather = net::Weather { temp: Some(12), code: Some(3), hours, days: vec![day((2026, 1, 2), 3, 13, 4), day((2026, 1, 3), 61, 9, 5), day((2026, 1, 4), 0, 15, 6), day((2026, 1, 5), 71, 2, -3), day((2026, 1, 6), 95, 11, 7)], sun: None, precip: None };
             }),
+            ("weather-cities", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Weather;
+                s.cfg.locations = ["Paris", "San Francisco, CA, USA", "Tokyo"].map(Into::into).into();
+                s.cfg.location = "Tokyo".into();
+                let hours = (0..24).map(|i| net::Hour { at: 1_767_261_600 + i * 3600, code: Some([3, 61, 61, 2, 0, 0][i as usize % 6]), temp: 12 - (i as i32 - 6).abs() / 2 }).collect();
+                let days = (2..7).map(|d| net::Day { date: (2026, 1, d), code: Some(3), high: 8 + d as i32, low: 2 }).collect();
+                s.weather = net::Weather { temp: Some(9), code: Some(0), hours, days, sun: None, precip: None };
+            }),
             ("search", |s| { s.mode = Mode::Large; s.tab = Tab::Search }),
             ("search-results", |s| {
                 s.mode = Mode::Large;
@@ -696,6 +705,11 @@ fn settings_spec() -> AppSpec<Settings> {
             ("search", |s| s.query.replace_text("alert")),
             ("panel-stocks", |s| s.page = Page::Tab(Tab::Stocks)),
             ("panel-discord", |s| s.page = Page::Tab(Tab::Discord)),
+            ("panel-weather", |s| {
+                s.page = Page::Tab(Tab::Weather);
+                s.cfg.locations = ["Paris", "San Francisco, CA, USA", "Tokyo"].map(Into::into).into();
+                s.cfg.location = "Tokyo".into();
+            }),
             ("panel-ai", |s| s.page = Page::Tab(Tab::Assistant)),
             ("panel-pomodoro", |s| s.page = Page::Tab(Tab::Pomodoro)),
             ("panel-pomodoro-long-break", |s| { s.page = Page::Tab(Tab::Pomodoro); s.cfg.pomodoro_long_break = 15 }),

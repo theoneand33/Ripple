@@ -454,7 +454,7 @@ pub struct Island {
     /// Reminders waiting for the Island to show them.
     reminders: Reminders,
     /// The hour of rain or snow already alerted (Unix seconds).
-    rain_alerted: Option<i64>,
+    rain_alerted: std::collections::HashMap<String, i64>,
     /// Seconds until each break reminder (eye, hourly), counted only while no app is full screen.
     break_left: [Option<f64>; 2],
     /// The clock at the last count.
@@ -618,7 +618,7 @@ impl Island {
             reminder_code: None,
             reminders: Reminders::default(),
             water_mark: None,
-            rain_alerted: None,
+            rain_alerted: Default::default(),
             break_left: [None; 2],
             break_tick: 0.0,
             capture_queue: Vec::new(),
@@ -1348,11 +1348,7 @@ impl Island {
         }
         let size = self.screen().size;
         if old.display != self.cfg.display || Placement::of(&old, size) != Placement::of(&self.cfg, size) { self.place_window() }
-        if (old.location != self.cfg.location || old.weather_unit != self.cfg.weather_unit)
-            && let Some(kick) = &self.weather_kick
-        {
-            let _ = kick.send(());
-        }
+        if old.location != self.cfg.location { self.location_changed() } else if old.weather_unit != self.cfg.weather_unit { self.refresh_weather() }
         if old.bg_image != self.cfg.bg_image { self.load_background() }
         if old.hour12 != self.cfg.hour12 { self.set_clock() }
         if old.hide_from_capture != self.cfg.hide_from_capture && let Some(w) = self.passthrough.window() { platform::hide_from_capture(w, self.cfg.hide_from_capture) }
@@ -1373,6 +1369,20 @@ impl Island {
         if rune::is_headless() { return f(&mut self.cfg) }
         self.cfg = self.store.update(f);
         if let Some(settings) = &self.settings_app { settings.update(|s, _| s.refresh()) }
+    }
+
+    /// Another city's weather is asked for. The old one's goes at once, so nothing (the Overview,
+    /// the rain alert, the sun's themes) reads it as the new city's.
+    pub fn location_changed(&mut self) {
+        self.weather = Weather::default();
+        self.refresh_weather();
+    }
+
+    fn refresh_weather(&self) { if let Some(kick) = &self.weather_kick { let _ = kick.send(()); } }
+
+    /// Takes on `weather` fetched for `location`, unless another city was picked meanwhile. True when it changed.
+    fn set_weather(&mut self, location: &str, weather: Weather) -> bool {
+        self.cfg.location == location && self.weather != weather && { self.weather = weather; true }
     }
 
     fn load_background(&mut self) {
@@ -1503,8 +1513,8 @@ impl Island {
         // `rain_alerted` stays through a pause in the rain: `rain_due` lets only rain 3 hours away from it alert again.
         let Some((at, _)) = self.weather.precip else { return };
         if !self.cfg.rain_alerts || !self.may_remind() { return }
-        if !rain_due(at, crate::date::now_secs(), self.rain_alerted) { return }
-        self.rain_alerted = Some(at);
+        if !rain_due(at, crate::date::now_secs(), self.rain_alerted.get(&self.cfg.location).copied()) { return }
+        self.rain_alerted.insert(self.cfg.location.clone(), at);
         self.remind(self.precip_label(), now);
     }
 
@@ -2051,19 +2061,12 @@ impl Island {
         let (kick, kicked) = std::sync::mpsc::channel();
         self.weather_kick = Some(kick);
         let store = self.store.clone();
-        // The location the weather last came for.
-        let mut found = String::new();
         std::thread::spawn(move || loop {
             let cfg = store.get();
             // No location: clear the weather so no icon shows and no request is sent.
-            let w = if cfg.location.trim().is_empty() { Some(Weather::default()) } else { crate::net::weather(&cfg.location, cfg.weather_unit.id()) };
-            match w {
-                Some(w) => { found = cfg.location.clone(); me.update_if(move |s, _| s.weather != w && { s.weather = w; true }) }
-                // A new place not found: the sun times are the old place's, so the themes stop following them.
-                // A failed refresh for the same place keeps them.
-                None if cfg.location != found => me.update(|s, _| s.weather.sun = None),
-                None => {}
-            }
+            let w = if cfg.location.is_empty() { Some(Weather::default()) } else { crate::net::weather(&cfg.location, cfg.weather_unit.id()) };
+            // A failed refresh keeps the last weather, which is this city's: a new city starts with none.
+            if let Some(w) = w { me.update_if(move |s, _| s.set_weather(&cfg.location, w)) }
             if kicked.recv_timeout(std::time::Duration::from_secs(600)) == Err(std::sync::mpsc::RecvTimeoutError::Disconnected) { break }
         });
     }
@@ -2758,6 +2761,22 @@ mod tests {
         assert!(hour_turned(&mut last, (100, 16)), "the next hour reminds");
         assert!(hour_turned(&mut last, (101, 16)), "a new day reminds");
         assert_eq!(last, Some((101, 16)));
+    }
+
+    #[test]
+    fn switching_city_drops_the_old_citys_weather_even_when_it_answers_late() {
+        let cfg = Config { location: "Paris".into(), locations: vec!["Paris".into(), "Tokyo".into()], ..Config::default() };
+        let mut s = Island::new(Store::memory(cfg), Vec::new());
+        let (kick, asked) = std::sync::mpsc::channel();
+        s.weather_kick = Some(kick);
+        let weather = |temp| Weather { temp: Some(temp), sun: Some((0, 1)), ..Weather::default() };
+        assert!(s.set_weather("Paris", weather(12)));
+        s.weather_pick("Paris");
+        assert!(s.weather == weather(12) && asked.try_recv().is_err(), "the city already shown");
+        s.weather_pick("Tokyo");
+        assert!(s.cfg.location == "Tokyo" && s.weather == Weather::default() && asked.try_recv().is_ok());
+        assert!(!s.set_weather("Paris", weather(13)) && s.weather == Weather::default(), "Paris answers after the switch");
+        assert!(s.set_weather("Tokyo", weather(9)) && s.weather == weather(9));
     }
 
     #[test]
