@@ -51,6 +51,7 @@ pub use stremflix::Stremflix;
 pub use sync::{SyncState, Syncs};
 pub use t3::T3;
 pub use tasks::{TaskDraft, Tasks, start_edit};
+pub use weather::RainMap;
 
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, el, icon, row, text, text_input};
 
@@ -205,6 +206,7 @@ fn load(s: &mut Island, tab: Tab) {
         Tab::Calculator => s.rates_load(),
         Tab::Stocks => s.stocks_load(),
         Tab::Clocks => s.clocks_load(),
+        Tab::Weather => s.rain.close(),
         Tab::Controls => s.controls_load(),
         Tab::Notes => s.nextcloud_sync(Kind::Notes),
         Tab::Tasks => tasks::entered(s),
@@ -226,6 +228,7 @@ pub fn each_second(s: &mut Island, now: f64) -> bool {
     let agents = s.agents_poll(now);
     if waited(&mut s.stocks.reload_in) && shows(s, Tab::Stocks) { s.stocks_load() }
     if waited(&mut s.contributions.reload_in) && shows_widget(s, Widget::Contributions) { s.contributions_load() }
+    s.rain_tick();
     let clocks = s.pomodoro.tick_all(crate::date::wall());
     if s.chime_due() && !rune::is_headless() { std::thread::spawn(crate::sound::play_chime); }
     clocks | plugins | agents
@@ -234,11 +237,11 @@ pub fn each_second(s: &mut Island, now: f64) -> bool {
 /// Before every frame, from `Island::poll`.
 pub fn poll(s: &mut Island, now: f64, tx: &mut Tx) -> bool {
     if shows(s, Tab::Search) { s.search_poll() }
-    plugins::poll(s, tx) | s.clipboard_poll(now, tx) | tasks::tick_due(s, now, tx)
+    plugins::poll(s, tx) | s.clipboard_poll(now, tx) | tasks::tick_due(s, now, tx) | s.rain_poll(now)
 }
 
 /// The next time a tab needs a poll.
-pub fn deadline(s: &Island) -> Option<f64> { [s.clipboard.copied.map(|c| c.1), tasks::tick_deadline(s)].into_iter().flatten().reduce(f64::min) }
+pub fn deadline(s: &Island) -> Option<f64> { [s.clipboard.copied.map(|c| c.1), tasks::tick_deadline(s), s.rain.next_at].into_iter().flatten().reduce(f64::min) }
 
 /// Picks up a settings change another window made, for the tab showing.
 pub fn reloaded(s: &mut Island, old: &Config) {

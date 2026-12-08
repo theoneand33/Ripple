@@ -32,6 +32,7 @@ mod plugins;
 #[cfg(target_os = "linux")]
 mod portal;
 mod qr;
+mod rainmap;
 mod recur;
 mod reminders;
 mod settings;
@@ -101,6 +102,13 @@ fn start_tray(island: Host) {
     }
 }
 
+/// The Weather tab with its rain map open, loading or failed.
+fn rain_map(s: &mut Island, error: Option<&str>) {
+    (s.mode, s.tab, s.cfg.location) = (Mode::Large, Tab::Weather, "Paris".into());
+    (s.weather.temp, s.weather.code) = (Some(12), Some(61));
+    (s.rain.open, s.rain.place, s.rain.frames) = (true, "Paris".into(), error.map(|e| Err(e.into())));
+}
+
 fn island_spec() -> AppSpec<Island> {
     AppSpec {
         min_size: Some((0.0, 0.0)),
@@ -132,6 +140,20 @@ fn island_spec() -> AppSpec<Island> {
                 let hours = (0..24).map(|i| net::Hour { at: 1_767_261_600 + i * 3600, code: Some([3, 61, 61, 2, 0, 0][i as usize % 6]), temp: 12 - (i as i32 - 6).abs() / 2 }).collect();
                 s.weather = net::Weather { temp: Some(12), code: Some(3), hours, days: vec![day((2026, 1, 2), 3, 13, 4), day((2026, 1, 3), 61, 9, 5), day((2026, 1, 4), 0, 15, 6), day((2026, 1, 5), 71, 2, -3), day((2026, 1, 6), 95, 11, 7)], sun: None, precip: None };
             }),
+            ("weather-map", |s| {
+                rain_map(s, None);
+                // A grey map with two showers on it: the real one comes from the network.
+                let (w, h) = rainmap::SIZE;
+                let frame = |i: i64| {
+                    let shower = |x: u32, y: u32| [(120.0 + 12.0 * i as f32, 130.0, 50.0), (300.0 + 12.0 * i as f32, 70.0, 34.0)].iter().any(|(cx, cy, r)| (x as f32 - cx).hypot(y as f32 - cy) < *r);
+                    let pixels = (0..w * h).flat_map(|p| if shower(p % w, p / w) { [0, 119, 187, 255] } else if p % w % 64 == 0 || p / w % 64 == 0 { [90, 90, 90, 255] } else { [44, 44, 44, 255] }).collect();
+                    rainmap::Frame { at: 1_767_257_000 + i * 600, image: rune::Pixels::from_rgba(w, h, pixels) }
+                };
+                s.rain.frames = Some(Ok((0..7).map(frame).collect()));
+                s.rain.frame = 4;
+            }),
+            ("weather-map-loading", |s| rain_map(s, None)),
+            ("weather-map-no-radar", |s| rain_map(s, Some("No weather radar covers this place"))),
             ("search", |s| { s.mode = Mode::Large; s.tab = Tab::Search }),
             ("search-results", |s| {
                 s.mode = Mode::Large;

@@ -43,6 +43,7 @@ icons! {
         COPY = Copy,
         SCAN_TEXT = ScanText,
         CLOCK = Clock,
+        MAP = Map,
         MOON = Moon,
         SUNRISE = Sunrise,
         SUNSET = Sunset,

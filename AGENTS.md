@@ -34,6 +34,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/portal.rs` | xdg-desktop-portal's Screenshot interface (Linux), which `pick.rs` and `shot.rs` share |
 | `src/pick.rs` | Screen sampling: the colour of a clicked pixel, per OS |
 | `src/qr.rs` | QR codes in a captured image, and which of them are web links |
+| `src/rainmap.rs` | Weather's rain map: RainViewer's radar over OpenStreetMap tiles, as pictures around a place, and the tile cache |
 | `src/platform.rs` | Displays, click-through around the Island (X11 input shape), focus hand-back |
 | `src/mac.rs` | macOS pieces Rune lacks: the notch window frame, screen-capture sharing, the frontmost app, file drags, download progress |
 | `src/calc.rs` | Calculator sums, unit and currency conversions, and the exchange rates they use |

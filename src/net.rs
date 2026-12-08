@@ -63,30 +63,33 @@ pub struct Day {
     pub low: i32,
 }
 
+/// Open-Meteo's place search.
+pub const GEOCODING: &str = "https://geocoding-api.open-meteo.com";
+
 /// The current weather from Open-Meteo, which needs no API key.
 pub fn weather(location: &str, unit: &str) -> Option<Weather> {
-    weather_from("https://geocoding-api.open-meteo.com", "https://api.open-meteo.com", location, unit, crate::date::now_secs())
+    weather_from(GEOCODING, "https://api.open-meteo.com", location, unit, crate::date::now_secs())
 }
 
-fn get_json(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Option<Value> {
+pub fn get_json(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Option<Value> {
     let mut res = req.call().ok()?;
     if !res.status().is_success() { return None }
     Some(read_json(&mut res)).filter(|v| !v.is_null())
 }
 
-/// `location` is `lat,lon` or a place name; only the part before a comma is looked up
-/// ("Paris, France" finds Paris), as Open-Meteo's search takes one name.
-fn weather_from(geocoding: &str, forecast: &str, location: &str, unit: &str, now: i64) -> Option<Weather> {
+/// A location's latitude and longitude: `lat,lon` as they are, or a place name's, of which only the
+/// part before a comma is looked up ("Paris, France" finds Paris), as Open-Meteo's search takes one name.
+pub fn place(geocoding: &str, location: &str) -> Option<(f64, f64)> {
     let coords = location.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?)));
-    let (lat, lon) = match coords {
-        Some(c) => c,
-        None => {
-            let name = location.split(',').next().unwrap_or(location).trim();
-            let found = get_json(agent().get(format!("{geocoding}/v1/search")).query("name", name).query("count", "1"))?;
-            let place = &found["results"][0];
-            (place["latitude"].as_f64()?, place["longitude"].as_f64()?)
-        }
-    };
+    if coords.is_some() { return coords }
+    let name = location.split(',').next().unwrap_or(location).trim();
+    let found = get_json(agent().get(format!("{geocoding}/v1/search")).query("name", name).query("count", "1"))?;
+    let place = &found["results"][0];
+    Some((place["latitude"].as_f64()?, place["longitude"].as_f64()?))
+}
+
+fn weather_from(geocoding: &str, forecast: &str, location: &str, unit: &str, now: i64) -> Option<Weather> {
+    let (lat, lon) = place(geocoding, location)?;
     let data = get_json(agent().get(format!("{forecast}/v1/forecast"))
         .query("latitude", lat.to_string()).query("longitude", lon.to_string())
         .query("current", "temperature_2m,weather_code")
@@ -193,7 +196,7 @@ pub struct City {
     pub sun: Option<(i64, i64)>,
 }
 
-pub fn city(name: &str) -> Option<City> { city_from("https://geocoding-api.open-meteo.com", "https://api.open-meteo.com", name) }
+pub fn city(name: &str) -> Option<City> { city_from(GEOCODING, "https://api.open-meteo.com", name) }
 
 fn city_from(geocoding: &str, forecast: &str, name: &str) -> Option<City> {
     let found = get_json(agent().get(format!("{geocoding}/v1/search")).query("name", name.split(',').next().unwrap_or(name).trim()).query("count", "1"))?;
