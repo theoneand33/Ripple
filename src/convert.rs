@@ -76,8 +76,8 @@ pub fn targets(path: &Path) -> impl Iterator<Item = &'static Format> {
 pub fn convert(src: &Path, format: &Format, out: &Path) -> io::Result<()> {
     match format.encoder {
         // Ogg files keep their tags on the audio stream, not the file: both are read.
-        Encoder::Audio(args) => ffmpeg(src, &[&["-map", "0:a:0", "-map_metadata", "0", "-map_metadata:g", "0:s:a:0"], args].concat(), out),
-        Encoder::Video(args) => ffmpeg(src, args, out),
+        Encoder::Audio(args) => ffmpeg(src, &[&["-map", "0:a:0", "-map_metadata", "0", "-map_metadata:g", "0:s:a:0"], args].concat(), out, "sound"),
+        Encoder::Video(args) => ffmpeg(src, args, out, "picture"),
         _ => image(src, &format.encoder, out).map_err(io::Error::other),
     }
 }
@@ -136,7 +136,8 @@ fn on_white(img: DynamicImage) -> DynamicImage {
 /// Where `ffmpeg` may be. An app opened from Finder doesn't have the Homebrew or MacPorts folders on its PATH.
 const FFMPEG: &[&str] = if cfg!(target_os = "macos") { &["ffmpeg", "/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/local/bin/ffmpeg"] } else { &["ffmpeg"] };
 
-fn ffmpeg(src: &Path, args: &[&str], out: &Path) -> io::Result<()> {
+/// `needs` names the track `args` can't do without.
+fn ffmpeg(src: &Path, args: &[&str], out: &Path, needs: &str) -> io::Result<()> {
     // `file:` keeps a name with a colon from being read as a protocol.
     let url = |p: &Path| { let mut u = std::ffi::OsString::from("file:"); u.push(p); u };
     let run = |program: &&str| system::command(program).args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(url(src)).args(args).arg(url(out))
@@ -145,7 +146,7 @@ fn ffmpeg(src: &Path, args: &[&str], out: &Path) -> io::Result<()> {
         .unwrap_or_else(|| Err(io::Error::new(io::ErrorKind::NotFound, "Install ffmpeg to convert audio and video")))?;
     if done.status.success() { return Ok(()) }
     let log = String::from_utf8_lossy(&done.stderr);
-    if log.contains("matches no streams") { return Err(io::Error::other("The file has no sound or picture to convert")) }
+    if log.contains("matches no streams") { return Err(io::Error::other(format!("The file has no {needs} to convert"))) }
     // The first line is the cause; the rest follow from it.
     Err(io::Error::other(format!("ffmpeg: {}", log.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it failed"))))
 }
@@ -256,7 +257,8 @@ mod tests {
         let silent = dir.join("silent.mkv");
         assert!(system::command("ffmpeg").args(["-loglevel", "error", "-f", "lavfi", "-i", "testsrc=d=1:s=160x90"]).arg(&silent).status().unwrap().success());
         for format in &VIDEO[..3] { convert(&silent, format, &dir.join(format!("silent.{}", format.ext()))).unwrap_or_else(|e| panic!("silent {}: {e}", format.label)) }
-        assert_eq!(convert(&silent, &MP3, &dir.join("silent.mp3")).unwrap_err().to_string(), "The file has no sound or picture to convert");
+        assert_eq!(convert(&silent, &MP3, &dir.join("silent.mp3")).unwrap_err().to_string(), "The file has no sound to convert");
+        assert_eq!(convert(&opus, VIDEO[0], &dir.join("song.mp4")).unwrap_err().to_string(), "The file has no picture to convert");
         std::fs::write(dir.join("bad.mp4"), "not a video").unwrap();
         assert!(convert(&dir.join("bad.mp4"), &MP3, &dir.join("bad.mp3")).unwrap_err().to_string().starts_with("ffmpeg: "));
         std::fs::remove_dir_all(&dir).unwrap();
