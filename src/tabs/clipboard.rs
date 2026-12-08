@@ -218,9 +218,8 @@ impl Island {
     }
 
     fn clipboard_read(&mut self, content: &ClipboardContent) {
-        if self.clipboard.last_read.as_ref() == Some(content) { return }
+        if self.clipboard.own_paste(content) || self.clipboard.last_read.as_ref() == Some(content) { return }
         self.clipboard.last_read = Some(content.clone());
-        if std::mem::take(&mut self.clipboard.pasted).iter().any(|c| c.is_in(content)) { return }
         // A copy from a spreadsheet or browser can carry both; the text goes on top.
         if let Some(image) = content.image() { self.clipboard_image(image.clone()); }
         self.clipboard.push(Content::Text(content.text().to_string()));
@@ -378,6 +377,13 @@ impl Clipboard {
         // A tool's error was about the text before.
         (self.copied, self.tool_error) = (None, None);
         true
+    }
+
+    /// Whether the first read after a paste finds what it left there: known, so not recorded again.
+    fn own_paste(&mut self, content: &ClipboardContent) -> bool {
+        let own = std::mem::take(&mut self.pasted).iter().any(|c| c.is_in(content));
+        if own { self.last_read = Some(content.clone()) }
+        own
     }
 
     /// Picks an item to paste after those picked before, or takes it out again.
