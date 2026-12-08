@@ -606,6 +606,7 @@ mod tests {
 
     #[test]
     fn with_no_window_there_is_nothing_to_paste_into() {
-        assert_eq!(Target::of(None).err().as_deref(), Some("No window to paste into"));
+        let why = if possible() { "No window to paste into" } else { "Press Ctrl+V to paste" };
+        assert_eq!(Target::of(None).err().as_deref(), Some(why));
     }
 }

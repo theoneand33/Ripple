@@ -632,7 +632,8 @@ mod tests {
         let mut s = island(&["b", "a"]);
         s.press_clip(1, &mut Tx::default());
         assert_eq!(s.clipboard.copied.map(|c| c.0), Some(1));
-        assert_eq!((s.clipboard.note.as_deref(), s.mode), (Some("Copied. No window to paste into"), crate::island::Mode::Large));
+        let why = crate::paste::Target::of(None).err().unwrap();
+        assert_eq!((s.clipboard.note.clone(), s.mode), (Some(format!("Copied. {why}")), crate::island::Mode::Large));
         s.copy_clip(0, &mut Tx::default());
         assert_eq!(s.clipboard.note, None);
     }
