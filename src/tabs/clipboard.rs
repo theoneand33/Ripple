@@ -1,18 +1,20 @@
-//! Clipboard: the last 50 texts and 10 images copied anywhere, newest first, each one copyable
-//! again. Pinned items stay on top and are kept across restarts; pinned images are saved as PNG
+//! Clipboard: the last 50 texts and 10 images copied anywhere, newest first. A click on one pastes
+//! it into the window used before the Island (`paste`), or copies it where that can't be; several
+//! can be picked and pasted in order. Pinned items stay on top and are kept across restarts; pinned images are saved as PNG
 //! files in a `clipboard` folder beside prefs.json. Text tools turn the newest copied text into
 //! another form (case, Base64, JSON, URL encoding, a JWT's claims, a Unix time) and copy that.
 
 use rune::{ClipboardContent, ClipboardImage, Color, El, Image, SurfaceFit, TextEdit, Transition, Tx, col, el, row, text};
 
-use super::{Scrolls, empty, field, pill, tool};
+use super::{Scrolls, button, empty, field, pill, tool};
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use crate::config::{Config, Pin};
+use crate::config::{Config, Pin, Tab};
 use crate::icons;
 use crate::island::Island;
+use crate::paste;
 
 const TEXTS: usize = 50;
 const IMAGES: usize = 10;
@@ -30,6 +32,31 @@ impl PartialEq for Content {
             (Content::Text(a), Content::Text(b)) => a == b,
             (Content::Image(a, _), Content::Image(b, _)) => a == b,
             _ => false,
+        }
+    }
+}
+
+impl Content {
+    fn to_clipboard(&self) -> ClipboardContent {
+        match self {
+            Content::Text(t) => ClipboardContent::new(t.clone()),
+            Content::Image(image, _) => ClipboardContent::default().with_image(image.clone()),
+        }
+    }
+
+    /// `read` is this, read back. An image comes back from Windows encoded anew, so its size stands for it.
+    fn is_in(&self, read: &ClipboardContent) -> bool {
+        match self {
+            Content::Text(t) => read.text() == t,
+            Content::Image(image, _) => read.image().is_some_and(|i| i.size() == image.size()),
+        }
+    }
+
+    /// For a screen reader.
+    fn name(&self) -> String {
+        match self {
+            Content::Text(t) => super::clip(t, 200),
+            Content::Image(image, _) => format!("image, {} × {}", image.size().0, image.size().1),
         }
     }
 }
@@ -57,6 +84,18 @@ pub struct Clipboard {
     pub tools: bool,
     /// Why the last text tool couldn't run.
     pub tool_error: Option<String>,
+    /// A press on a row picks it for pasting in order.
+    pub ordering: bool,
+    /// The items picked, in the order to paste them.
+    picks: Vec<Content>,
+    /// Why the last press only copied, or where a paste in order stopped.
+    pub note: Option<String>,
+    /// A paste runs: the clipboard changes by Ripple's own hand, so it isn't read.
+    pasting: bool,
+    /// What the last paste put on the clipboard: reading it back doesn't reorder the history.
+    pasted: Vec<Content>,
+    /// When to look again which window has focus, while the tab shows.
+    next_follow: f64,
 }
 
 type TextTool = fn(&str) -> Result<String, String>;
@@ -162,20 +201,29 @@ fn load_image(dir: &Path, name: &str) -> Option<ClipboardImage> {
 impl Island {
     /// Reads the clipboard every 2 s, and ends the "Copied" label.
     pub fn clipboard_poll(&mut self, now: f64, tx: &mut Tx) -> bool {
-        if now >= self.clipboard.next_read && !rune::is_headless() {
+        // A click pastes into the window focused then, not when the pointer came.
+        if now >= self.clipboard.next_follow && super::shows(self, Tab::Clipboard) && paste::possible() && !rune::is_headless() {
+            self.clipboard.next_follow = now + 0.25;
+            tx.wake_at(self.clipboard.next_follow);
+            self.follow_prior();
+        }
+        if now >= self.clipboard.next_read && !self.clipboard.pasting && !rune::is_headless() {
             self.clipboard.next_read = now + 2.0;
             tx.wake_at(self.clipboard.next_read);
-            // A copy from a spreadsheet or browser can carry both; the text goes on top.
-            tx.read_clipboard(|s: &mut Island, content, _| {
-                if s.clipboard.last_read.as_ref() == Some(content) { return }
-                s.clipboard.last_read = Some(content.clone());
-                if let Some(image) = content.image() { s.clipboard_image(image.clone()); }
-                s.clipboard.push(Content::Text(content.text().to_string()));
-            });
+            tx.read_clipboard(|s: &mut Island, content, _| s.clipboard_read(content));
         }
         let ended = self.clipboard.copied.is_some_and(|c| now >= c.1);
         if ended { self.clipboard.copied = None }
         ended
+    }
+
+    fn clipboard_read(&mut self, content: &ClipboardContent) {
+        if self.clipboard.last_read.as_ref() == Some(content) { return }
+        self.clipboard.last_read = Some(content.clone());
+        if std::mem::take(&mut self.clipboard.pasted).iter().any(|c| c.is_in(content)) { return }
+        // A copy from a spreadsheet or browser can carry both; the text goes on top.
+        if let Some(image) = content.image() { self.clipboard_image(image.clone()); }
+        self.clipboard.push(Content::Text(content.text().to_string()));
     }
 
     /// Adds a copied image, decoding it only when it is new.
@@ -183,6 +231,65 @@ impl Island {
         let known = self.clipboard.items.iter().any(|c| matches!(&c.content, Content::Image(i, _) if *i == image));
         let pixels = if known { None } else { self.images.as_ref().map(|cache| cache.load(image.png().to_vec())) };
         self.clipboard.push(Content::Image(image, pixels))
+    }
+
+    fn copy_clip(&mut self, i: usize, tx: &mut Tx) {
+        let Some(clip) = self.clipboard.items.get(i) else { return };
+        tx.copy_rich(clip.content.to_clipboard());
+        (self.clipboard.copied, self.clipboard.note) = (Some((i, tx.clock() + 2.0)), None);
+    }
+
+    /// A press on a row: picks it while ordering, else pastes it, or copies it and says why.
+    fn press_clip(&mut self, i: usize, tx: &mut Tx) {
+        if self.clipboard.ordering { return self.clipboard.pick(i) }
+        let Some(clip) = self.clipboard.items.get(i) else { return };
+        if let Err(why) = self.paste_clips(vec![clip.content.clone()], tx) {
+            self.copy_clip(i, tx);
+            self.clipboard.note = Some(format!("Copied. {why}"));
+        }
+    }
+
+    fn paste_picks(&mut self, tx: &mut Tx) {
+        if let Err(why) = self.paste_clips(self.clipboard.picks.clone(), tx) { self.clipboard.note = Some(format!("Nothing pasted. {why}")) }
+    }
+
+    /// Closes the Island and pastes `clips` into the window used before it, off the UI thread.
+    /// An error is what to tell the user: nothing was done.
+    fn paste_clips(&mut self, clips: Vec<Content>, tx: &mut Tx) -> Result<(), String> {
+        if self.clipboard.pasting || clips.is_empty() { return Ok(()) }
+        let target = paste::Target::of(self.prior())?;
+        let me = self.me.clone().ok_or("No window to paste into")?;
+        (self.clipboard.pasting, self.clipboard.note) = (true, None);
+        self.close(tx);
+        std::thread::spawn(move || {
+            let items: Vec<ClipboardContent> = clips.iter().map(Content::to_clipboard).collect();
+            let outcome = target.paste(&items);
+            me.update(move |s, tx| s.paste_ended(clips, outcome, target.keys(), tx));
+        });
+        Ok(())
+    }
+
+    /// What couldn't be pasted is said on the tab, and by an alert while the Island is closed.
+    fn paste_ended(&mut self, clips: Vec<Content>, outcome: paste::Outcome, keys: &str, tx: &mut Tx) {
+        let c = &mut self.clipboard;
+        let (done, all) = (outcome.pasted, clips.len());
+        // Those pasted are done with; the rest stay picked, to go on from there.
+        c.picks.retain(|p| !clips[..done].contains(p));
+        c.ordering &= !c.picks.is_empty();
+        (c.pasting, c.pasted, c.next_read) = (false, clips, 0.0);
+        tx.wake_at(tx.clock());
+        let Some(stop) = outcome.stopped else { return };
+        let copied = !matches!(stop, paste::Stop::Replaced | paste::Stop::Clipboard);
+        let (note, alert) = match all {
+            1 if copied => (format!("Copied. Press {keys} to paste"), "Copied only"),
+            1 => (format!("Not pasted: {}", stop.reason()), "Not pasted"),
+            _ => (format!("Pasted {done} of {all}, then {}{}", stop.reason(), if copied { ". The next one is copied" } else { "" }), "Paste stopped"),
+        };
+        c.note = Some(note);
+        if !self.large_open() {
+            self.show_reminder(crate::reminders::Alert { tab: Some(Tab::Clipboard), ..crate::reminders::Alert::new(alert.into(), None) }, tx.clock());
+            tx.animated();
+        }
     }
 
     /// Runs a text tool on the newest copied text (`Clipboard::tool_source`), then copies its answer.
@@ -266,9 +373,20 @@ impl Clipboard {
             *n += 1;
             *n <= if matches!(c.content, Content::Text(_)) { TEXTS } else { IMAGES }
         });
+        let items = &self.items;
+        self.picks.retain(|p| items.iter().any(|c| c.content == *p));
         // A tool's error was about the text before.
         (self.copied, self.tool_error) = (None, None);
         true
+    }
+
+    /// Picks an item to paste after those picked before, or takes it out again.
+    pub fn pick(&mut self, i: usize) {
+        let Some(clip) = self.items.get(i) else { return };
+        match self.picks.iter().position(|p| *p == clip.content) {
+            Some(at) => { self.picks.remove(at); }
+            None => self.picks.push(clip.content.clone()),
+        }
     }
 
     /// Pins an item at the end of the pinned ones, or unpins it to the top of the rest.
@@ -314,49 +432,56 @@ pub fn view(s: &Island) -> El {
     let listed = s.clipboard.listed();
     if s.clipboard.items.is_empty() { list = list.child(empty(s, "Clipboard is empty")) }
     else if listed.is_empty() { list = list.child(empty(s, "No matches")) }
+    let pastes = paste::possible() && s.prior().is_some();
     for i in listed {
         let clip = &s.clipboard.items[i];
         let copied = s.clipboard.copied.is_some_and(|c| c.0 == i);
-        let content = clip.content.clone();
         let copy = el().key("copy").role("button").label("Copy").focusable(true)
             .px(10.0).h(24.0).center().radius(s.cfg.radius(12.0))
             .fill(if copied { Color { r: 0.03, g: 0.57, b: 0.1, a: 0.4 } } else { Color::WHITE.alpha(0.15) })
             .hover(fg.alpha(0.1 * fg.a)).press(fg.alpha(0.2 * fg.a))
             .child(text(if copied { "Copied" } else { "Copy" }).key(if copied { "copied" } else { "copy-label" }).font(s.cfg.font(11.0, 500.0)).color(fg).a11y_hidden()
                 .transition(Transition::blur_replace()))
-            .on_press_tx(move |s: &mut Island, tx| {
-                match &content {
-                    Content::Text(t) => tx.copy(t.clone()),
-                    Content::Image(image, _) => tx.copy_rich(ClipboardContent::default().with_image(image.clone())),
-                }
-                s.clipboard.copied = Some((i, tx.clock() + 2.0));
-            });
+            .on_press_tx(move |s: &mut Island, tx| s.copy_clip(i, tx));
         let pin = tool(s, "pin", &icons::STAR, if clip.pinned { "Unpin" } else { "Pin" }).checked(clip.pinned)
             .on_press(move |s: &mut Island| s.toggle_clip_pin(i));
         let pin = if clip.pinned { pin.fill(super::accent::orange().alpha(0.3)) } else { pin };
-        let body = match &clip.content {
-            Content::Text(t) => text(t).font(s.cfg.font(13.0, 400.0).lh(18.0)).color(fg).grow(1.0).min_w(0.0).wrap_anywhere().max_lines(4),
+        let content = match &clip.content {
+            Content::Text(t) => text(t).a11y_hidden().font(s.cfg.font(13.0, 400.0).lh(18.0)).color(fg).grow(1.0).min_w(0.0).wrap_anywhere().max_lines(4),
             Content::Image(image, pixels) => {
                 let (w, h) = image.size();
-                let mut thumb = el().key("thumb").role("img").label(format!("Image, {w} × {h}")).h(64.0).w(96.0).radius(s.cfg.radius(8.0)).fill(fg.alpha(0.06 * fg.a));
+                let mut thumb = el().key("thumb").a11y_hidden().h(64.0).w(96.0).radius(s.cfg.radius(8.0)).fill(fg.alpha(0.06 * fg.a));
                 if let Some(p) = pixels.as_ref().filter(|p| p.is_ready() && p.error().is_none()) { thumb = thumb.pixels_fit(p.pixels(), SurfaceFit::Fit) }
                 row().grow(1.0).min_w(0.0).gap(10.0).center_y().child(thumb)
                     .child(text(format!("{w} × {h}")).font(s.cfg.font(12.0, 500.0).features("'tnum' 1")).color(fg.alpha(0.55 * fg.a)).a11y_hidden())
             }
         };
+        let name = clip.content.name();
+        let mut body = row().key("paste").focusable(true).grow(1.0).min_w(0.0).pl(14.0).pr(10.0).py(10.0).gap(10.0).items_start()
+            .radius(s.cfg.radius(16.0)).hover(fg.alpha(0.07 * fg.a)).press(fg.alpha(0.12 * fg.a))
+            .on_press_tx(move |s: &mut Island, tx| s.press_clip(i, tx));
+        body = if s.clipboard.ordering {
+            let at = s.clipboard.picks.iter().position(|p| *p == clip.content).map(|at| at + 1);
+            body.role("checkbox").checked(at.is_some()).label(at.map_or_else(|| name.clone(), |n| format!("{n}: {name}"))).child(number(s, at))
+        } else { body.role("button").label(format!("{} {name}", if pastes { "Paste" } else { "Copy" })) };
         list = list.child(
-            row().key(format!("clip-{i}")).w_full().px(14.0).py(10.0).gap(8.0).items_start()
+            row().key(format!("clip-{i}")).w_full().items_stretch()
                 .radius(s.cfg.radius(16.0))
                 .fill(super::card(fg))
-                .child(body)
-                .child(pin)
-                .child(copy),
+                .child(body.child(content))
+                .child(row().key("clip-tools").pl(4.0).pr(14.0).py(10.0).gap(8.0).items_start().child(pin).child(copy)),
         );
     }
     let tools = tool(s, "text-tools", &icons::TYPE, "Text tools").checked(s.clipboard.tools).on_press(|s: &mut Island| s.clipboard.tools = !s.clipboard.tools);
+    let order = tool(s, "paste-order", &icons::LIST_ORDERED, "Paste in order").checked(s.clipboard.ordering).on_press(|s: &mut Island| {
+        s.clipboard.ordering = !s.clipboard.ordering;
+        (s.clipboard.picks, s.clipboard.note) = (Vec::new(), None);
+    });
+    let order = if s.clipboard.ordering { order.fill(fg.alpha(0.26 * fg.a)) } else { order };
     let mut root = col().key("clipboard").w_full().h_full().px(14.0).pt(14.0).pb(14.0).gap(10.0)
         .child(row().key("clipboard-search-row").w_full().gap(8.0).center_y()
             .child(field(s, "clipboard-search", &s.clipboard.search, "Search clipboard", |s: &mut Island| &mut s.clipboard.search, |_, _| {}))
+            .children(paste::possible().then_some(order))
             .child(if s.clipboard.tools { tools.fill(fg.alpha(0.26 * fg.a)) } else { tools }));
     if s.clipboard.tools {
         let source = s.clipboard.tool_source().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
@@ -371,13 +496,32 @@ pub fn view(s: &Island) -> El {
             root = root.child(text(e).key("tool-error").role("alert").font(s.cfg.font(12.0, 500.0)).color(super::accent::red()));
         }
     }
+    if s.clipboard.ordering {
+        let n = s.clipboard.picks.len();
+        root = root.child(row().key("order-bar").w_full().gap(10.0).center_y()
+            .child(text("Click items in the order to paste them").font(s.cfg.font(12.0, 500.0)).color(fg.alpha(0.55 * fg.a)).grow(1.0).min_w(0.0).single_line().truncate())
+            .child(button(s, "paste-picks", &if n == 0 { "Paste".into() } else { format!("Paste {n}") }, n > 0).on_press_tx(Island::paste_picks)));
+    }
+    if let Some(note) = &s.clipboard.note {
+        root = root.child(text(note).key("clipboard-note").role("status").font(s.cfg.font(12.0, 500.0)).color(super::accent::orange()).w_full().min_w(0.0).wrap_anywhere().max_lines(3));
+    }
     root
         .child(col().key("clipboard-scroll").w_full().grow(1.0).min_h(0.0).scrolls().scroll_edge_fade(12.0).child(list))
 }
 
+/// An item's place in the order to paste; an empty ring until it is picked.
+fn number(s: &Island, at: Option<usize>) -> El {
+    let fg = s.cfg.text();
+    let badge = el().key("order").size(20.0, 20.0).center().radius(s.cfg.radius(10.0)).a11y_hidden();
+    match at {
+        Some(n) => badge.fill(fg).child(text(n.to_string()).font(s.cfg.font(11.0, 700.0).features("'tnum' 1")).color(s.cfg.bg().alpha(1.0))),
+        None => badge.border(1.5, fg.alpha(0.4 * fg.a)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Clipboard, Content};
+    use super::{Clipboard, Content, Island, Tab, Tx};
 
     fn texts(c: &Clipboard) -> Vec<String> {
         c.items.iter().map(|i| match &i.content { Content::Text(t) => t.clone(), Content::Image(..) => "<image>".into() }).collect()
@@ -452,6 +596,57 @@ mod tests {
         assert_eq!(c.listed(), [0]);
         c.toggle_pin(0);
         assert!(c.pins().is_empty() && texts(&c)[0] == "keep");
+    }
+
+    fn island(texts: &[&str]) -> Island {
+        let mut s = Island::new(crate::config::Store::memory(crate::config::Config { standby: false, ..Default::default() }), Vec::new());
+        for t in texts { s.clipboard.push(Content::Text(t.to_string())); }
+        (s.mode, s.tab) = (crate::island::Mode::Large, Tab::Clipboard);
+        s
+    }
+
+    #[test]
+    fn picks_keep_their_order_and_follow_their_items() {
+        let picks = |s: &Island| s.clipboard.picks.iter().map(Content::name).collect::<Vec<_>>();
+        let mut s = island(&["c", "b", "a"]);
+        s.clipboard.ordering = true;
+        for i in [2, 0, 1] { s.press_clip(i, &mut Tx::default()) }
+        assert_eq!(picks(&s), ["c", "a", "b"]);
+        s.clipboard.push(Content::Text("new".into()));
+        s.press_clip(1, &mut Tx::default());
+        assert_eq!(picks(&s), ["c", "b"], "a moved down one, and a second press takes it out");
+        for i in 0..60 { s.clipboard.push(Content::Text(i.to_string())); }
+        assert!(picks(&s).is_empty(), "gone from the history, gone from the order");
+    }
+
+    #[test]
+    fn with_no_window_to_paste_into_a_press_copies_and_says_so() {
+        let mut s = island(&["b", "a"]);
+        s.press_clip(1, &mut Tx::default());
+        assert_eq!(s.clipboard.copied.map(|c| c.0), Some(1));
+        assert_eq!((s.clipboard.note.as_deref(), s.mode), (Some("Copied. No window to paste into"), crate::island::Mode::Large));
+        s.copy_clip(0, &mut Tx::default());
+        assert_eq!(s.clipboard.note, None);
+    }
+
+    #[test]
+    fn a_stopped_order_keeps_the_rest_and_the_history_as_it_was() {
+        use crate::paste::{Outcome, Stop};
+        let mut s = island(&["c", "b", "a"]);
+        s.clipboard.ordering = true;
+        for i in 0..3 { s.clipboard.pick(i) }
+        let clips = s.clipboard.picks.clone();
+        s.clipboard.pasting = true;
+        s.paste_ended(clips.clone(), Outcome { pasted: 1, stopped: Some(Stop::Focus) }, "Ctrl+V", &mut Tx::default());
+        assert!(s.clipboard.ordering && !s.clipboard.pasting && s.clipboard.picks == clips[1..]);
+        assert_eq!(s.clipboard.note.as_deref(), Some("Pasted 1 of 3, then the window lost focus. The next one is copied"));
+        // Read back, the paste changes nothing; the user's next copy does.
+        s.clipboard_read(&rune::ClipboardContent::new("b"));
+        assert_eq!(texts(&s.clipboard), ["a", "b", "c"]);
+        s.clipboard_read(&rune::ClipboardContent::new("c"));
+        assert_eq!(texts(&s.clipboard), ["c", "a", "b"]);
+        s.paste_ended(clips[1..].to_vec(), Outcome { pasted: 2, stopped: None }, "Ctrl+V", &mut Tx::default());
+        assert!(!s.clipboard.ordering && s.clipboard.picks.is_empty());
     }
 
     #[test]

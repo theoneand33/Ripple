@@ -25,6 +25,7 @@ mod net;
 mod nextcloud;
 mod notify;
 mod ocr;
+mod paste;
 mod paths;
 mod pick;
 mod platform;
@@ -171,6 +172,19 @@ fn island_spec() -> AppSpec<Island> {
                 for t in ["ssh deploy@10.0.0.4", "https://github.com/TopMyster/Ripple"] { s.clipboard.push(tabs::Content::Text(t.into())); }
                 s.clipboard.toggle_pin(0);
                 if let Some(image) = rune::ClipboardImage::from_png(png) { s.clipboard_image(image); }
+            }),
+            ("clipboard-order", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Clipboard;
+                for t in ["12 High Street", "Ada Lovelace", "ada@example.com", "A note that stays"] { s.clipboard.push(tabs::Content::Text(t.into())); }
+                for i in [2, 1, 3] { s.clipboard.pick(i) }
+                s.clipboard.ordering = true;
+            }),
+            ("clipboard-stopped", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Clipboard;
+                for t in ["12 High Street", "Ada Lovelace"] { s.clipboard.push(tabs::Content::Text(t.into())); }
+                s.clipboard.note = Some("Pasted 1 of 3, then the window lost focus. The next one is copied".into());
             }),
             ("tasks", |s| { s.mode = Mode::Large; s.tab = Tab::Tasks }),
             ("tasks-due", |s| {
