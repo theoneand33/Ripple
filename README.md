@@ -89,7 +89,7 @@ Settings open in their own window from the gear button on the Island. Changes ap
 
 Download the latest release for your platform:
 
-- Windows: `.zip`
+- Windows: the `Setup` `.exe`, which installs Ripple for your account and adds it to the Start menu, or the `.zip` to run it without installing
 - macOS: `.dmg` (Intel and Apple Silicon)
 - Linux: `.AppImage` or `.tar.gz`
 
@@ -194,7 +194,7 @@ cargo run -- --window settings --snap settings.png --size 520x1400
 cargo build --release
 ```
 
-The binary is `target/release/ripple` (`ripple.exe` on Windows). CI packages it as a `.dmg`, a `.zip`, an `.AppImage` and a `.tar.gz`; see `.github/workflows/build.yml`.
+The binary is `target/release/ripple` (`ripple.exe` on Windows). CI packages it as a `.dmg`, a Windows setup `.exe` (`assets/windows-setup.iss`), a `.zip`, an `.AppImage` and a `.tar.gz`; see `.github/workflows/build.yml`.
 
 ## Contributing
 
