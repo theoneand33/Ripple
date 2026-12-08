@@ -49,6 +49,7 @@ tabs! {
     Controls = 23,
     Colors = 24,
     ScreenText = 26,
+    Translate = 27,
     Plugins = 15,
     Weather = 19,
 }
@@ -82,6 +83,7 @@ impl Tab {
             Tab::Controls => "Controls",
             Tab::Colors => "Color Picker",
             Tab::ScreenText => "Screen Text",
+            Tab::Translate => "Translate",
         }
     }
 }
@@ -279,6 +281,28 @@ choice! {
     WeatherUnit, default Fahrenheit {
         Fahrenheit = "f", "Fahrenheit (°F)";
         Celsius = "c", "Celsius (°C)";
+    }
+}
+
+choice! {
+    /// A language Translate translates into; its label also names it to the model.
+    Language, default English {
+        Arabic = "ar", "Arabic";
+        Chinese = "zh", "Chinese (Simplified)";
+        Dutch = "nl", "Dutch";
+        English = "en", "English";
+        French = "fr", "French";
+        German = "de", "German";
+        Hindi = "hi", "Hindi";
+        Italian = "it", "Italian";
+        Japanese = "ja", "Japanese";
+        Korean = "ko", "Korean";
+        Polish = "pl", "Polish";
+        Portuguese = "pt", "Portuguese";
+        Russian = "ru", "Russian";
+        Spanish = "es", "Spanish";
+        Turkish = "tr", "Turkish";
+        Ukrainian = "uk", "Ukrainian";
     }
 }
 
@@ -617,6 +641,8 @@ pub struct Config {
     /// The provider's API base, for a server elsewhere; empty means the provider's own `url`.
     pub ai_url: String,
     pub api_key: String,
+    /// Translate: the language texts are translated into.
+    pub translate_to: Language,
     pub t3_devices: Vec<T3Device>,
     /// AI Limits: more Claude Code or Codex config folders, one per account.
     pub agent_dirs: Vec<String>,
@@ -740,6 +766,7 @@ impl Default for Config {
             ai_model: PROVIDERS[0].model.into(),
             ai_url: String::new(),
             api_key: String::new(),
+            translate_to: Language::default(),
             t3_devices: Vec::new(),
             agent_dirs: Vec::new(),
             cliproxy_dir: String::new(),

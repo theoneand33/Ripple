@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod agents;
+mod ai;
 mod bluetooth;
 mod calc;
 mod command;
@@ -99,6 +100,14 @@ fn start_tray(island: Host) {
         Ok(tray) => std::mem::forget(tray),
         Err(e) => eprintln!("Ripple: no tray icon: {e}"),
     }
+}
+
+/// Translate on a German result, for the scenes.
+fn translated(s: &mut Island, text: &str, ended: Option<Result<(), String>>) {
+    (s.mode, s.tab, s.cfg.api_key, s.cfg.translate_to) = (Mode::Large, Tab::Translate, "key".into(), config::Language::German);
+    let source = "Good morning!\n\nThe train leaves at nine.";
+    s.translate.text.replace_text(source);
+    s.translate.result = Some(tabs::Translation { source: source.into(), language: config::Language::German, by: ai::recipient(&s.cfg), text: text.into(), ended, copied: false });
 }
 
 fn island_spec() -> AppSpec<Island> {
@@ -315,6 +324,20 @@ fn island_spec() -> AppSpec<Island> {
                 s.screen_text.result = Some(Ok(String::new()));
             }),
             ("screen-text-download", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText; s.screen_text.step = tabs::ScreenTextStep::Reading(true) }),
+            ("translate", |s| { s.mode = Mode::Large; s.tab = Tab::Translate; s.cfg.api_key = "key".into() }),
+            ("translate-no-key", |s| { s.mode = Mode::Large; s.tab = Tab::Translate; s.translate.text.replace_text("Guten Morgen!") }),
+            ("translate-running", |s| { translated(s, "Guten Morgen!\n\nDer Zug fährt", None) }),
+            ("translate-done", |s| { translated(s, "Guten Morgen!\n\nDer Zug fährt um neun Uhr ab.", Some(Ok(()))) }),
+            // The text, the language and the provider all changed since.
+            ("translate-stale", |s| {
+                translated(s, "Guten Morgen!\n\nDer Zug fährt um neun Uhr ab.", Some(Ok(())));
+                s.translate.text.replace_text("See you tomorrow.");
+                (s.cfg.translate_to, s.cfg.ai_provider) = (config::Language::French, "ollama".into());
+            }),
+            ("translate-error", |s| translated(s, "Guten Morgen!", Some(Err("Error: connection closed".into())))),
+            ("translate-long", |s| { translated(s, "", None); s.translate.result = None; s.translate.text.replace_text(&"The train leaves at nine. ".repeat(250)) }),
+            ("translate-languages", |s| { s.mode = Mode::Large; s.tab = Tab::Translate; s.cfg.api_key = "key".into(); (s.open_select, s.hovered) = (Some("translate-to"), true) }),
+            ("translate-win95", |s| { s.cfg.set_theme("win95"); translated(s, "Guten Morgen!\n\nDer Zug fährt um neun Uhr ab.", Some(Ok(()))) }),
             ("pomodoro", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.left = 18.0 * 60.0 + 42.0; s.pomodoro.rounds = 2 }),
             // Ends on the app clock, which starts near zero in a headless render.
             ("timer", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Timer; s.pomodoro.timer.set(10.0, 0.0); s.pomodoro.timer.left = 4.0 * 60.0 + 12.0 }),
@@ -689,6 +712,7 @@ fn settings_spec() -> AppSpec<Settings> {
             ("panel-stocks", |s| s.page = Page::Tab(Tab::Stocks)),
             ("panel-discord", |s| s.page = Page::Tab(Tab::Discord)),
             ("panel-ai", |s| s.page = Page::Tab(Tab::Assistant)),
+            ("panel-translate", |s| s.page = Page::Tab(Tab::Translate)),
             ("panel-pomodoro", |s| s.page = Page::Tab(Tab::Pomodoro)),
             ("panel-limits", |s| s.page = Page::Tab(Tab::Limits)),
             ("panel-tasks", |s| s.page = Page::Tab(Tab::Tasks)),

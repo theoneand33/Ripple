@@ -175,6 +175,12 @@ impl Settings {
         if let Some(island) = &self.island { island.update(|s, _| s.reload()) }
     }
 
+    /// Turns to a tab's own page.
+    pub fn show_tab(&mut self, tab: Tab) {
+        (self.open, self.page) = (None, Page::Tab(tab));
+        self.query.clear();
+    }
+
     /// Shows the saved settings, the Island's own changes too (the sun's theme, a found device).
     pub fn refresh(&mut self) {
         self.cfg = self.store.get();
@@ -505,7 +511,8 @@ fn sections(tab: Tab) -> &'static [Section] {
         Tab::Overview => &[Section::Weather, Section::Water, Section::Music, Section::Contributions],
         Tab::Weather => &[Section::Weather],
         Tab::Workflows => &[Section::QuickApps, Section::Workflows],
-        Tab::Assistant => &[Section::Ai],
+        // Translate asks the Assistant's provider.
+        Tab::Assistant | Tab::Translate => &[Section::Ai],
         Tab::T3 => &[Section::T3],
         Tab::Limits => &[Section::Limits],
         Tab::Notes => &[Section::Nextcloud(NextcloudList::Notes)],
@@ -768,7 +775,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                         .child(text(name).font(cfg.font(14.0, 500.0)).color(fg).grow(1.0).min_w(0.0).truncate())
                         .child(if has_panel(tab) {
                             IconButton::new(&icons::SETTINGS).label(format!("{} settings", name))
-                                .on_press(move |s: &mut Settings| { s.open = None; s.page = Page::Tab(tab) }).build(k)
+                                .on_press(move |s: &mut Settings| s.show_tab(tab)).build(k)
                         } else { el().size(32.0, 32.0).a11y_hidden() })
                         .child(IconButton::new(if is_default { &icons::STAR_FILLED } else { &icons::STAR }).label(format!("Make {} the default tab", name))
                             .on_press(move |s: &mut Settings| s.save(|c| c.default_tab = tab)).build(k).opacity(if is_default { 1.0 } else { 0.4 }))
