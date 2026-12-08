@@ -1,22 +1,25 @@
 //! Shelf: files dropped on the Island, kept until they are dragged out or removed. A right-click
-//! on a file opens its menu: open, show in folder, rename, compress to .zip, extract a .zip. A
-//! press selects a file (Shift or Ctrl/⌘ adds to the selection) to put in a new folder.
+//! on a file opens its menu: open, show in folder, rename, convert, compress to .zip, extract a
+//! .zip. A press selects a file (Shift or Ctrl/⌘ adds to the selection) to put in a new folder.
 
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use rune::{DragItem, DragOutcome, El, Key, KeyEvent, Mods, PointerPress, TextEdit, Transition, Tx, col, el, icon, row, text, text_input};
-use rune_kit::{MenuItem, context_menu};
+use rune_kit::{MenuEntry, MenuItem, context_menu};
 
 use super::{Undo, accent, tool, undo_button};
 use crate::config::Tab;
+use crate::convert::{self, Format};
 use crate::icons;
 use crate::island::{Island, Mode};
 use crate::system;
 
 /// The `open_select` name while a file's menu is open: its menu hangs outside the Island.
 const MENU: &str = "shelf";
+/// The same, while the menu's Convert To submenu is open too.
+pub const CONVERT: &str = "shelf-convert";
 
 #[derive(Default)]
 pub struct Shelf {
@@ -245,6 +248,17 @@ fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())
 }
 
+/// Converts a file into a new one beside it; never over an existing one.
+fn convert_to(src: &Path, format: &Format) -> io::Result<PathBuf> {
+    let stem = src.file_stem().unwrap_or_default().to_string_lossy();
+    let out = free(src.parent().unwrap_or(Path::new(".")), &stem, &format!(".{}", format.ext()));
+    // Takes the name, so a conversion running beside this one picks another.
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&out)?;
+    // A half-written file is worse than none.
+    if let Err(e) = convert::convert(src, format, &out) { let _ = std::fs::remove_file(&out); return Err(e) }
+    Ok(out)
+}
+
 /// Zips a file or a folder next to itself.
 fn compress(src: &Path) -> io::Result<PathBuf> {
     if src.symlink_metadata()?.file_type().is_symlink() { return Err(io::Error::other("Can't compress a link")) }
@@ -289,7 +303,7 @@ fn extract(src: &Path) -> io::Result<PathBuf> {
 
 /// The file's right-click menu around its tile.
 fn menu(s: &Island, path: &Path, tile: El, layer: &mut Vec<El>) -> El {
-    let point = s.shelf.menu.as_ref().filter(|(p, _)| p == path && s.open_select == Some(MENU)).map(|m| m.1);
+    let point = s.shelf.menu.as_ref().filter(|(p, _)| p == path && matches!(s.open_select, Some(MENU | CONVERT))).map(|m| m.1);
     let act = |f: fn(&mut Island, PathBuf, &mut Tx)| {
         let path = path.to_path_buf();
         move |s: &mut Island, tx: &mut Tx| { close_menu(s); f(s, path.clone(), tx) }
@@ -298,8 +312,21 @@ fn menu(s: &Island, path: &Path, tile: El, layer: &mut Vec<El>) -> El {
         .item(MenuItem::new("Open").on_select_tx(act(|_, p, _| system::open_file(&p))))
         .item(MenuItem::new(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in Folder" }).on_select_tx(act(|_, p, _| system::reveal(&p))))
         .separator()
-        .item(MenuItem::new("Rename…").on_select_tx(act(start_rename)))
-        .item(MenuItem::new("Compress").on_select_tx(act(|s, p, _| job(s, "Compressing…", Vec::new(), move || compress(&p)))));
+        .item(MenuItem::new("Rename…").on_select_tx(act(start_rename)));
+    let formats: Vec<MenuEntry> = convert::targets(path).map(|f| {
+        let path = path.to_path_buf();
+        MenuEntry::item(MenuItem::new(f.label).on_select(move |s: &mut Island| {
+            close_menu(s);
+            let path = path.clone();
+            job(s, "Converting…", Vec::new(), move || convert_to(&path, f));
+        }))
+    }).collect();
+    if !formats.is_empty() {
+        // Rune may report the submenu after the menu has closed, which must not open it again.
+        let show = |s: &mut Island, open: bool| if matches!(s.open_select, Some(MENU | CONVERT)) { s.open_select = Some(if open { CONVERT } else { MENU }) };
+        m = m.item(MenuItem::new("Convert To").submenu(formats, s.open_select == Some(CONVERT)).on_submenu(show).on_select(move |s: &mut Island| show(s, true)));
+    }
+    m = m.item(MenuItem::new("Compress").on_select_tx(act(|s, p, _| job(s, "Compressing…", Vec::new(), move || compress(&p)))));
     if is_zip(path) {
         m = m.item(MenuItem::new("Extract Here").on_select_tx(act(|s, p, _| job(s, "Extracting…", Vec::new(), move || extract(&p)))));
     }
@@ -490,6 +517,23 @@ mod tests {
         assert_eq!([std::fs::read_to_string(dir.join("b.txt")).unwrap(), std::fs::read_to_string(dir.join("to/a.txt")).unwrap()], ["other", "hello"]);
         assert!(move_across(&dir.join("gone.txt"), &dir.join("to/gone.txt")).is_err());
         assert_eq!(hidden(&dir.join("to")), 0, "a partial copy is removed");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_conversion_lands_beside_its_source_and_never_over_a_file() {
+        let dir = std::env::temp_dir().join(format!("ripple-shelf-convert-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("My.photo.png");
+        image::RgbImage::new(2, 2).save(&src).unwrap();
+        let jpeg = convert::targets(&src).find(|f| f.ext() == "jpg").unwrap();
+        assert_eq!(convert_to(&src, jpeg).unwrap(), dir.join("My.photo.jpg"));
+        assert_eq!(convert_to(&src, jpeg).unwrap(), dir.join("My.photo 2.jpg"));
+        assert!(src.exists(), "the source stays");
+        std::fs::write(dir.join("bad.png"), "not an image").unwrap();
+        assert!(convert_to(&dir.join("bad.png"), jpeg).is_err());
+        assert!(!dir.join("bad.jpg").exists(), "a failed conversion leaves nothing");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

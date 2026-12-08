@@ -2179,13 +2179,16 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
                 ),
         );
         // An open menu is modal, so the Island under it hears no hover: the menu (the layer's last
-        // element) and its scrim note where the pointer is instead, for when the menu closes.
-        if s.open_select.is_some() && let Some(menu) = layer.pop() {
+        // element, or the last two with a submenu open) and its scrim note where the pointer is
+        // instead, for when the menu closes.
+        if s.open_select.is_some() {
+            let surfaces = if s.open_select == Some(tabs::SHELF_CONVERT) { 2 } else { 1 };
+            let menus = layer.split_off(layer.len().saturating_sub(surfaces));
             layer = layer.into_iter().map(|e| e.on_pointer_move(|s: &mut Island, p| {
                 let [x, y, w, h] = s.rect();
                 s.near_menu = p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
             })).collect();
-            layer.push(menu.on_pointer_move(|s: &mut Island, _| s.near_menu = true));
+            layer.extend(menus.into_iter().map(|e| e.on_pointer_move(|s: &mut Island, _| s.near_menu = true)));
         }
     } else if s.mode == Mode::Quick || s.alert().is_some() || s.shows_track() || cfg.show_info_idle || s.live().is_some() {
         island = island.child(if s.shows_track() && s.alert().is_none() { now_playing(s, fg) } else { glance(s, fg) });
@@ -3800,6 +3803,58 @@ mod tests {
         click(&mut rt, &mut step, (lx + lw + 100.0, ly + lh / 2.0));
         step(&mut rt, 120);
         assert_eq!((rt.state.open_select, rt.state.mode), (None, Mode::Still));
+    }
+
+    #[test]
+    fn the_shelf_menu_converts_from_a_submenu_and_keeps_large_open() {
+        let mut s = island(Config { standby: false, shelf: vec!["/a.png".into()], ..Config::default() });
+        (s.mode, s.tab) = (Mode::Large, Tab::Shelf);
+        let mut rt = rune::Runtime::new(s, view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+        let mut t = 0.0;
+        let mut step = |rt: &mut rune::Runtime<Island>, n: usize| for _ in 0..n {
+            t += 1.0 / 60.0;
+            rt.update(|s, tx| { s.poll(t, tx); });
+            rt.frame(1.0 / 60.0);
+        };
+        step(&mut rt, 60);
+        let (x, y) = rt.find("shelf-/a.png").unwrap();
+        rt.pointer_move(x, y);
+        step(&mut rt, 2);
+        rt.update(|s, _| { s.shelf.menu = Some(("/a.png".into(), rune::PointerPress { x, y })); s.open_select = Some("shelf") });
+        step(&mut rt, 30);
+        let row = |rt: &rune::Runtime<Island>, label: &str| {
+            let e = rt.elements().into_iter().find(|e| e.label.as_deref() == Some(label) || e.text.as_deref() == Some(label)).unwrap_or_else(|| panic!("no {label}"));
+            (e.rect[0] + e.rect[2] / 2.0, e.rect[1] + e.rect[3] / 2.0)
+        };
+        // Resting on the row opens the submenu; moving to another row closes it.
+        let convert = row(&rt, "Convert To");
+        rt.pointer_move(convert.0, convert.1);
+        step(&mut rt, 60);
+        assert_eq!(rt.state.open_select, Some(tabs::SHELF_CONVERT));
+        let rename = row(&rt, "Rename…");
+        rt.pointer_move(rename.0, rename.1);
+        step(&mut rt, 60);
+        assert_eq!(rt.state.open_select, Some("shelf"));
+        rt.pointer_move(convert.0, convert.1);
+        step(&mut rt, 60);
+        // With the submenu open, a row of the menu that hangs outside the Island still counts as near it.
+        let remove = row(&rt, "Remove from Shelf");
+        let [_, top, _, h] = rt.state.rect();
+        assert!(remove.1 > top + h, "the row hangs outside the Island");
+        rt.update(|s, _| s.near_menu = false);
+        rt.pointer_move(remove.0, remove.1);
+        step(&mut rt, 1);
+        assert_eq!((rt.state.open_select, rt.state.near_menu), (Some(tabs::SHELF_CONVERT), true));
+        rt.pointer_move(convert.0, convert.1);
+        step(&mut rt, 60);
+        let jpeg = row(&rt, "JPEG");
+        rt.pointer_move(jpeg.0, jpeg.1);
+        step(&mut rt, 2);
+        rt.pointer_down(jpeg.0, jpeg.1);
+        step(&mut rt, 1);
+        rt.pointer_up(jpeg.0, jpeg.1);
+        step(&mut rt, 60);
+        assert_eq!((rt.state.open_select, rt.state.mode), (None, Mode::Large));
     }
 
     #[test]

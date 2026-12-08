@@ -15,6 +15,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/bluetooth.rs` | Bluetooth devices connected now, their battery levels, and when a low one alerts |
 | `src/net.rs` | Weather, the AI assistant stream, images by URL |
 | `src/stocks.rs` | Stock quotes (Yahoo Finance) and the Sure portfolio |
+| `src/convert.rs` | File conversion for the Shelf: images in Rust, audio and video through `ffmpeg` |
 | `src/downloads.rs` | Download progress from each OS, shown as a live activity |
 | `src/vpn.rs` | VPN tunnels up now, and the exit IP and country (the user's lookup URL, else ipinfo.io), shown as an alert and a live activity |
 | `src/games.rs` | Match found: known games asking for attention (Windows shell hook, X11/XWayland), League's ready check |
@@ -66,7 +67,7 @@ Toolchain: the Rust version Rune pins (1.99+). Linux deps: `libxkbcommon-dev lib
 ## Rules
 
 - **Headless**: tests and renders pass in CI with no display and no localhost services. Network tests serve from `testserver.rs`.
-- **Blocking clients**: `system.rs`, `net.rs`, `t3`, `limits`, `stocks`, `stremflix`, and `nextcloud` block. Call them off the UI thread, the way existing callers do.
+- **Blocking clients**: `system.rs`, `net.rs`, `convert.rs`, `t3`, `limits`, `stocks`, `stremflix`, and `nextcloud` block. Call them off the UI thread, the way existing callers do.
 - **Launch strings**: split user-supplied commands with `command.rs` and spawn the argv directly.
 - **Three OSes**: gate platform code with `#[cfg(target_os = ...)]` so every OS builds.
 - **New `Config` field**: give it a value in `Default` (`Config` is `#[serde(default)]`), so old `prefs.json` files still load.
