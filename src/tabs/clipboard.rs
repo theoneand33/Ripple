@@ -466,6 +466,8 @@ pub fn view(s: &Island) -> El {
         let name = clip.content.name();
         let mut body = row().key("paste").focusable(true).grow(1.0).min_w(0.0).pl(14.0).pr(10.0).py(10.0).gap(10.0).items_start()
             .radius(s.cfg.radius(16.0)).hover(fg.alpha(0.07 * fg.a)).press(fg.alpha(0.12 * fg.a))
+            // Inside its edge: the list clips what is drawn around it.
+            .press_on_return().focus_ring(2.0, -2.0, super::accent::blue())
             .on_press_tx(move |s: &mut Island, tx| s.press_clip(i, tx));
         body = if s.clipboard.ordering {
             let at = s.clipboard.picks.iter().position(|p| *p == clip.content).map(|at| at + 1);
