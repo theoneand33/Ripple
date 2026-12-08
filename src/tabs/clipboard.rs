@@ -389,6 +389,7 @@ impl Clipboard {
     /// Picks an item to paste after those picked before, or takes it out again.
     pub fn pick(&mut self, i: usize) {
         let Some(clip) = self.items.get(i) else { return };
+        self.note = None;
         match self.picks.iter().position(|p| *p == clip.content) {
             Some(at) => { self.picks.remove(at); }
             None => self.picks.push(clip.content.clone()),
@@ -502,15 +503,14 @@ pub fn view(s: &Island) -> El {
             root = root.child(text(e).key("tool-error").role("alert").font(s.cfg.font(12.0, 500.0)).color(super::accent::red()));
         }
     }
+    let note = s.clipboard.note.as_ref().map(|note| text(note).key("clipboard-note").role("status").font(s.cfg.font(12.0, 500.0)).color(super::accent::orange()).min_w(0.0).wrap_anywhere().max_lines(3));
     if s.clipboard.ordering {
         let n = s.clipboard.picks.len();
+        let hint = || text("Click items in the order to paste them").font(s.cfg.font(12.0, 500.0)).color(fg.alpha(0.55 * fg.a)).min_w(0.0).single_line().truncate();
         root = root.child(row().key("order-bar").w_full().gap(10.0).center_y()
-            .child(text("Click items in the order to paste them").font(s.cfg.font(12.0, 500.0)).color(fg.alpha(0.55 * fg.a)).grow(1.0).min_w(0.0).single_line().truncate())
+            .child(note.unwrap_or_else(hint).grow(1.0))
             .child(button(s, "paste-picks", &if n == 0 { "Paste".into() } else { format!("Paste {n}") }, n > 0).on_press_tx(Island::paste_picks)));
-    }
-    if let Some(note) = &s.clipboard.note {
-        root = root.child(text(note).key("clipboard-note").role("status").font(s.cfg.font(12.0, 500.0)).color(super::accent::orange()).w_full().min_w(0.0).wrap_anywhere().max_lines(3));
-    }
+    } else { root = root.children(note.map(|n| n.w_full())) }
     root
         .child(col().key("clipboard-scroll").w_full().grow(1.0).min_h(0.0).scrolls().scroll_edge_fade(12.0).child(list))
 }

@@ -180,10 +180,18 @@ fn island_spec() -> AppSpec<Island> {
                 for i in [2, 1, 3] { s.clipboard.pick(i) }
                 s.clipboard.ordering = true;
             }),
+            ("clipboard-copied", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Clipboard;
+                s.clipboard.push(tabs::Content::Text("Hello from Ripple".into()));
+                s.clipboard.note = Some("Copied. To paste from here, allow Ripple in System Settings, Privacy & Security, Accessibility".into());
+            }),
             ("clipboard-stopped", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Clipboard;
-                for t in ["12 High Street", "Ada Lovelace"] { s.clipboard.push(tabs::Content::Text(t.into())); }
+                for t in ["12 High Street", "ada@example.com", "Ada Lovelace"] { s.clipboard.push(tabs::Content::Text(t.into())); }
+                for i in [1, 2] { s.clipboard.pick(i) }
+                s.clipboard.ordering = true;
                 s.clipboard.note = Some("Pasted 1 of 3, then the window lost focus. The next one is copied".into());
             }),
             ("tasks", |s| { s.mode = Mode::Large; s.tab = Tab::Tasks }),
