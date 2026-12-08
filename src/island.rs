@@ -2785,6 +2785,13 @@ mod tests {
         s.hovered = true;
         assert!(!s.scheduled_profile(), "under the pointer");
         s.hovered = false;
+        // Picked in Settings a moment ago: saved, but the Island hasn't reloaded yet.
+        let before = s.store.get();
+        s.store.update(|c| c.pick_profile("Night", crate::profiles::now()));
+        s.scheduled_profile();
+        assert_eq!(s.cfg.profile, "Night", "the pick stands");
+        s.store.update(|c| *c = before);
+        s.reload();
         // A note typed but not yet flushed to the file.
         s.store.update_unsaved(|c| c.notes.push(crate::config::Item::new("typing")));
         assert!(s.scheduled_profile());

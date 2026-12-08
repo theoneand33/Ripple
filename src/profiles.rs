@@ -74,8 +74,9 @@ impl Config {
     /// closed, the computer slept or the clock was changed.
     pub fn profile_due(&self, now: i64) -> bool { self.last_start(now).is_some_and(|(start, _)| start != self.profile_start) }
 
-    /// Follows the schedule. True when that changed the settings.
+    /// Follows the schedule if a start is due. True when that changed the settings.
     pub fn follow_profiles(&mut self, now: i64) -> bool {
+        if !self.profile_due(now) { return false }
         let Some((start, name)) = self.last_start(now).map(|(s, p)| (s, p.name.clone())) else { return false };
         self.profile_start = start;
         self.switch_profile(&name)
