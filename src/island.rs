@@ -174,7 +174,7 @@ impl Host {
         match self { Host::Window(h) => h.update(f), Host::Overlay(h, ..) => h.update(f) }
     }
 
-    fn update_if(&self, f: impl FnOnce(&mut Island, &mut Tx) -> bool + Send + 'static) {
+    pub fn update_if(&self, f: impl FnOnce(&mut Island, &mut Tx) -> bool + Send + 'static) {
         match self { Host::Window(h) => h.update_if(f), Host::Overlay(h, ..) => h.update_if(f) }
     }
 
@@ -918,6 +918,8 @@ impl Island {
         let h = match self.mode {
             // The Overview fits its tiles.
             Mode::Large if self.tab == Tab::Overview => ((self.notch_inset() - LARGE_EDGE).max(0.0) + 2.0 * LARGE_EDGE + tabs::overview_height(self)).min(self.placement.max_h().max(large.1)),
+            // Controls grows with its sliders, and scrolls past what the display holds.
+            Mode::Large if self.tab == Tab::Controls => ((self.notch_inset() - LARGE_EDGE).max(0.0) + tabs::controls_height(self)).min(self.placement.max_h().max(large.1)),
             Mode::Large => (self.notch_inset() - LARGE_EDGE).max(0.0) + large.1,
             _ => if self.cfg.notch_mode { 34.0 } else { 40.0 }, // Mini notch keeps the notch height
         };
