@@ -370,8 +370,14 @@ fn x11_front() -> Result<Result<Option<Front>, &'static str>, Box<dyn std::error
     let (conn, screen) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen].root;
     let atom = |name: &[u8]| -> Result<u32, Box<dyn std::error::Error>> { Ok(conn.intern_atom(false, name)?.reply()?.atom) };
-    let (supported, active, pid) = (atom(b"_NET_SUPPORTED")?, atom(b"_NET_ACTIVE_WINDOW")?, atom(b"_NET_WM_PID")?);
-    if !conn.get_property(false, root, supported, AtomEnum::ATOM, 0, 4096)?.reply()?.value32().is_some_and(|mut v| v.any(|a| a == active)) {
+    let (supported, check, active, pid) = (atom(b"_NET_SUPPORTED")?, atom(b"_NET_SUPPORTING_WM_CHECK")?, atom(b"_NET_ACTIVE_WINDOW")?, atom(b"_NET_WM_PID")?);
+    let tells = conn.get_property(false, root, supported, AtomEnum::ATOM, 0, 4096)?.reply()?.value32().is_some_and(|mut v| v.any(|a| a == active));
+    // One that crashed leaves its last active window behind, but not the window that shows it runs.
+    let runs = match conn.get_property(false, root, check, AtomEnum::WINDOW, 0, 1)?.reply()?.value32().and_then(|mut v| v.next()) {
+        Some(window) => conn.get_property(false, window, check, AtomEnum::WINDOW, 0, 1)?.reply().is_ok_and(|r| r.value_len > 0),
+        None => false,
+    };
+    if !tells || !runs {
         return Ok(Err("The window manager doesn't tell Ripple which app is in front."));
     }
     let window = conn.get_property(false, root, active, AtomEnum::WINDOW, 0, 1)?.reply()?.value32().and_then(|mut v| v.next()).unwrap_or(x11rb::NONE);

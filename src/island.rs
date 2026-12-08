@@ -3053,6 +3053,17 @@ mod tests {
     }
 
     #[test]
+    fn removing_the_last_app_to_hide_for_brings_the_island_back() {
+        let mut s = island(Config { hide_apps: vec![crate::config::QuickApp { name: "Zoom".into(), launch: "zoom".into() }], ..Config::default() });
+        s.set_hide_app(true);
+        s.reload();
+        assert!(s.hidden(), "another setting changed");
+        s.store.update(|c| c.hide_apps.clear());
+        s.reload();
+        assert!(!s.hidden(), "no reading follows to say so");
+    }
+
+    #[test]
     fn a_hidden_island_tucks_into_the_top_and_slides_out_on_hover() {
         let mut s = island(Config { hide_inactive: true, ..Config::default() });
         let [_, top, _, h] = s.rect();
