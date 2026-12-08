@@ -15,6 +15,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/bluetooth.rs` | Bluetooth devices connected now, their battery levels, and when a low one alerts |
 | `src/net.rs` | Weather, the AI assistant stream, images by URL |
 | `src/stocks.rs` | Stock quotes (Yahoo Finance) and the Sure portfolio |
+| `src/transfer.rs` | Phone transfer: the HTTP server for one transfer with a phone on the local network, and what it refuses. `tabs/phone.rs` starts, shows and ends it |
 | `src/convert.rs` | File conversion for the Shelf: images in Rust, audio and video through `ffmpeg` |
 | `src/downloads.rs` | Download progress from each OS, shown as a live activity |
 | `src/vpn.rs` | VPN tunnels up now, and the exit IP and country (the user's lookup URL, else ipinfo.io), shown as an alert and a live activity |
@@ -33,7 +34,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/ocr.rs` | Text in an image: PP-OCRv6 models, downloaded on first use and run in pure Rust |
 | `src/portal.rs` | xdg-desktop-portal's Screenshot interface (Linux), which `pick.rs` and `shot.rs` share |
 | `src/pick.rs` | Screen sampling: the colour of a clicked pixel, per OS |
-| `src/qr.rs` | QR codes in a captured image, and which of them are web links |
+| `src/qr.rs` | QR codes: those in a captured image and which of them are web links, and drawing one from a text |
 | `src/platform.rs` | Displays, click-through around the Island (X11 input shape), focus hand-back |
 | `src/mac.rs` | macOS pieces Rune lacks: the notch window frame, screen-capture sharing, the frontmost app, file drags, download progress |
 | `src/calc.rs` | Calculator sums, unit and currency conversions, and the exchange rates they use |
