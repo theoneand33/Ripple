@@ -645,6 +645,12 @@ pub struct Config {
     pub discord_secret: String,
     /// Discord: the token the app was granted, renewed as it nears expiry.
     pub discord_token: Option<DiscordToken>,
+    /// Named sets of some of these settings (`profiles.rs`), in the order added.
+    pub profiles: Vec<crate::profiles::Profile>,
+    /// The profile in use, by name; empty while there are none.
+    pub profile: String,
+    /// The scheduled start last followed, in minutes since 1970 on the user's clock.
+    pub profile_start: i64,
 }
 
 impl Default for Config {
@@ -757,6 +763,9 @@ impl Default for Config {
             discord_id: String::new(),
             discord_secret: String::new(),
             discord_token: None,
+            profiles: Vec::new(),
+            profile: String::new(),
+            profile_start: 0,
         }
     }
 }
@@ -768,7 +777,7 @@ impl Config {
     }
 
     /// Repairs what a hand-edited or older file can get wrong.
-    fn normalized(mut self) -> Self {
+    pub fn normalized(mut self) -> Self {
         let mut seen = Vec::new();
         self.tab_order.retain(|t| !seen.contains(t) && { seen.push(*t); true });
         // Tabs added after the order was saved go at the end.
@@ -789,6 +798,7 @@ impl Config {
         self.pomodoro_break = self.pomodoro_break.clamp(1, 60);
         if !SEARCH_ENGINES.iter().any(|e| e.0 == self.search_engine) { self.search_engine = "google".into() }
         if !PROVIDERS.iter().any(|p| p.id == self.ai_provider) { self.ai_provider = PROVIDERS[0].id.into() }
+        self.tidy_profiles();
         self
     }
 

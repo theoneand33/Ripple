@@ -108,6 +108,7 @@ pub struct Settings {
     pub screenshot_hotkey: ShortcutRecorderState,
     github_user: TextEdit,
     leetcode_user: TextEdit,
+    pub new_profile: TextEdit,
     /// The search box at the top of the sidebar; while it has text, the page shows the matching rows.
     pub query: TextEdit,
     /// While a search builds the pages: the rows that match it, by label. `setting` fills it.
@@ -156,6 +157,7 @@ impl Settings {
             screenshot_hotkey: ShortcutRecorderState::new(cfg.screenshot_hotkey.parse().ok()),
             github_user: edit(&cfg.github_user),
             leetcode_user: edit(&cfg.leetcode_user),
+            new_profile: edit(""),
             query: edit(""),
             found: RefCell::new(None),
             transfer: None,
@@ -178,8 +180,8 @@ impl Settings {
     /// Shows the saved settings, the Island's own changes too (the sun's theme, a found device).
     pub fn refresh(&mut self) {
         self.cfg = self.store.get();
-        // A theme rewrites both colours; the fields show what it set unless one is being typed in.
-        for (edit, value) in [(&mut self.bg_color, &self.cfg.bg_color), (&mut self.text_color, &self.cfg.text_color)] {
+        // A theme rewrites both colours, and a profile the image too; the fields show what it set unless one is being typed in.
+        for (edit, value) in [(&mut self.bg_color, &self.cfg.bg_color), (&mut self.text_color, &self.cfg.text_color), (&mut self.bg_image, &self.cfg.bg_image)] {
             if !edit.focused && edit.text != *value { edit.replace_text(value) }
         }
     }
@@ -197,6 +199,12 @@ impl Settings {
     fn add_hide_app(&mut self) {
         let Some(app) = self.hide_app.take() else { return };
         self.save(|c| if !c.hide_apps.contains(&app) { c.hide_apps.push(app) });
+    }
+
+    fn add_profile(&mut self) {
+        let name = self.new_profile.text.clone();
+        self.new_profile.clear();
+        self.save(|c| c.add_profile(&name, crate::profiles::now()));
     }
 
     fn add_workflow(&mut self) {
@@ -699,6 +707,52 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
     }
 }
 
+/// The profiles: which is in use, and when each comes into use by itself.
+fn profiles(s: &Settings, k: &Kit) -> El {
+    let (cfg, fg) = (&s.cfg, s.cfg.text().alpha(1.0));
+    let mut list = col().key("profiles-list").w_full().gap(6.0).child(
+        row().key("add-profile").w_full().gap(8.0).center_y()
+            .child(TextInput::new(&s.new_profile).label("New profile").placeholder("New profile, like Work")
+                .on_edit(|s: &mut Settings| &mut s.new_profile).on_submit(|s: &mut Settings, _| s.add_profile()).build(k).grow(1.0))
+            .child(IconButton::new(&icons::PLUS).label("Add profile").on_press(Settings::add_profile).build(k)));
+    for p in &cfg.profiles {
+        let name = p.name.clone();
+        // Set from this profile's buttons, half an hour at a time, round past midnight.
+        let set = |at: Option<u32>| { let name = name.clone(); move |s: &mut Settings| s.save(|c| c.set_profile_at(&name, at, crate::profiles::now())) };
+        let mut head = row().w_full().min_h(36.0).gap(8.0).center_y()
+            .child(text(&p.name).font(cfg.font(14.0, 600.0)).color(fg).grow(1.0).min_w(0.0).truncate());
+        head = if cfg.profile == p.name { head.child(row().key(format!("in-use-{name}")).gap(5.0).px(8.0).center_y().child(icon(&icons::CHECK, 13.0).color(fg).a11y_hidden()).child(text("In use").font(cfg.font(13.0, 600.0)).color(fg))) } else {
+            let pick = name.clone();
+            head.child(Button::new("Use").on_press(move |s: &mut Settings| s.save(|c| c.pick_profile(&pick, crate::profiles::now()))).build(k).label(format!("Use {name}")).key(format!("use-{name}")))
+        };
+        if cfg.can_remove_profile(&name) {
+            let remove = name.clone();
+            head = head.child(IconButton::new(&icons::TRASH).label(format!("Remove {name}")).on_press(move |s: &mut Settings| s.save(|c| c.remove_profile(&remove, crate::profiles::now()))).build(k).key(format!("remove-{name}")));
+        }
+        let mut time = row().w_full().min_h(32.0).gap(6.0).center_y()
+            .child(text(match p.at { Some(at) => format!("Starts at {}", crate::date::clock(at / 60, at % 60, cfg.hour12) + if !cfg.hour12 { "" } else if at < 720 { " AM" } else { " PM" }), None => "Start at a set time".into() })
+                .font(cfg.font(13.0, 500.0).features("'tnum' 1")).color(fg.alpha(0.7)).grow(1.0).min_w(0.0));
+        if let Some(at) = p.at {
+            time = time
+                .child(IconButton::new(&icons::MINUS).label(format!("Start {name} earlier")).on_press(set(Some((at + 1410) % 1440))).build(k).key(format!("earlier-{name}")))
+                .child(IconButton::new(&icons::PLUS).label(format!("Start {name} later")).on_press(set(Some((at + 30) % 1440))).build(k).key(format!("later-{name}")));
+        }
+        time = time.child(Switch::new(p.at.is_some()).label(format!("Start {name} at a set time")).hide_label().on_toggle(set(if p.at.is_some() { None } else { Some(540) })).build(k));
+        list = list.child(col().key(format!("profile-{name}")).role("group").label(name.clone()).w_full().px(12.0).py(6.0).radius(10.0).fill(fg.alpha(0.03)).border(1.0, fg.alpha(0.08)).child(head).child(time));
+    }
+    section(s, "profiles", "Profiles", vec![
+        text("Each profile keeps its own tabs, Overview tiles, appearance, standby, hiding and quiet hours. Changes you make go into the one in use. Everything else, like notes, tasks and API keys, is shared. A profile with a start time runs until the next one starts.")
+            .font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
+        stacked(s, "Settings profiles", list),
+    ])
+}
+
+/// Says whose settings a page of a profile's settings changes, while there are profiles.
+fn profile_note(s: &Settings, what: &str) -> Option<El> {
+    let fg = s.cfg.text().alpha(1.0);
+    (!s.cfg.profile.is_empty()).then(|| text(format!("{what} saved in the profile “{}”.", s.cfg.profile)).key("profile-note").font(s.cfg.font(12.0, 500.0)).color(fg.alpha(0.6)).wrap())
+}
+
 fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
     let cfg = &s.cfg;
     let fg = cfg.text().alpha(1.0);
@@ -721,6 +775,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                 .label("Take a screenshot").width(190.0).on_change(|s: &mut Settings, k: Option<&Shortcut>, _: &mut Tx| s.set_hotkey(Hotkey::Screenshot, k)).build(k)));
             general.push(toggle(s, k, "Check for updates daily", cfg.update_check, |c| c.update_check = !c.update_check));
             sections.push(section(s, "general", "System", general));
+            sections.push(profiles(s, k));
             let mut backup = vec![
                 text("A file of every setting, tasks and notes included. It holds your API keys and passwords: keep it private.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
                 row().key("backup-buttons").w_full().gap(8.0).flex_wrap()
@@ -731,6 +786,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             sections.push(section(s, "backup", "Back up", backup));
         }
         Page::Tabs => {
+            sections.extend(profile_note(s, "Changes here are"));
             let mut tabs = vec![
                 text("Drag to reorder, click the eye to hide").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.5)),
                 toggle(s, k, "Always open on the starred tab", cfg.open_default_tab, |c| c.open_default_tab = !c.open_default_tab),
@@ -783,6 +839,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             sections.push(section(s, "tabs", "Order and visibility", tabs));
         }
         Page::Appearance => {
+            sections.extend(profile_note(s, "Changes here are"));
             let mut style = vec![
                 toggle(s, k, "Notch mode", cfg.notch_mode, |c| c.notch_mode = !c.notch_mode),
             ];
@@ -841,6 +898,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             ]));
         }
         Page::Features => {
+            sections.extend(profile_note(s, "Standby, hiding, closing and quiet hours are"));
             sections.push(section(s, "features", "Alerts and standby", vec![
                 toggle(s, k, "Low battery alerts", cfg.battery_alerts, |c| c.battery_alerts = !c.battery_alerts),
                 toggle(s, k, "VPN alerts", cfg.vpn_alerts, |c| c.vpn_alerts = !c.vpn_alerts),
@@ -1041,6 +1099,30 @@ mod tests {
         assert_eq!(store.get().hide_apps, [chrome, zoom.clone()]);
         click(&mut rt, "remove-hide-app-0");
         assert_eq!(store.get().hide_apps, [zoom]);
+    }
+
+    #[test]
+    fn profiles_are_added_used_and_timed_from_their_rows() {
+        let store = Store::memory(Config::default());
+        let mut rt = rune::Runtime::new(Settings::new(store.clone(), None, &[]), view, (720.0, 2600.0), rune::Env { system_dark: true, scale: 1.0 });
+        let click = |rt: &mut rune::Runtime<Settings>, key: &str| {
+            rt.frame(0.0);
+            let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        for name in ["Work", "Home"] { rt.update(|s, _| { s.new_profile.replace_text(name); s.add_profile() }) }
+        rt.update(|s, _| s.save(|c| c.bg_image = "https://example.com/home.png".into()));
+        rt.frame(0.0);
+        assert!(rt.find("remove-Home").is_none() && rt.find("remove-Work").is_some(), "the one in use stays");
+        click(&mut rt, "use-Work");
+        assert_eq!((store.get().profile.as_str(), rt.state.bg_image.text.as_str()), ("Work", "none"), "the fields show it");
+        rt.update(|s, _| s.save(|c| c.set_profile_at("Work", Some(0), 0)));
+        click(&mut rt, "earlier-Work");
+        assert_eq!(store.get().profiles[0].at, Some(23 * 60 + 30), "round past midnight");
+        click(&mut rt, "later-Work");
+        assert_eq!(store.get().profiles[0].at, Some(0));
     }
 
     #[test]

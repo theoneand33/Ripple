@@ -1375,6 +1375,16 @@ impl Island {
         if let Some(settings) = &self.settings_app { settings.update(|s, _| s.refresh()) }
     }
 
+    /// Once a second: a profile's set time came. An Island in use isn't changed under the user: it waits until that closes.
+    fn scheduled_profile(&mut self) -> bool {
+        let now = crate::profiles::now();
+        if rune::is_headless() || !self.cfg.profile_due(now) || self.large_open() || self.hovered { return false }
+        self.store.update(|c| { c.follow_profiles(now); });
+        self.reload();
+        if let Some(settings) = &self.settings_app { settings.update(|s, _| s.refresh()) }
+        true
+    }
+
     fn load_background(&mut self) {
         self.background = None;
         let url = self.cfg.bg_image.trim().to_string();
@@ -1838,6 +1848,7 @@ impl Island {
             self.water_reminders(now);
             self.rain_alert(now);
             self.break_reminders(now);
+            changed |= self.scheduled_profile();
             let theme = self.cfg.sun_theme(self.weather.sun, crate::date::now_secs()).filter(|t| *t != self.cfg.theme).map(str::to_string);
             if let Some(theme) = theme { self.save(|c| c.set_theme(&theme)) }
         }
@@ -2758,6 +2769,27 @@ mod tests {
         assert!(hour_turned(&mut last, (100, 16)), "the next hour reminds");
         assert!(hour_turned(&mut last, (101, 16)), "a new day reminds");
         assert_eq!(last, Some((101, 16)));
+    }
+
+    #[test]
+    fn a_scheduled_profile_waits_for_an_open_island_to_close() {
+        let mut cfg = Config { standby: true, ..Config::default() };
+        cfg.add_profile("Day", 0);
+        cfg.add_profile("Night", 0);
+        cfg.standby = false;
+        cfg.set_profile_at("Day", Some(0), 0);
+        let mut s = Island::new(Store::memory(cfg), Vec::new());
+        s.set_mode(Mode::Large);
+        assert!(!s.scheduled_profile() && s.cfg.profile == "Night", "opened by hand");
+        s.set_mode(Mode::Still);
+        s.hovered = true;
+        assert!(!s.scheduled_profile(), "under the pointer");
+        s.hovered = false;
+        // A note typed but not yet flushed to the file.
+        s.store.update_unsaved(|c| c.notes.push(crate::config::Item::new("typing")));
+        assert!(s.scheduled_profile());
+        assert_eq!((s.cfg.profile.as_str(), s.mode, s.cfg.notes.len()), ("Day", Mode::Quick, 1), "Day rests in standby");
+        assert!(!s.scheduled_profile(), "once");
     }
 
     #[test]
