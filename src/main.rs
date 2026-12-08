@@ -101,6 +101,13 @@ fn start_tray(island: Host) {
     }
 }
 
+/// The Teleprompter tab with a script, for its scenes.
+fn teleprompter(s: &mut Island) {
+    s.mode = Mode::Large;
+    s.tab = Tab::Teleprompter;
+    s.prompter.editor = rune::TextEdit::new("Good morning, and thanks for joining.\n\nToday I'd like to show you what we have been building since the spring, and why we think it changes how small teams plan their week.\n\nI'll start with the problem, then a short demo, and leave ten minutes for your questions.");
+}
+
 fn island_spec() -> AppSpec<Island> {
     AppSpec {
         min_size: Some((0.0, 0.0)),
@@ -315,6 +322,10 @@ fn island_spec() -> AppSpec<Island> {
                 s.screen_text.result = Some(Ok(String::new()));
             }),
             ("screen-text-download", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText; s.screen_text.step = tabs::ScreenTextStep::Reading(true) }),
+            ("teleprompter", |s| { teleprompter(s); s.prompter.at = 0.3 }),
+            ("teleprompter-playing", |s| { teleprompter(s); s.prompter_toggle(&mut rune::Tx::default()) }),
+            ("teleprompter-edit", |s| { teleprompter(s); s.prompter.editing = true; s.cfg.notes = vec![config::Item::new("Launch talk")] }),
+            ("teleprompter-empty", |s| { s.mode = Mode::Large; s.tab = Tab::Teleprompter }),
             ("pomodoro", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.left = 18.0 * 60.0 + 42.0; s.pomodoro.rounds = 2 }),
             // Ends on the app clock, which starts near zero in a headless render.
             ("timer", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Timer; s.pomodoro.timer.set(10.0, 0.0); s.pomodoro.timer.left = 4.0 * 60.0 + 12.0 }),

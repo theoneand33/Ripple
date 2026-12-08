@@ -49,6 +49,7 @@ tabs! {
     Controls = 23,
     Colors = 24,
     ScreenText = 26,
+    Teleprompter = 29,
     Plugins = 15,
     Weather = 19,
 }
@@ -82,6 +83,7 @@ impl Tab {
             Tab::Controls => "Controls",
             Tab::Colors => "Color Picker",
             Tab::ScreenText => "Screen Text",
+            Tab::Teleprompter => "Teleprompter",
         }
     }
 }
@@ -95,6 +97,17 @@ impl TryFrom<u8> for Tab {
     fn try_from(id: u8) -> Result<Tab, String> {
         Tab::ALL.into_iter().find(|t| *t as u8 == id).ok_or_else(|| format!("no tab {id}"))
     }
+}
+
+/// A setting stepped between two ends.
+pub struct Steps { min: u16, max: u16, by: u16 }
+
+pub const PROMPTER_SPEED: Steps = Steps { min: 40, max: 400, by: 10 };
+pub const PROMPTER_SIZE: Steps = Steps { min: 16, max: 60, by: 4 };
+
+impl Steps {
+    /// `from` moved by `steps`, within the ends.
+    pub fn step(&self, from: u16, steps: i32) -> u16 { (i32::from(from) + steps * i32::from(self.by)).clamp(self.min.into(), self.max.into()) as u16 }
 }
 
 /// A saved list of tab ids, without the ones this version no longer has.
@@ -600,6 +613,10 @@ pub struct Config {
     /// Calendar: ICS links (Google, Outlook, iCloud) shown read-only beside the events.
     pub calendar_feeds: Vec<String>,
     pub nextcloud: Nextcloud,
+    /// Teleprompter: the script, its words a minute and its text size in points.
+    pub prompter_text: String,
+    pub prompter_speed: u16,
+    pub prompter_size: u16,
     /// Notes pinned to the top of the list, by key.
     pub pinned_notes: Vec<u64>,
     /// Clipboard items pinned to the top; they outlive the history's limit and restarts.
@@ -730,6 +747,9 @@ impl Default for Config {
             event_alert_minutes: 10,
             calendar_feeds: Vec::new(),
             nextcloud: Nextcloud::default(),
+            prompter_text: String::new(),
+            prompter_speed: 140,
+            prompter_size: 28,
             pinned_notes: Vec::new(),
             clipboard_pins: Vec::new(),
             calc_tape: Vec::new(),
@@ -785,6 +805,8 @@ impl Config {
         self.safe_zone = self.safe_zone.clamp(0.0, 60.0);
         self.island_scale = if self.island_scale.is_finite() { self.island_scale.clamp(80.0, 200.0) } else { 100.0 };
         for o in [&mut self.compact_opacity, &mut self.large_opacity] { *o = if o.is_finite() { o.clamp(10.0, 100.0) } else { 100.0 } }
+        self.prompter_speed = PROMPTER_SPEED.step(self.prompter_speed, 0);
+        self.prompter_size = PROMPTER_SIZE.step(self.prompter_size, 0);
         self.pomodoro_focus = self.pomodoro_focus.clamp(1, 120);
         self.pomodoro_break = self.pomodoro_break.clamp(1, 60);
         if !SEARCH_ENGINES.iter().any(|e| e.0 == self.search_engine) { self.search_engine = "google".into() }

@@ -48,7 +48,7 @@ pub struct Pomodoro {
 }
 
 /// "4:05", or "1:02:03" past an hour.
-fn clock_label(secs: f64) -> String {
+pub(super) fn clock_label(secs: f64) -> String {
     let s = secs.max(0.0) as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
