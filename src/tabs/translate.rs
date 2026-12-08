@@ -122,7 +122,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
     let muted = fg.alpha(0.6 * fg.a);
     let t = &s.translate;
     let labels = Language::ALL.map(Language::label);
-    let languages = Select::new(LANGUAGES, &labels).label("Translate to").width(190.0).current(Some(s.cfg.translate_to.label()))
+    let languages = Select::new(LANGUAGES, &labels).label("Translate to").width(190.0).menu_width(210.0).current(Some(s.cfg.translate_to.label()))
         .open(s.open_select == Some(LANGUAGES))
         .on_toggle(|s: &mut Island| s.open_select = if s.open_select == Some(LANGUAGES) { None } else { Some(LANGUAGES) })
         .on_close(|s: &mut Island| s.open_select = None)
@@ -144,14 +144,14 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
         .on_input_change(|s: &mut Island, _| s.translate.note = None)
         // Return breaks the line: only the button sends.
         .on_submit(|s: &mut Island, _| s.translate.text.insert("\n"));
-    let source = col().key("translate-source").grow(1.0).w(0.0).h_full().px(12.0).py(10.0)
+    let source = col().key("translate-source").grow(1.0).w(0.0).h_full().py(4.0)
         .radius(s.cfg.radius(14.0)).fill(fg.alpha(0.05 * fg.a)).border(1.0, fg.alpha(0.1 * fg.a))
         // The input is only as tall as its text: a press on the rest of the box types into it too.
         .on_press(|s: &mut Island| s.translate.text.focused = true)
-        .scrolls().child(input);
+        .child(col().key("translate-scroll").w_full().h_full().px(12.0).py(6.0).scrolls().scroll_edge_fade(10.0).child(input));
     let result = col().key("translate-result").grow(1.0).w(0.0).h_full().radius(s.cfg.radius(14.0)).fill(card(fg));
     let result = match &t.result {
-        None => result.px(12.0).py(10.0).child(text("The translation shows here.").font(s.cfg.font(14.0, 400.0).lh(20.0)).color(fg.alpha(0.5 * fg.a)).wrap()),
+        None => result.child(text("The translation shows here.").px(12.0).py(10.0).font(s.cfg.font(14.0, 400.0).lh(20.0)).color(fg.alpha(0.5 * fg.a)).wrap()),
         Some(r) => result.child(translation(s, r)),
     };
 
@@ -216,7 +216,9 @@ mod tests {
         s.mode = Mode::Large;
         s.translate.text.focused = true;
         s.me = Some(Host::Window(rune::App::new(rune::AppSpec::new("test", CANVAS, || unreachable!("never run"), crate::island::view)).handle()));
-        let mut rt = Runtime::new(s, crate::island::view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+        // The whole display, so the buttons on the Island's right are inside it.
+        let canvas = (s.placement.canvas_w, CANVAS.1);
+        let mut rt = Runtime::new(s, crate::island::view, canvas, rune::Env { system_dark: true, scale: 1.0 });
         rt.frame(1.0 / 60.0);
         rt
     }
@@ -224,8 +226,12 @@ mod tests {
     fn key(rt: &mut Runtime<Island>, key: Key) { rt.key(KeyEvent { key, mods: Mods::default() }); rt.frame(1.0 / 60.0); }
 
     fn press(rt: &mut Runtime<Island>, key: &str) {
+        // Once the Island has finished resizing.
+        for _ in 0..60 { rt.frame(1.0 / 60.0); }
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no {key}"));
+        rt.pointer_move(x, y);
         rt.pointer_down(x, y);
+        rt.frame(1.0 / 60.0);
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
     }
@@ -245,6 +251,7 @@ mod tests {
         assert!(requests.recv_timeout(Duration::from_millis(300)).is_err(), "opening, typing, Enter, filling and the language send nothing");
 
         press(&mut rt, "translate-send");
+        assert!(rt.state.translate.running(), "the press starts it: {:?} {:?}", rt.state.mode, rt.state.translate.text.text);
         let body: serde_json::Value = serde_json::from_str(&requests.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 2, "no chat history goes along");

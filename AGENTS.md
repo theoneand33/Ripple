@@ -13,7 +13,8 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/config.rs` | Every user setting (one JSON value in `prefs.json`), the `Tab` list, themes, AI providers |
 | `src/system.rs` | OS queries: now playing, battery, camera, mic, launching apps |
 | `src/bluetooth.rs` | Bluetooth devices connected now, their battery levels, and when a low one alerts |
-| `src/net.rs` | Weather, the AI assistant stream, images by URL |
+| `src/net.rs` | Weather, the AI provider's chat completions stream, images by URL |
+| `src/ai.rs` | One streamed answer from the AI provider set in Settings, for the AI Assistant and Translate |
 | `src/stocks.rs` | Stock quotes (Yahoo Finance) and the Sure portfolio |
 | `src/convert.rs` | File conversion for the Shelf: images in Rust, audio and video through `ffmpeg` |
 | `src/downloads.rs` | Download progress from each OS, shown as a live activity |
