@@ -536,7 +536,8 @@ mod tests {
 
     #[test]
     fn items_arrive_in_order_and_the_last_stays_copied() {
-        for (reads_after, manager) in [(0, false), (50, false), (900, false), (50, true), (900, true)] {
+        let slow = READ.as_millis() as u64 * 3 / 5;
+        for (reads_after, manager) in [(0, false), (50, false), (slow, false), (50, true), (slow, true)] {
             let mut desk = Fake { reads_after: Some(reads_after), manager, focus: (300, u64::MAX), keys_up_at: 400, ..Fake::new() };
             assert_eq!(desk.run(&["a", "b", "c"]), Outcome { pasted: 3, stopped: None });
             assert_eq!((desk.pasted.join(""), desk.on_board()), ("abc".into(), "c"), "a read {reads_after} ms after the keys");
