@@ -2,7 +2,7 @@
 //! Nothing is sent until its Translate button is pressed.
 
 use rune::{Align, Color, El, TextEdit, Tx, col, el, row, text, text_input};
-use rune_kit::Select;
+use rune_kit::{Placement, Select};
 
 use super::{Scrolls, accent, button, card, pill, tool};
 use crate::ai::{Event, Stream};
@@ -122,7 +122,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
     let muted = fg.alpha(0.6 * fg.a);
     let t = &s.translate;
     let labels = Language::ALL.map(Language::label);
-    let languages = Select::new(LANGUAGES, &labels).label("Translate to").width(190.0).menu_width(210.0).current(Some(s.cfg.translate_to.label()))
+    let languages = Select::new(LANGUAGES, &labels).label("Translate to").width(190.0).menu_width(210.0).placement(Placement::BottomStart).current(Some(s.cfg.translate_to.label()))
         .open(s.open_select == Some(LANGUAGES))
         .on_toggle(|s: &mut Island| s.open_select = if s.open_select == Some(LANGUAGES) { None } else { Some(LANGUAGES) })
         .on_close(|s: &mut Island| s.open_select = None)
@@ -164,10 +164,8 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
         (Ok(_), Some(problem)) => footer.child(line(problem, fg)),
         (Ok(_), None) => footer.child(line(format!("Translate sends the text to {}.", crate::ai::recipient(&s.cfg)), muted)),
     };
-    let footer = footer.child(if t.running() { button(s, "translate-cancel", "Cancel", true).on_press(|s: &mut Island| s.translate.cancel()) } else {
-        let ready = service.is_ok() && !t.text.text.trim().is_empty() && too_long("", &t.text.text).is_none();
-        button(s, "translate-send", "Translate", ready).on_press(Island::translate)
-    });
+    let ready = service.is_ok() && !t.running() && !t.text.text.trim().is_empty() && too_long("", &t.text.text).is_none();
+    let footer = footer.child(button(s, "translate-send", "Translate", ready).on_press(Island::translate));
     col().key("translate").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(10.0)
         .child(header)
         .child(row().key("translate-body").w_full().grow(1.0).min_h(0.0).gap(10.0).child(source).child(result))
@@ -182,7 +180,10 @@ fn translation(s: &Island, r: &Translation) -> El {
     let caption = format!("{} by {}{}", r.language.label(), r.by, if changed { ", of the earlier text" } else { "" });
     let mut head = row().key("translation-head").w_full().min_h(44.0).pl(12.0).pr(8.0).py(6.0).gap(8.0).center_y()
         .child(text(caption).key("translation-caption").font(s.cfg.font(12.0, 600.0).lh(16.0)).color(muted).grow(1.0).min_w(0.0).align(Align::Start).wrap());
-    if r.ended.is_some() && !r.text.is_empty() {
+    if r.ended.is_none() {
+        // Here, not in the Translate button's place, where a second click would send the text again.
+        head = head.child(pill(s, "translate-cancel", "Cancel").on_press(|s: &mut Island| s.translate.cancel()));
+    } else if !r.text.is_empty() {
         head = head.child(pill(s, "translation-copy", if r.copied { "Copied" } else { "Copy" }).on_press_tx(|s: &mut Island, tx: &mut Tx| if let Some(r) = &mut s.translate.result {
             tx.copy(r.text.clone());
             r.copied = true;
