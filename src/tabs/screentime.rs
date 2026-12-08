@@ -99,7 +99,7 @@ fn clear_button(s: &Island) -> El {
 fn off(s: &Island) -> El {
     let fg = s.cfg.text();
     let muted = fg.alpha(0.6 * fg.a);
-    let line = |t: String| text(t).font(s.cfg.font(13.0, 400.0).lh(19.0)).color(muted).w_full();
+    let line = |t: String| text(t).font(s.cfg.font(13.0, 400.0).lh(19.0)).color(muted).wrap().w_full();
     let mut root = col().key("screen-time").w_full().h_full().px(24.0).pt(20.0).pb(16.0).gap(10.0)
         .child(row().gap(8.0).center_y()
             .child(icon(&icons::HOURGLASS, 18.0).color(accent::indigo()).a11y_hidden())
@@ -135,7 +135,7 @@ pub fn view(s: &Island) -> El {
 
     let mut root = col().key("screen-time").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(10.0).child(tools);
     if let Some(problem) = st.log.problem {
-        root = root.child(text(format!("Not counting. {problem}")).key("screen-time-problem").font(s.cfg.font(12.0, 500.0).lh(17.0)).color(accent::orange()).w_full());
+        root = root.child(text(format!("Not counting. {problem}")).key("screen-time-problem").font(s.cfg.font(12.0, 500.0).lh(17.0)).color(accent::orange()).wrap().w_full());
     } else if apps.is_empty() {
         root = root.child(empty(s, "Nothing counted yet. Ripple itself doesn't count."));
     }
