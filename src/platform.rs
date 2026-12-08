@@ -353,10 +353,11 @@ pub fn raise_window(wanted: impl Fn(&[String]) -> bool) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync};
         let Some(hwnd) = app_windows().into_iter().find(|w| window_program(*w).is_some_and(|p| wanted(&[p]))) else { return false };
         let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
-        // SAFETY: a stale handle only makes the calls fail. The user just pressed the Island, so Windows allows it.
+        // SAFETY: a stale handle only makes the calls fail. The user just pressed the Island, so Windows should allow it.
         unsafe {
-            if IsIconic(hwnd) != 0 { ShowWindowAsync(hwnd, SW_RESTORE); }
-            SetForegroundWindow(hwnd) != 0
+            // A restored window is on screen even if Windows then refuses it focus.
+            let restored = IsIconic(hwnd) != 0 && ShowWindowAsync(hwnd, SW_RESTORE) != 0;
+            SetForegroundWindow(hwnd) != 0 || restored
         }
     }
     // Starting an app on macOS (`open -a`) already brings a running one forward.
