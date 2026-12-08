@@ -11,7 +11,8 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/tabs/` | One module per Large Mode tab: its state, actions, and view. `mod.rs` maps each tab to its view and size |
 | `src/settings.rs` | The Settings window. Each change saves at once |
 | `src/config.rs` | Every user setting (one JSON value in `prefs.json`), the `Tab` list, themes, AI providers |
-| `src/system.rs` | OS queries: now playing, battery, Bluetooth, camera, mic, launching apps |
+| `src/system.rs` | OS queries: now playing, battery, camera, mic, launching apps |
+| `src/bluetooth.rs` | Bluetooth devices connected now, their battery levels, and when a low one alerts |
 | `src/net.rs` | Weather, the AI assistant stream, images by URL |
 | `src/stocks.rs` | Stock quotes (Yahoo Finance) and the Sure portfolio |
 | `src/downloads.rs` | Download progress from each OS, shown as a live activity |

@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod agents;
+mod bluetooth;
 mod calc;
 mod command;
 mod config;
@@ -398,6 +399,7 @@ fn island_spec() -> AppSpec<Island> {
                 s.mode = Mode::Large;
                 s.tab = Tab::System;
                 s.percent = Some(57);
+                s.bluetooth = vec![bluetooth_device("WH-1000XM4", Some(80)), bluetooth_device("Wireless Keyboard K380", Some(15)), bluetooth_device("Speaker", None)];
                 const GB: u64 = 1 << 30;
                 s.stats = Some(system::Stats { cpu: 7.0, mem_used: 29 * GB, mem_total: 48 * GB, disk_free: 810 * GB, disk_total: 990 * GB, down: 15_200, up: 3_100,
                     top_cpu: vec![("firefox".into(), 12.4), ("rust-analyzer".into(), 6.1), ("ripple".into(), 0.8)],
@@ -614,7 +616,8 @@ fn island_spec() -> AppSpec<Island> {
                 s.poll(4.0, &mut tx); // the camera alert ends; the mic alert takes its turn
                 s.poll(8.0, &mut tx); // both icons stay
             }),
-            ("bluetooth-off", |s| { let mut tx = rune::Tx::default(); s.set_bluetooth(true, &mut tx); s.set_bluetooth(false, &mut tx); s.set_bluetooth(false, &mut tx); }),
+            ("bluetooth-off", |s| { let mut tx = rune::Tx::default(); s.set_bluetooth(vec![bluetooth_device("WH-1000XM4", None)], &mut tx); s.set_bluetooth(Vec::new(), &mut tx); s.set_bluetooth(Vec::new(), &mut tx); }),
+            ("bluetooth-low", |s| { s.set_bluetooth(vec![bluetooth_device("WH-1000XM4", Some(15))], &mut rune::Tx::default()); }),
             ("vpn", |s| { s.cfg.vpn_alerts = true; let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); }),
             ("vpn-live", |s| { s.cfg.vpn_alerts = true; let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); s.poll(4.0, &mut tx); }),
             ("vpn-off", |s| { s.cfg.vpn_alerts = true; let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); s.poll(4.0, &mut tx); s.set_vpn(None, &mut tx); }),
@@ -628,6 +631,9 @@ fn island_spec() -> AppSpec<Island> {
         ..AppSpec::new("Ripple", CANVAS, || unreachable!("state comes from App::init"), island::view)
     }
 }
+
+/// A scene's Bluetooth device.
+fn bluetooth_device(name: &str, battery: Option<u8>) -> bluetooth::Device { bluetooth::Device { address: name.into(), name: name.into(), battery } }
 
 /// A scene's VPN exit.
 fn vpn_exit() -> vpn::Exit { vpn::Exit { ip: "185.65.135.1".into(), country: "Sweden".into(), code: "SE".into() } }
