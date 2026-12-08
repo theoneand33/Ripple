@@ -87,8 +87,17 @@ impl Config {
         self.settle_profiles(now);
     }
 
-    /// Counts the starts so far as followed, so a schedule being edited changes nothing until a start comes.
+    /// Counts the starts so far as followed.
     fn settle_profiles(&mut self, now: i64) { self.profile_start = self.last_start(now).map_or(0, |(start, _)| start) }
+
+    /// An edited schedule changes nothing until a start comes. One that came before the edit and still
+    /// waits for the Island to close goes on waiting, unless the edit took it away.
+    fn edit_schedule(&mut self, now: i64, edit: impl FnOnce(&mut Config)) {
+        let last = |c: &Config| c.last_start(now).map(|(start, p)| (start, p.name.clone()));
+        let waiting = last(self).filter(|_| self.profile_due(now));
+        edit(self);
+        if waiting.is_none() || last(self) != waiting { self.settle_profiles(now) }
+    }
 
     fn switch_profile(&mut self, name: &str) -> bool {
         if self.profile == name { return false }
@@ -115,14 +124,12 @@ impl Config {
 
     pub fn remove_profile(&mut self, name: &str, now: i64) {
         if !self.can_remove_profile(name) { return }
-        self.profiles.retain(|p| p.name != name);
+        self.edit_schedule(now, |c| c.profiles.retain(|p| p.name != name));
         if self.profiles.is_empty() { self.profile.clear() }
-        self.settle_profiles(now);
     }
 
     pub fn set_profile_at(&mut self, name: &str, at: Option<u32>, now: i64) {
-        if let Some(p) = self.profiles.iter_mut().find(|p| p.name == name) { p.at = at }
-        self.settle_profiles(now);
+        self.edit_schedule(now, |c| if let Some(p) = c.profiles.iter_mut().find(|p| p.name == name) { p.at = at });
     }
 
     /// Repairs a hand-edited file: each profile has its own name and a time within the day, and one is in use.
@@ -228,6 +235,22 @@ mod tests {
         assert!(c.profile_due(MONDAY + 9 * 60));
         c.pick_profile("Home", MONDAY + 9 * 60 + 5);
         assert!(!c.profile_due(MONDAY + 9 * 60 + 6) && c.profile == "Home");
+    }
+
+    #[test]
+    fn a_start_that_waits_for_the_island_outlasts_an_edit_of_the_others() {
+        let evening = MONDAY + 18 * 60 + 10;
+        let mut c = two();
+        c.add_profile("Spare", MONDAY);
+        c.follow_profiles(MONDAY + 9 * 60);
+        assert!(c.profile == "Work" && c.profile_due(evening));
+        c.set_profile_at("Work", Some(10 * 60), evening);
+        c.remove_profile("Spare", evening);
+        assert!(c.profile_due(evening), "Home still waits");
+        let mut moved = c.clone();
+        moved.set_profile_at("Home", Some(18 * 60 + 30), evening);
+        assert!(!moved.profile_due(evening) && moved.profile_due(evening + 20), "its own start moved on");
+        assert!(c.follow_profiles(evening) && c.profile == "Home");
     }
 
     #[test]
