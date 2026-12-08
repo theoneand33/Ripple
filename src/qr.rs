@@ -1,8 +1,12 @@
-//! QR codes in an image: what one says, and whether that is a web link. Blocks; call it off the
+//! QR codes in an image: what each says, and whether that is a web link. Blocks; call it off the
 //! UI thread.
 
-/// What the first readable QR code in a PNG says; None when it holds none.
-pub fn read(png: &[u8]) -> Option<String> {
+/// What each readable QR code in a PNG says, from the top of the image down; a text two codes
+/// share is listed once. Empty when it holds none.
+pub fn read(png: &[u8]) -> Vec<String> { codes(png).unwrap_or_default() }
+
+/// None when the PNG can't be read.
+fn codes(png: &[u8]) -> Option<Vec<String>> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
     let mut reader = decoder.read_info().ok()?;
@@ -15,11 +19,19 @@ pub fn read(png: &[u8]) -> Option<String> {
         if px < 3 { p[0] } else { ((u32::from(p[0]) * 299 + u32::from(p[1]) * 587 + u32::from(p[2]) * 114) / 1000) as u8 }
     };
     // A dark page often shows its code light on dark, which the detector reads only inverted.
-    decode(w, h, grey).or_else(|| decode(w, h, |x, y| 255 - grey(x, y)))
+    let mut found = [decode(w, h, grey), decode(w, h, |x, y| 255 - grey(x, y))].concat();
+    found.sort();
+    let mut says: Vec<String> = Vec::new();
+    for (_, text) in found { if !says.contains(&text) { says.push(text) } }
+    Some(says)
 }
 
-fn decode(w: usize, h: usize, grey: impl FnMut(usize, usize) -> u8) -> Option<String> {
-    rqrr::PreparedImage::prepare_from_greyscale(w, h, grey).detect_grids().iter().find_map(|g| g.decode().ok()).map(|(_, says)| says).filter(|says| !says.is_empty())
+/// Each code's top-left corner, as (y, x), and what it says.
+fn decode(w: usize, h: usize, grey: impl FnMut(usize, usize) -> u8) -> Vec<((i32, i32), String)> {
+    rqrr::PreparedImage::prepare_from_greyscale(w, h, grey).detect_grids().iter().filter_map(|g| {
+        let at = (g.bounds.iter().map(|p| p.y).min()?, g.bounds.iter().map(|p| p.x).min()?);
+        g.decode().ok().map(|(_, says)| (at, says)).filter(|(_, says)| !says.is_empty())
+    }).collect()
 }
 
 /// What a code says, when that is a single http or https link. A character that could make the
@@ -57,15 +69,28 @@ mod tests {
     #[test]
     fn codes_read_in_any_colours_and_either_way_round() {
         let says = "https://example.com/menu?table=4";
-        assert_eq!(read(&png_of(says, png::ColorType::Rgb, &[20, 30, 90], &[250, 250, 240])).as_deref(), Some(says));
-        assert_eq!(read(&png_of(says, png::ColorType::Rgba, &[255, 255, 255, 255], &[0, 0, 0, 255])).as_deref(), Some(says), "light on dark");
-        assert_eq!(read(&png_of("WIFI:S:Café;;", png::ColorType::Grayscale, &[0], &[255])).as_deref(), Some("WIFI:S:Café;;"));
+        assert_eq!(read(&png_of(says, png::ColorType::Rgb, &[20, 30, 90], &[250, 250, 240])), [says]);
+        assert_eq!(read(&png_of(says, png::ColorType::Rgba, &[255, 255, 255, 255], &[0, 0, 0, 255])), [says], "light on dark");
+        assert_eq!(read(&png_of("WIFI:S:Café;;", png::ColorType::Grayscale, &[0], &[255])), ["WIFI:S:Café;;"]);
+    }
+
+    #[test]
+    fn every_code_reads_from_the_top_down_and_a_repeat_once() {
+        let grey = |says: &str, dark: u8, light: u8| image::load_from_memory(&png_of(says, png::ColorType::Grayscale, &[dark], &[light])).unwrap().to_luma8();
+        let mut page = image::GrayImage::from_pixel(700, 700, image::Luma([255]));
+        // The light-on-dark code sits between the others, so one pass alone can't give the order.
+        for (code, x, y) in [(grey("third", 0, 255), 20, 480), (grey("second", 255, 0), 300, 250), (grey("first", 0, 255), 20, 20), (grey("third", 0, 255), 400, 480)] {
+            image::imageops::replace(&mut page, &code, x, y);
+        }
+        let mut png = Vec::new();
+        page.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+        assert_eq!(read(&png), ["first", "second", "third"]);
     }
 
     #[test]
     fn an_image_without_a_code_reads_as_none() {
-        assert_eq!(read(include_bytes!("../assets/icons/icon.png")), None);
-        assert_eq!(read(b"not a png"), None);
+        assert!(read(include_bytes!("../assets/icons/icon.png")).is_empty());
+        assert!(read(b"not a png").is_empty());
     }
 
     #[test]
