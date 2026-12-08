@@ -2,9 +2,9 @@
 //! round; beside it a timer and a stopwatch. While one runs, the compact Island shows it beside a ring, as a live activity.
 
 use rune::tok::TextStyle;
-use rune::{El, col, el, icon, row, text};
+use rune::{El, TextEdit, col, el, icon, row, text};
 
-use super::{accent, chip, chip_button, ring, tinted, tool};
+use super::{accent, chip, chip_button, clip, field, ring, tinted, tool};
 use crate::config::Config;
 use crate::icons;
 use crate::island::Island;
@@ -64,14 +64,33 @@ pub struct Timer {
     pub left: f64,
     pub ends: Option<f64>,
     pub rung: bool,
+    /// What it is for ("pasta"), as typed; empty for none.
+    pub name: TextEdit,
 }
 
 impl Default for Timer {
-    fn default() -> Self { Timer { length: 5.0 * 60.0, left: 5.0 * 60.0, ends: None, rung: false } }
+    fn default() -> Self { Timer { length: 5.0 * 60.0, left: 5.0 * 60.0, ends: None, rung: false, name: TextEdit::new("") } }
 }
+
+/// The most of a timer's name the compact Island shows, in characters.
+const NAME: usize = 16;
 
 impl Timer {
     pub fn label(&self) -> String { if self.rung { "Done".into() } else { clock_label(self.left.ceil()) } }
+
+    /// What the compact Island shows: "pasta 4:12", then "pasta done"; the time alone with no name.
+    fn named_label(&self) -> String {
+        match self.name.text.trim() {
+            "" => self.label(),
+            name => format!("{} {}", clip(name, NAME), if self.rung { "done".into() } else { self.label() }),
+        }
+    }
+
+    /// What a screen reader hears for it.
+    fn spoken(&self) -> String {
+        let name = match self.name.text.trim() { "" => "Timer".to_string(), name => format!("{name} timer") };
+        if self.rung { format!("{name} done") } else { format!("{name}, {} left", self.label()) }
+    }
 
     pub fn percent(&self) -> f32 { ((1.0 - self.left / self.length) * 100.0).clamp(0.0, 100.0) as f32 }
 
@@ -223,8 +242,7 @@ fn shown(p: &Pomodoro) -> Shown {
         let time = p.label();
         Shown { key: "pomodoro", glyph: if p.focus { &icons::TIMER } else { &icons::COFFEE }, tint: color(p.focus), percent: f32::from(p.percent()), spoken: format!("{}, {time} left", if p.focus { "Focus" } else { "Break" }), time }
     } else if p.timer.ends.is_some() || p.timer.rung {
-        let time = p.timer.label();
-        Shown { key: "timer", glyph: &icons::TIMER, tint: if p.timer.rung { accent::red() } else { accent::teal() }, percent: p.timer.percent(), spoken: if p.timer.rung { "Timer done".into() } else { format!("Timer, {time} left") }, time }
+        Shown { key: "timer", glyph: &icons::TIMER, tint: if p.timer.rung { accent::red() } else { accent::teal() }, percent: p.timer.percent(), spoken: p.timer.spoken(), time: p.timer.named_label() }
     } else {
         let time = p.stopwatch.label();
         Shown { key: "stopwatch", glyph: &icons::TIMER, tint: accent::indigo(), percent: p.stopwatch.percent(), spoken: format!("Stopwatch, {time}"), time }
@@ -253,7 +271,9 @@ fn timer_view(s: &Island) -> El {
     }
     row().key("timer").w_full().gap(18.0).center_y()
         .child(dial(s, "timer", t.percent(), tint, t.label()))
-        .child(col().gap(12.0).child(presets).child(row().gap(10.0).center_y()
+        .child(col().grow(1.0).min_w(0.0).gap(10.0)
+            .child(row().w_full().child(field(s, "timer-name", &t.name, "Label (optional)", |s: &mut Island| &mut s.pomodoro.timer.name, |_, tx| tx.blur())))
+            .child(presets).child(row().gap(10.0).center_y()
             .child(tinted(s, "timer-start", if t.ends.is_some() { "Pause" } else { "Start" }, tint)
                 .on_press(|s: &mut Island| s.pomodoro.timer.toggle(crate::date::wall())))
             .child(tool(s, "timer-reset", &icons::ROTATE_CCW, "Reset").on_press(|s: &mut Island| s.pomodoro.timer.reset()))))
@@ -381,6 +401,25 @@ mod tests {
         p.toggle(0.0);
         p.reset();
         assert!(!p.running() && p.timer.ends.is_some());
+    }
+
+    #[test]
+    fn a_named_timer_says_its_name_while_it_runs_and_once_it_ends() {
+        let mut p = pomodoro(25, 5);
+        p.timer.name.replace_text(" pasta ");
+        p.timer.set(1.0, 0.0);
+        p.timer.toggle(0.0);
+        p.tick_all(30.0);
+        assert_eq!((p.live_label().as_str(), shown(&p).spoken.as_str()), ("pasta 0:30", "pasta timer, 0:30 left"));
+        p.tick_all(61.0);
+        assert_eq!((p.live_label().as_str(), shown(&p).spoken.as_str()), ("pasta done", "pasta timer done"));
+        p.timer.reset();
+        assert_eq!(p.timer.name.text, " pasta ", "kept for the next time");
+        p.timer.name.replace_text("the slow-roasted tomatoes");
+        p.timer.toggle(0.0);
+        assert_eq!(p.live_label(), "the slow-roaste… 1:00", "a long name is cut on the compact Island");
+        p.timer.name.replace_text("  ");
+        assert_eq!((p.live_label().as_str(), shown(&p).spoken.as_str()), ("1:00", "Timer, 1:00 left"));
     }
 
     #[test]
