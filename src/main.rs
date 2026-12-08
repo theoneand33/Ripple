@@ -10,6 +10,7 @@ mod command;
 mod config;
 mod convert;
 mod date;
+mod desktop;
 mod discord;
 mod downloads;
 mod games;
@@ -276,12 +277,12 @@ fn island_spec() -> AppSpec<Island> {
                 let city = |name: &str, offset: i64| Some(net::City { name: name.into(), offset, sun: Some((now - 4 * 3600, now + 5 * 3600)) });
                 s.clocks.cities = [("London", city("London", 0)), ("New York", city("New York", -5 * 3600)), ("Tokyo", city("Tokyo", 9 * 3600))].map(|(n, c)| (n.to_string(), c)).into();
             }),
-            ("controls", |s| { s.mode = Mode::Large; s.tab = Tab::Controls; s.controls.toggles = [Some(true), Some(false), None, Some(true)]; s.controls.armed = Some(system::Power::Restart) }),
+            ("controls", |s| { s.mode = Mode::Large; s.tab = Tab::Controls; s.controls.toggles = [Some(true), Some(false), None, Some(true), Some(true), None, Some(false)]; s.controls.armed = Some(system::Power::Restart) }),
             ("overview-controls", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Overview;
                 s.cfg.dashboard = [config::Widget::Clock, config::Widget::Panel(Tab::Controls)].map(config::Tile::new).into();
-                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false)];
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false), Some(false), Some(true), Some(true)];
             }),
             ("colors", |s| { s.mode = Mode::Large; s.tab = Tab::Colors; s.colors.color = [0xe8, 0x5d, 0x75] }),
             ("screen-text", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText }),
