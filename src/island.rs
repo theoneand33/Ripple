@@ -345,10 +345,11 @@ impl Placement {
     /// taskbar or Dock, which would cover it.
     pub fn at_top(&self) -> bool { self.top && self.window.1 == 0.0 }
 
-    /// The points at the display's top to keep other windows out of: down to the compact Island's
-    /// bottom, however large it rests or opens. None when that is off, or it isn't at the top.
+    /// The points at the display's top that would keep other windows off the Island: down to the
+    /// compact Island's bottom, however large it rests or opens. None for one at the bottom or
+    /// placed low, where that would cost half the display (a small display's window meets its top anyway).
     pub fn space(&self, cfg: &Config) -> Option<f32> {
-        (cfg.reserve_space && self.at_top()).then(|| (self.y + cfg.compact_h()) * self.zoom)
+        (self.at_top() && self.y <= PAD).then(|| (self.y + cfg.compact_h()) * self.zoom)
     }
 
     /// The tallest the Island gets with its dock and shadow still on the display.
@@ -729,9 +730,9 @@ impl Island {
 
     /// The layer surface's placement, how it treats the space panels reserve, and whether it spans
     /// its edge (Wayland layer-shell). To reserve space itself it must be anchored along the whole
-    /// top edge, and it then sits below the panels there.
+    /// top edge, and can't ignore panels: compositors place this layer first, so a panel there moves below it.
     pub fn layer(&self) -> (OverlayPlacement, ExclusiveZone, bool) {
-        if let Some(space) = self.placement.space(&self.cfg) {
+        if let Some(space) = self.placement.space(&self.cfg).filter(|_| self.cfg.reserve_space) {
             return (OverlayPlacement::Edge { edge: ScreenEdge::Top, margin: 0.0, align: Align::Start, inset: 0.0 }, ExclusiveZone::Reserve(space.ceil() as u32), true);
         }
         let [x, y, width, height] = self.placement.frame();
@@ -742,7 +743,7 @@ impl Island {
     /// windows that resized each time it came and went would be worse. The tray's Hide releases it.
     pub fn reserve_space(&mut self) {
         let Some(me @ Host::Window(_)) = &self.me else { return };
-        let space = self.placement.space(&self.cfg).filter(|_| me.is_visible() && crate::reserve::possible(Some(me)));
+        let space = self.placement.space(&self.cfg).filter(|_| self.cfg.reserve_space && me.is_visible() && crate::reserve::possible(Some(me)));
         self.reserved.set(space.and_then(|points| Band::on(&self.screen(), &self.screens, points)));
     }
 
@@ -1389,6 +1390,7 @@ impl Island {
             self.set_tab(self.first_tab());
         }
         let size = self.screen().size;
+        // What `layer` reads besides the placement.
         let zones = |c: &Config| (c.overlap_panels, c.reserve_space, c.notch_mode);
         if old.display != self.cfg.display || zones(&old) != zones(&self.cfg) || Placement::of(&old, size) != Placement::of(&self.cfg, size) { self.place_window() }
         if (old.location != self.cfg.location || old.weather_unit != self.cfg.weather_unit)
@@ -2963,6 +2965,29 @@ mod tests {
         s.remind("Look away 20s".into(), 0.0);
         s.poll(7.0, &mut Tx::default());
         assert!(!s.reminding() && s.mode == Mode::Large, "a reminder ending leaves it open too");
+    }
+
+    #[test]
+    fn only_an_island_at_the_top_has_windows_kept_below_it() {
+        let space = |cfg: Config, display| Placement::of(&cfg, display).space(&cfg);
+        let at = |position_mode| space(Config { position_mode, ..Config::default() }, (1920.0, 1080.0));
+        assert_eq!([at(Position::TopCenter), at(Position::TopLeft), at(Position::TopRight)], [Some(60.0), Some(55.0), Some(55.0)]);
+        assert_eq!([at(Position::BottomCenter), at(Position::BottomLeft), at(Position::BottomRight)], [None; 3]);
+        assert_eq!(space(Config { notch_mode: true, ..Config::default() }, (1920.0, 1080.0)), Some(34.0));
+        let free = |island_y, display| space(Config { position_mode: Position::Free, island_y, ..Config::default() }, display);
+        assert_eq!(free(10.0, (1920.0, 1080.0)), Some(50.0));
+        assert_eq!([free(400.0, (1920.0, 1080.0)), free(400.0, (1024.0, 600.0))], [None; 2], "low, even where the window fills the display");
+        let large = Config { island_scale: 150.0, position_mode: Position::TopCenter, ..Config::default() };
+        assert_eq!(space(large.clone(), (2560.0, 1440.0)), Some(60.0 * large.zoom()), "as large as the Island is drawn");
+    }
+
+    #[test]
+    fn a_layer_reserves_space_only_along_the_whole_top_edge() {
+        let layer = |cfg| Island::new(Store::memory(cfg), vec![]).layer();
+        let on = Config { reserve_space: true, overlap_panels: true, position_mode: Position::TopCenter, ..Config::default() };
+        assert!(matches!(layer(on.clone()), (OverlayPlacement::Edge { edge: ScreenEdge::Top, .. }, ExclusiveZone::Reserve(60), true)));
+        assert!(matches!(layer(Config { position_mode: Position::BottomCenter, ..on.clone() }), (OverlayPlacement::Rect { .. }, ExclusiveZone::Ignore, false)), "back to the panels setting");
+        assert!(matches!(layer(Config { reserve_space: false, overlap_panels: false, ..on }), (OverlayPlacement::Rect { .. }, ExclusiveZone::Auto, false)));
     }
 
     #[test]

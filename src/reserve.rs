@@ -69,7 +69,8 @@ impl Reserved {
         self.band = band;
         #[cfg(not(target_os = "macos"))]
         {
-            // The new one first, so windows move once.
+            // Windows would put the new one below the old. Elsewhere the new one comes first, so windows move once.
+            if cfg!(windows) { self.native = None }
             let next = band.and_then(|b| native::Bar::new(b).map_err(|e| eprintln!("Ripple: could not keep windows below the Island: {e}")).ok());
             self.native = next;
         }
@@ -156,7 +157,8 @@ mod native {
                     TASKBAR.store(RegisterWindowMessageW(created.as_ptr()), Ordering::Relaxed);
                     let module = GetModuleHandleW(std::ptr::null());
                     let mut wc: WNDCLASSW = std::mem::zeroed();
-                    (wc.lpfnWndProc, wc.hInstance, wc.lpszClassName) = (Some(proc), module, class.as_ptr());
+                    wc.lpfnWndProc = Some(proc);
+                    (wc.hInstance, wc.lpszClassName) = (module, class.as_ptr());
                     RegisterClassW(&wc);
                     let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, class.as_ptr(), class.as_ptr(), WS_POPUP, band.x, band.y, 1, 1, std::ptr::null_mut(), std::ptr::null_mut(), module, std::ptr::null());
                     let _ = tx.send(hwnd as isize);
@@ -235,7 +237,7 @@ mod native {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
@@ -243,7 +245,6 @@ mod tests {
         Screen { name: String::new(), target: rune::DisplayTarget::Primary, size, scale, origin: (0.0, 0.0), position, primary: false }
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn a_strut_spans_its_display_in_desktop_pixels() {
         let strut = |s: &Screen, all: &[Screen]| Band::on(s, all, 60.0).map(|b| b.strut());
