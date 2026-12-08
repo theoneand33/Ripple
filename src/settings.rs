@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use rune::{Color, Cursor, Cx, Drag, El, FileDialogOptions, FileDialogResult, Phase, ScrollSpec, Shortcut, ShortcutError, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, Kit, RadioGroup, RadioItem, Select, ShortcutRecorder, ShortcutRecorderState, Switch, TextArea, TextInput};
 
-use crate::config::{Config, FullscreenRule, Position, WeatherUnit, PROVIDERS, QuickApp, SEARCH_ENGINES, Store, T3Device, THEMES, Tab, Workflow};
+use crate::config::{Config, FullscreenRule, Position, WeatherUnit, PROVIDERS, Provider, QuickApp, SEARCH_ENGINES, Store, T3Device, THEMES, Tab, Workflow};
 use crate::icons;
 use crate::island::{self, Host, Hotkey};
 use crate::platform::Screen;
@@ -266,6 +266,13 @@ impl Settings {
             if let Err(e) = self.set_hotkey(which, chord.parse().ok().as_ref()) { eprintln!("Ripple: the shortcut {chord} is off: {e}") }
         }
         self.transfer = Some("Imported".into());
+    }
+
+    /// Takes on an AI provider, with its own model and address.
+    pub fn set_provider(&mut self, provider: &Provider) {
+        self.save(|c| { c.ai_provider = provider.id.into(); c.ai_model = provider.model.into(); c.ai_url.clear() });
+        self.ai_model.replace_text(provider.model);
+        self.ai_url.clear();
     }
 
     fn t3_addable(&self) -> bool {
@@ -608,10 +615,7 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                     .open(s.open == Some("provider")).on_toggle(toggle_open("provider")).on_close(close)
                     .on_choose(move |s: &mut Settings, label: &str, _: &mut Tx| {
                         s.open = None;
-                        let Some(provider) = PROVIDERS.iter().find(|p| p.label == label) else { return };
-                        s.save(|c| { c.ai_provider = provider.id.into(); c.ai_model = provider.model.into(); c.ai_url.clear() });
-                        s.ai_model.replace_text(provider.model);
-                        s.ai_url.clear();
+                        if let Some(provider) = PROVIDERS.iter().find(|p| p.label == label) { s.set_provider(provider) }
                     })
                     .build(k, layer)
             }),

@@ -689,6 +689,7 @@ fn settings_spec() -> AppSpec<Settings> {
             ("panel-stocks", |s| s.page = Page::Tab(Tab::Stocks)),
             ("panel-discord", |s| s.page = Page::Tab(Tab::Discord)),
             ("panel-ai", |s| s.page = Page::Tab(Tab::Assistant)),
+            ("panel-ai-gemini", |s| { s.page = Page::Tab(Tab::Assistant); if let Some(p) = config::PROVIDERS.iter().find(|p| p.id == "gemini") { s.set_provider(p) } }),
             ("panel-pomodoro", |s| s.page = Page::Tab(Tab::Pomodoro)),
             ("panel-limits", |s| s.page = Page::Tab(Tab::Limits)),
             ("panel-tasks", |s| s.page = Page::Tab(Tab::Tasks)),
