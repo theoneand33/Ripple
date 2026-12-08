@@ -16,6 +16,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/net.rs` | Weather, the AI assistant stream, images by URL |
 | `src/stocks.rs` | Stock quotes (Yahoo Finance) and the Sure portfolio |
 | `src/convert.rs` | File conversion for the Shelf: images in Rust, audio and video through `ffmpeg` |
+| `src/track.rs` | Tracked folders: finds files new in a folder once they are fully written, one thread per folder. Read-only |
 | `src/downloads.rs` | Download progress from each OS, shown as a live activity |
 | `src/vpn.rs` | VPN tunnels up now, and the exit IP and country (the user's lookup URL, else ipinfo.io), shown as an alert and a live activity |
 | `src/games.rs` | Match found: known games asking for attention (Windows shell hook, X11/XWayland), League's ready check |

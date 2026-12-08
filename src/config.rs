@@ -612,6 +612,11 @@ pub struct Config {
     pub alerted_events: Vec<String>,
     /// Files dropped on the Island, newest first.
     pub shelf: Vec<std::path::PathBuf>,
+    /// Shelf: folders whose new files join it.
+    pub shelf_folders: Vec<std::path::PathBuf>,
+    /// Shelf: the files on it that came from a tracked folder, or were made from one that did.
+    /// Nextcloud leaves them alone. One that left the Shelf may linger here (Undo can bring it back).
+    pub shelf_tracked: Vec<std::path::PathBuf>,
     pub ai_provider: String,
     pub ai_model: String,
     /// The provider's API base, for a server elsewhere; empty means the provider's own `url`.
@@ -736,6 +741,8 @@ impl Default for Config {
             reminded_tasks: Vec::new(),
             alerted_events: Vec::new(),
             shelf: Vec::new(),
+            shelf_folders: Vec::new(),
+            shelf_tracked: Vec::new(),
             ai_provider: "groq".into(),
             ai_model: PROVIDERS[0].model.into(),
             ai_url: String::new(),

@@ -1253,7 +1253,7 @@ impl Island {
 
     /// Dropped files go on top of the Shelf; one already there moves up.
     pub fn drop_files(&mut self, files: &[std::path::PathBuf], _: &mut Tx) {
-        self.shelf_put(files, |shelf| {
+        self.shelf_put(files, &[], |shelf| {
             shelf.retain(|f| !files.contains(f));
             shelf.splice(0..0, files.iter().cloned());
         });
@@ -1943,6 +1943,7 @@ impl Island {
         // Starting in Large: the tab showing loads now, as it would on opening.
         self.entered_tab();
         self.load_background();
+        self.shelf_track();
         // Their tabs stay hidden until found.
         if self.cfg.t3_devices.is_empty() && !self.cfg.t3_detected { self.t3_detect() }
         // Unless entering the tab just did: two renewals at once would spend one refresh token twice.
