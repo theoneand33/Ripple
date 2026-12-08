@@ -226,9 +226,20 @@ fn run(s: &Arc<Server>, listener: TcpListener) {
         threads.retain(|t| !t.is_finished());
     }
     drop(listener);
-    // Wakes the reads and writes still waiting.
-    for (_, stream) in s.live().connections.values() { let _ = stream.shutdown(Shutdown::Both); }
-    for t in threads { let _ = t.join(); }
+    // Again until all are gone: one may have been about to wait.
+    while threads.iter().any(|t| !t.is_finished()) {
+        for (_, stream) in s.live().connections.values() { cut(stream) }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Closes a connection under the thread serving it, waking the read or write it waits in.
+fn cut(stream: &TcpStream) {
+    let _ = stream.shutdown(Shutdown::Both);
+    // On Windows a shutdown stops only what comes after it: what already waits would until its timeout.
+    #[cfg(windows)]
+    // SAFETY: the socket is open for as long as `stream` is borrowed; with nothing waiting the call only fails.
+    unsafe { windows_sys::Win32::System::IO::CancelIoEx(std::os::windows::io::AsRawSocket::as_raw_socket(stream) as _, std::ptr::null()); }
 }
 
 struct Request { method: String, path: String, headers: Vec<(String, String)> }
