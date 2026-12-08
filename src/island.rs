@@ -416,13 +416,16 @@ pub struct Island {
     /// The pointer last moved over the open menu, or over the Island under its scrim.
     near_menu: bool,
     pub background: Option<Image>,
-    /// The Bluetooth devices connected.
+    /// The Bluetooth devices connected, those asleep since included.
     pub bluetooth: Vec<crate::bluetooth::Device>,
     bluetooth_low: crate::bluetooth::LowAlerts,
     /// The low battery alert's text: the device and its level.
     bluetooth_low_label: String,
-    /// The last Bluetooth poll found nothing connected; a disconnect needs two in a row.
-    bluetooth_missed: bool,
+    /// The last Bluetooth poll found nothing connected, among the devices that keep their link and
+    /// those that sleep; a disconnect needs two in a row.
+    bluetooth_missed: [bool; 2],
+    /// What the last Bluetooth alert says: connected, or disconnected.
+    bluetooth_joined: bool,
     /// The VPN's exit while one is up (`vpn::watch`).
     pub vpn: Option<crate::vpn::Exit>,
     pub camera: bool,
@@ -599,7 +602,8 @@ impl Island {
             bluetooth: Vec::new(),
             bluetooth_low: Default::default(),
             bluetooth_low_label: String::new(),
-            bluetooth_missed: false,
+            bluetooth_missed: [false; 2],
+            bluetooth_joined: false,
             vpn: None,
             camera: false,
             microphone: false,
@@ -841,7 +845,7 @@ impl Island {
         match alert {
             Alert::Charging | Alert::Battery => self.percent_label(),
             // It shows on connect and on disconnect.
-            Alert::Bluetooth => if self.bluetooth.is_empty() { "Disconnected" } else { "Connected" }.into(),
+            Alert::Bluetooth => if self.bluetooth_joined { "Connected" } else { "Disconnected" }.into(),
             Alert::BluetoothLow => self.bluetooth_low_label.clone(),
             // The country it exits from; the live activity after it shows the IP. Fits the alert's width.
             Alert::Vpn => match &self.vpn {
@@ -1574,12 +1578,21 @@ impl Island {
     }
 
     /// The first device connecting and the last one leaving show an alert, and so does a device
-    /// whose battery runs low, in place of its "Connected".
-    pub fn set_bluetooth(&mut self, devices: Vec<crate::bluetooth::Device>, tx: &mut Tx) -> bool {
-        // A failed query reads as "nothing connected": one miss alone is not a disconnect.
-        let missed = std::mem::replace(&mut self.bluetooth_missed, devices.is_empty());
-        if devices.is_empty() && !missed { return false }
-        let turned = devices.is_empty() != self.bluetooth.is_empty();
+    /// whose battery runs low, in place of its "Connected". Devices that sleep count apart from the
+    /// rest, so a mouse on the desk doesn't hide a headset's alerts, and one asleep is still here.
+    pub fn set_bluetooth(&mut self, mut devices: Vec<crate::bluetooth::Device>, tx: &mut Tx) -> bool {
+        // Only one seen awake can have gone to sleep: a mouse in a drawer stays paired too.
+        devices.retain(|d| d.link != crate::bluetooth::Link::Asleep || self.bluetooth.iter().any(|b| b.address == d.address));
+        // The devices before, as they are known now: while a mouse is being paired, Windows doesn't say yet that it is one.
+        let before: Vec<_> = self.bluetooth.iter().map(|b| devices.iter().find(|d| d.address == b.address).unwrap_or(b).clone()).collect();
+        let mut turned = false;
+        for sleeps in [false, true] {
+            let [was, is] = [&before, &devices].map(|list| list.iter().any(|d| d.sleeps() == sleeps));
+            let missed = std::mem::replace(&mut self.bluetooth_missed[usize::from(sleeps)], !is);
+            // A failed query reads as "nothing connected": one miss alone is not a disconnect.
+            if was && !is && !missed { devices.extend(before.iter().filter(|d| d.sleeps() == sleeps).cloned()) }
+            else if was != is { (turned, self.bluetooth_joined) = (true, is) }
+        }
         let changed = devices != self.bluetooth;
         self.bluetooth = devices;
         // Off forgets what was shown, so a device low when the alerts come back on alerts then.
@@ -3220,7 +3233,7 @@ mod tests {
     }
 
     fn headset(battery: Option<u8>) -> Vec<crate::bluetooth::Device> {
-        vec![crate::bluetooth::Device { address: "AA:BB:CC:DD:EE:FF".into(), name: "WH-1000XM4".into(), battery }]
+        vec![crate::bluetooth::Device { address: "AA:BB:CC:DD:EE:FF".into(), name: "WH-1000XM4".into(), battery, link: crate::bluetooth::Link::Steady }]
     }
 
     #[test]
@@ -3266,6 +3279,41 @@ mod tests {
         assert!(!s.set_bluetooth(Vec::new(), &mut tx));
         assert!(s.set_bluetooth(Vec::new(), &mut tx));
         assert_eq!((s.alert(), s.alert_label(Alert::Bluetooth).as_str()), (Some(Alert::Bluetooth), "Disconnected"));
+    }
+
+    #[test]
+    fn a_mouse_that_sleeps_and_wakes_shows_no_alert() {
+        use crate::bluetooth::{Device, Link};
+        let mouse = |link, battery| Device { address: "EB302F55D471".into(), name: "Mouse".into(), battery: Some(battery), link };
+        let mut s = island(Config::default());
+        let mut tx = Tx::default();
+        let mut now = 0.0;
+        // What one poll shows, the alert before it long gone.
+        let mut poll = |devices: Vec<Device>| {
+            now += 10.0;
+            s.poll(now, &mut tx);
+            s.set_bluetooth(devices, &mut tx);
+            s.alert().map(|a| s.alert_label(a))
+        };
+        let shown = |label: &str| Some(label.to_string());
+        assert_eq!(poll(vec![mouse(Link::Asleep, 60)]), None, "paired, but not used yet");
+        assert_eq!(poll(vec![mouse(Link::Steady, 60)]), shown("Connected"), "being paired");
+        for _ in 0..3 { assert_eq!(poll(vec![mouse(Link::Awake, 60)]), None, "known as a mouse since") }
+        assert_eq!(poll(vec![mouse(Link::Awake, 18)]), shown("Mouse 18%"));
+        for _ in 0..3 {
+            for link in [Link::Asleep, Link::Asleep, Link::Asleep, Link::Awake] { assert_eq!(poll(vec![mouse(link, 18)]), None, "{link:?}") }
+        }
+        // A headset comes and goes beside it, whether the mouse is asleep or awake.
+        for link in [Link::Asleep, Link::Awake] {
+            assert_eq!(poll([headset(None), vec![mouse(link, 18)]].concat()), shown("Connected"), "{link:?}");
+            assert_eq!(poll(vec![mouse(link, 18)]), None, "one miss");
+            assert_eq!(poll(vec![mouse(link, 18)]), shown("Disconnected"), "{link:?}");
+        }
+        // Unpaired, or Bluetooth turned off, then back.
+        assert_eq!(poll(Vec::new()), None, "one miss");
+        assert_eq!(poll(Vec::new()), shown("Disconnected"));
+        assert_eq!(poll(vec![mouse(Link::Asleep, 18)]), None, "paired again, still asleep");
+        assert_eq!(poll(vec![mouse(Link::Awake, 18)]), shown("Connected"), "and its 18% was already shown");
     }
 
     #[test]
