@@ -475,7 +475,7 @@ fn stack(key: &str, h: f32) -> El {
 
 fn weather(s: &Island, w: f32, h: f32) -> El {
     let fg = s.cfg.text();
-    let place = s.cfg.location.trim();
+    let place = s.cfg.location.as_str();
     let mut c = stack("weather", h);
     if place.is_empty() {
         return c.child(icon(&icons::CLOUD_SUN, 28.0).color(fg.alpha(0.5 * fg.a)))

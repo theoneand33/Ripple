@@ -44,7 +44,7 @@ pub use habits::Habits;
 pub use limits::Limits;
 pub use notes::{Notes, width as notes_width};
 pub use shelf::{CONVERT as SHELF_CONVERT, Shelf};
-pub use pomodoro::{Clock, Lengths as PomodoroLengths, Pomodoro, bubble as pomodoro_bubble, live as pomodoro_live};
+pub use pomodoro::{Clock, Lengths as PomodoroLengths, Phase as PomodoroPhase, Pomodoro, bubble as pomodoro_bubble, live as pomodoro_live};
 pub use search::Finder;
 pub use stocks::Stocks;
 pub use stremflix::Stremflix;
