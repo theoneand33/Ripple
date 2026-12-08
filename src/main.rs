@@ -331,6 +331,14 @@ fn island_spec() -> AppSpec<Island> {
             }),
             ("screen-text-download", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText; s.screen_text.step = tabs::ScreenTextStep::Reading(true) }),
             ("pomodoro", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.left = 18.0 * 60.0 + 42.0; s.pomodoro.rounds = 2 }),
+            ("pomodoro-long-break", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Pomodoro;
+                s.cfg.pomodoro_long_break = 15;
+                s.pomodoro = tabs::Pomodoro::new(tabs::PomodoroLengths::of(&s.cfg));
+                s.pomodoro.enter(tabs::PomodoroPhase::LongBreak);
+                (s.pomodoro.left, s.pomodoro.rounds) = (11.0 * 60.0 + 30.0, 4);
+            }),
             // Ends on the app clock, which starts near zero in a headless render.
             ("timer", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Timer; s.pomodoro.timer.set(10.0, 0.0); s.pomodoro.timer.left = 4.0 * 60.0 + 12.0 }),
             ("stopwatch", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Stopwatch; s.pomodoro.stopwatch.elapsed = 83.0 }),
@@ -705,6 +713,7 @@ fn settings_spec() -> AppSpec<Settings> {
             ("panel-discord", |s| s.page = Page::Tab(Tab::Discord)),
             ("panel-ai", |s| s.page = Page::Tab(Tab::Assistant)),
             ("panel-pomodoro", |s| s.page = Page::Tab(Tab::Pomodoro)),
+            ("panel-pomodoro-long-break", |s| { s.page = Page::Tab(Tab::Pomodoro); s.cfg.pomodoro_long_break = 15 }),
             ("panel-limits", |s| s.page = Page::Tab(Tab::Limits)),
             ("panel-tasks", |s| s.page = Page::Tab(Tab::Tasks)),
         ],
