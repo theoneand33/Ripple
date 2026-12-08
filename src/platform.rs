@@ -454,7 +454,7 @@ fn desktop_is(name: &str) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn gnome_wayland() -> bool { crate::system::wayland_session() && desktop_is("GNOME") }
+pub fn gnome_wayland() -> bool { crate::system::wayland_session() && desktop_is("GNOME") }
 
 /// Calls the optional Window Calls GNOME extension; None when it isn't installed or failed.
 #[cfg(target_os = "linux")]

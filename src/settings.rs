@@ -821,9 +821,12 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                 style.push(toggle(s, k, "Glass", cfg.glass, |c| c.glass = !c.glass));
             }
             // Only the Wayland layer-shell overlay can be pushed below a panel.
-            if s.island.as_ref().is_some_and(Host::is_overlay) {
+            // One that keeps windows below it has to stay below panels too.
+            let keeps = island::Placement::of(cfg, (1920.0, 1080.0)).at_top() && crate::reserve::possible(s.island.as_ref());
+            if s.island.as_ref().is_some_and(Host::is_overlay) && !(keeps && cfg.reserve_space) {
                 style.push(toggle(s, k, "Overlap panels", cfg.overlap_panels, |c| c.overlap_panels = !c.overlap_panels));
             }
+            if keeps { style.push(toggle(s, k, "Keep maximized windows below the Island", cfg.reserve_space, |c| c.reserve_space = !c.reserve_space)) }
             style.push(toggle(s, k, "Hide when inactive", cfg.hide_inactive, |c| c.hide_inactive = !c.hide_inactive));
             // Linux has no way to keep a window out of a capture.
             if cfg!(any(windows, target_os = "macos")) {
