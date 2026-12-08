@@ -108,7 +108,7 @@ pub struct Settings {
     discord_id: TextEdit,
     discord_secret: TextEdit,
     stocks_currency: TextEdit,
-    pub recorders: HashMap<Hotkey, ShortcutRecorderState>,
+    recorders: HashMap<Hotkey, ShortcutRecorderState>,
     /// The saved chords that could not be registered, at launch or on an import.
     refused: Vec<(Shortcut, ShortcutError)>,
     /// The recorder last seen recording, and when.
