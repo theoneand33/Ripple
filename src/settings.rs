@@ -76,7 +76,7 @@ pub struct Settings {
     text_color: TextEdit,
     bg_image: TextEdit,
     vpn_lookup: TextEdit,
-    location: TextEdit,
+    pub new_city: TextEdit,
     ai_model: TextEdit,
     ai_url: TextEdit,
     api_key: TextEdit,
@@ -125,7 +125,7 @@ impl Settings {
             text_color: edit(&cfg.text_color),
             bg_image: edit(&cfg.bg_image),
             vpn_lookup: edit(&cfg.vpn_lookup),
-            location: edit(&cfg.location),
+            new_city: edit(""),
             ai_model: edit(&cfg.ai_model),
             ai_url: edit(&cfg.ai_url),
             api_key: TextEdit::new("").secure(),
@@ -197,6 +197,12 @@ impl Settings {
     fn add_hide_app(&mut self) {
         let Some(app) = self.hide_app.take() else { return };
         self.save(|c| if !c.hide_apps.contains(&app) { c.hide_apps.push(app) });
+    }
+
+    fn add_city(&mut self) {
+        let name = self.new_city.text.clone();
+        self.new_city.clear();
+        self.save(|c| c.add_location(&name));
     }
 
     fn add_workflow(&mut self) {
@@ -535,12 +541,27 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                 setting(s, "Search engine", choice(s, k, layer, "engine", "Search engine", &engines, &cfg.search_engine, |c, v| c.search_engine = v.into())),
             ])
         }
-        Section::Weather => section(s, "weather", "Weather", vec![
-            setting(s, "Location", TextInput::new(&s.location).label("Location").placeholder("City, ST, Country").width(Some(200.0))
-                .binds(|s| &mut s.location, |c, v| c.location = v.into()).build(k)),
-            setting(s, "Unit", pick(s, k, layer, "unit", "Unit", &WeatherUnit::ALL, cfg.weather_unit, WeatherUnit::label, |c, v| c.weather_unit = v)),
-            toggle(s, k, "Alert before rain or snow", cfg.rain_alerts, |c| c.rain_alerts = !c.rain_alerts),
-        ]),
+        Section::Weather => {
+            let mut rows = vec![stacked(s, "Locations", row().key("add-city").w_full().gap(8.0).center_y()
+                .child(TextInput::new(&s.new_city).label("Add a city").placeholder("City, ST, Country")
+                    .on_edit(|s: &mut Settings| &mut s.new_city).on_submit(|s: &mut Settings, _| s.add_city()).build(k).grow(1.0))
+                .child(IconButton::new(&icons::PLUS).label("Add a city").on_press(Settings::add_city).build(k)))];
+            for city in &cfg.locations {
+                let (show, remove) = (city.clone(), city.clone());
+                let used = if *city == cfg.location { text("Shown").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.6)) } else {
+                    Button::new("Show").variant(ButtonVariant::Ghost).on_press(move |s: &mut Settings| s.save(|c| c.location = show.clone())).build(k).label(format!("Show {city}"))
+                };
+                rows.push(row().key(format!("city-{city}")).w_full().min_h(40.0).gap(8.0).center_y()
+                    .child(text(city).font(cfg.font(14.0, 500.0)).color(fg.alpha(0.85)).grow(1.0).min_w(0.0).truncate())
+                    .child(used)
+                    .child(IconButton::new(&icons::TRASH).label(format!("Remove {city}")).on_press(move |s: &mut Settings| s.save(|c| c.remove_location(&remove))).build(k)));
+            }
+            rows.extend([
+                setting(s, "Unit", pick(s, k, layer, "unit", "Unit", &WeatherUnit::ALL, cfg.weather_unit, WeatherUnit::label, |c, v| c.weather_unit = v)),
+                toggle(s, k, "Alert before rain or snow", cfg.rain_alerts, |c| c.rain_alerts = !c.rain_alerts),
+            ]);
+            section(s, "weather", "Weather", rows)
+        }
         Section::Water => section(s, "water", "Water", vec![
             setting(s, &format!("Daily goal ({} glasses)", cfg.water_goal), slider(s, "water-goal", "Daily goal", (1.0, 20.0, 1.0), |c| c.water_goal as f32, |c, v| c.water_goal = v as u32)).key("water-goal-row"),
             toggle(s, k, "Hourly reminders", cfg.water_reminders, |c| c.water_reminders = !c.water_reminders),
@@ -1010,7 +1031,7 @@ mod tests {
         let cfg = crate::config::import(&crate::config::export(&Config { location: "Oslo".into(), quiet_hours: true, ..Config::default() })).unwrap();
         s.load(cfg, &mut Tx::default());
         assert_eq!((store.get().location.as_str(), store.get().quiet_hours), ("Oslo", true));
-        assert_eq!((s.location.text.as_str(), s.page), ("Oslo", Page::Features), "the fields show it, the page stays");
+        assert_eq!((s.cfg.locations.as_slice(), s.page), (["Oslo".to_string()].as_slice(), Page::Features), "the rows show it, the page stays");
     }
 
     #[test]

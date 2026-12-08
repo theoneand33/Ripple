@@ -534,7 +534,10 @@ pub struct Config {
     pub show_info_idle: bool,
     pub hour12: bool,
     pub weather_unit: WeatherUnit,
+    /// The city whose weather shows, one of `locations`; empty while there are none.
     pub location: String,
+    /// The saved cities, as typed, in the order added.
+    pub locations: Vec<String>,
     /// An alert about an hour before rain or snow starts at the location.
     pub rain_alerts: bool,
     /// Synced lyrics under the Overview player, looked up on LRCLIB by title and artist.
@@ -687,6 +690,7 @@ impl Default for Config {
             hour12: true,
             weather_unit: WeatherUnit::Fahrenheit,
             location: String::new(),
+            locations: Vec::new(),
             rain_alerts: true,
             // Off until asked for: it sends each track's title and artist to lrclib.net.
             lyrics: false,
@@ -785,11 +789,29 @@ impl Config {
         self.safe_zone = self.safe_zone.clamp(0.0, 60.0);
         self.island_scale = if self.island_scale.is_finite() { self.island_scale.clamp(80.0, 200.0) } else { 100.0 };
         for o in [&mut self.compact_opacity, &mut self.large_opacity] { *o = if o.is_finite() { o.clamp(10.0, 100.0) } else { 100.0 } }
+        // A file from before `locations` has only the one city.
+        self.location = self.location.trim().into();
+        if !self.location.is_empty() && !self.locations.contains(&self.location) { self.locations.insert(0, self.location.clone()) }
+        if self.location.is_empty() { self.location = self.locations.first().cloned().unwrap_or_default() }
         self.pomodoro_focus = self.pomodoro_focus.clamp(1, 120);
         self.pomodoro_break = self.pomodoro_break.clamp(1, 60);
         if !SEARCH_ENGINES.iter().any(|e| e.0 == self.search_engine) { self.search_engine = "google".into() }
         if !PROVIDERS.iter().any(|p| p.id == self.ai_provider) { self.ai_provider = PROVIDERS[0].id.into() }
         self
+    }
+
+    /// Saves a city, unless it already is, and shows its weather.
+    pub fn add_location(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() { return }
+        let saved = self.locations.iter().find(|l| l.to_lowercase() == name.to_lowercase()).cloned();
+        self.location = saved.unwrap_or_else(|| { self.locations.push(name.into()); name.into() });
+    }
+
+    /// Forgets a city; the first one left shows in its place.
+    pub fn remove_location(&mut self, name: &str) {
+        self.locations.retain(|l| l != name);
+        if self.location == name { self.location = self.locations.first().cloned().unwrap_or_default() }
     }
 
     pub fn move_tab(&mut self, from: usize, to: usize) {
@@ -1035,6 +1057,27 @@ mod tests {
         assert!(owns("Microsoft Teams", r"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams", &["ms-teams", "Chat | Microsoft Teams"]));
         assert!(owns("WINWORD.EXE", "WINWORD.EXE", &["WINWORD"]));
         assert!(!owns("Code", "code", &["Xcode", "How to code"]) && !owns("!", "!", &["", "?"]) && !owns("Code", "code", &[]));
+    }
+
+    #[test]
+    fn the_one_saved_city_carries_over_and_more_join_it() {
+        let cfg = |json: &str| serde_json::from_str::<Config>(json).unwrap().normalized();
+        let mut c = cfg(r#"{"location": "Paris, France "}"#);
+        assert_eq!((c.location.as_str(), c.locations.as_slice()), ("Paris, France", ["Paris, France".to_string()].as_slice()), "saved before there was a list");
+        c.add_location(" Tokyo ");
+        c.add_location("  ");
+        assert_eq!((c.location.as_str(), c.locations.len()), ("Tokyo", 2), "a new city shows at once");
+        c.add_location("paris, france");
+        assert_eq!((c.location.as_str(), c.locations.len()), ("Paris, France", 2), "a saved one is picked, not repeated");
+        c.remove_location("Tokyo");
+        assert_eq!(c.location, "Paris, France");
+        c.add_location("Oslo");
+        c.remove_location("Oslo");
+        assert_eq!(c.location, "Paris, France", "the first one left takes over");
+        c.remove_location("Paris, France");
+        assert!(c.location.is_empty() && c.locations.is_empty());
+        assert_eq!(cfg(r#"{"locations": ["Oslo"]}"#).location, "Oslo");
+        assert!(cfg("{}").locations.is_empty());
     }
 
     #[test]
