@@ -571,6 +571,8 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
         Section::Pomodoro => section(s, "pomodoro", "Pomodoro", vec![
             setting(s, &format!("Focus ({} min)", cfg.pomodoro_focus), slider(s, "pomodoro-focus", "Focus minutes", (1.0, 120.0, 1.0), |c| c.pomodoro_focus as f32, |c, v| c.pomodoro_focus = v as u32)).key("pomodoro-focus-row"),
             setting(s, &format!("Break ({} min)", cfg.pomodoro_break), slider(s, "pomodoro-break", "Break minutes", (1.0, 60.0, 1.0), |c| c.pomodoro_break as f32, |c, v| c.pomodoro_break = v as u32)).key("pomodoro-break-row"),
+            setting(s, &match cfg.pomodoro_long_break { 0 => "Long break every 4th (off)".to_string(), m => format!("Long break every 4th ({m} min)") },
+                slider(s, "pomodoro-long-break", "Long break minutes", (0.0, 60.0, 1.0), |c| c.pomodoro_long_break as f32, |c, v| c.pomodoro_long_break = v as u32)).key("pomodoro-long-break-row"),
             toggle(s, k, "Sound when a phase or timer ends", cfg.timer_sound, |c| c.timer_sound = !c.timer_sound),
         ]),
         Section::Music => section(s, "music", "Music", vec![

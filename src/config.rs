@@ -589,6 +589,8 @@ pub struct Config {
     /// Pomodoro: how long a focus phase and a break last, in minutes.
     pub pomodoro_focus: u32,
     pub pomodoro_break: u32,
+    /// Pomodoro: minutes of the break after every fourth round; 0 keeps it as long as the others.
+    pub pomodoro_long_break: u32,
     /// A chime when a Pomodoro phase or the timer ends, except while it's quiet.
     pub timer_sound: bool,
     /// Contributions: the GitHub and LeetCode user names whose graphs show; empty leaves one out.
@@ -726,6 +728,7 @@ impl Default for Config {
             water_to: 21,
             pomodoro_focus: 25,
             pomodoro_break: 5,
+            pomodoro_long_break: 0,
             timer_sound: true,
             github_user: String::new(),
             leetcode_user: String::new(),
@@ -795,6 +798,7 @@ impl Config {
         if self.location.is_empty() { self.location = self.locations.first().cloned().unwrap_or_default() }
         self.pomodoro_focus = self.pomodoro_focus.clamp(1, 120);
         self.pomodoro_break = self.pomodoro_break.clamp(1, 60);
+        self.pomodoro_long_break = self.pomodoro_long_break.min(60);
         if !SEARCH_ENGINES.iter().any(|e| e.0 == self.search_engine) { self.search_engine = "google".into() }
         if !PROVIDERS.iter().any(|p| p.id == self.ai_provider) { self.ai_provider = PROVIDERS[0].id.into() }
         self
