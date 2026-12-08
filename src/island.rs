@@ -1125,8 +1125,9 @@ impl Island {
         if self.mode == Mode::Large && self.cfg.close_on_leave { self.close_unless_reached(tx) }
     }
 
-    /// A drag that held the Island open let go outside it. Rune may report the pointer gone only
-    /// after this, so the wait covers a leave still to come.
+    /// The pointer is off the Island through no wish to leave: a drag that held it open let go
+    /// outside, or the Island shrank. Rune may report the pointer gone only after this, so the
+    /// wait covers a leave still to come.
     pub(crate) fn linger(&mut self, tx: &mut Tx) {
         let at = tx.clock() + 3.0;
         self.linger_until = Some(self.linger_until.map_or(at, |t| t.max(at)));

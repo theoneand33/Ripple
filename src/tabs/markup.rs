@@ -110,6 +110,8 @@ impl Island {
     fn markup_done(&mut self, tx: &mut Tx) {
         self.markup_label_done(tx);
         if let Some(shot) = &mut self.screen_text.shot { shot.marking = false }
+        // The Island shrinks away from the button under the pointer.
+        self.linger(tx);
     }
 
     fn markup_tool(&mut self, tool: Tool, tx: &mut Tx) {
@@ -448,6 +450,8 @@ mod tests {
         click(&mut rt, "markup-done");
         assert_eq!(marks(&rt).len(), 2);
         assert!(rt.find("markup-stage").is_none());
+        step(&mut rt, 90);
+        assert!(rt.state.mode == Mode::Large && rt.find("markup-start").is_some(), "the smaller tab stays open though the pointer is off it");
     }
 
     #[test]
