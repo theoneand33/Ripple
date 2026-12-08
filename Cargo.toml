@@ -37,9 +37,7 @@ pulldown-cmark = { version = "0.13", default-features = false }
 pure-onnx-ocr = "0.3.2"
 # Screen Text: QR codes in the shot (src/qr.rs).
 rqrr = { version = "0.11", default-features = false }
-
-[dev-dependencies]
-# Draws the codes src/qr.rs's tests read.
+# Clipboard: the QR code of a copied text (src/qr.rs).
 qrcode = { version = "0.14", default-features = false }
 
 [target.'cfg(unix)'.dependencies]

@@ -1,9 +1,9 @@
 //! Clipboard: the last 50 texts and 10 images copied anywhere, newest first, each one copyable
 //! again. Pinned items stay on top and are kept across restarts; pinned images are saved as PNG
 //! files in a `clipboard` folder beside prefs.json. Text tools turn the newest copied text into
-//! another form (case, Base64, JSON, URL encoding, a JWT's claims, a Unix time) and copy that.
+//! another form (case, Base64, JSON, URL encoding, a JWT's claims, a Unix time) and copy that. A text can show as a QR code for a phone to read.
 
-use rune::{ClipboardContent, ClipboardImage, Color, El, Image, SurfaceFit, TextEdit, Transition, Tx, col, el, row, text};
+use rune::{ClipboardContent, ClipboardImage, Color, El, Image, Pixels, SurfaceFit, TextEdit, Transition, Tx, col, el, icon, row, text};
 
 use super::{Scrolls, empty, field, pill, tool};
 use std::path::{Path, PathBuf};
@@ -16,6 +16,8 @@ use crate::island::Island;
 
 const TEXTS: usize = 50;
 const IMAGES: usize = 10;
+/// The QR code's side: the tab's height inside its padding.
+const QR_SIDE: f32 = super::size(crate::config::Tab::Clipboard).1 - 28.0;
 
 #[derive(Clone)]
 pub enum Content {
@@ -57,6 +59,8 @@ pub struct Clipboard {
     pub tools: bool,
     /// Why the last text tool couldn't run.
     pub tool_error: Option<String>,
+    /// The text shown as a QR code in place of the list, and the code; None when the text is too long for one.
+    pub qr: Option<(String, Option<Pixels>)>,
 }
 
 type TextTool = fn(&str) -> Result<String, String>;
@@ -271,6 +275,11 @@ impl Clipboard {
         true
     }
 
+    /// Shows a text as a QR code, made here: nothing is sent anywhere.
+    pub fn show_qr(&mut self, text: &str) {
+        self.qr = Some((text.into(), crate::qr::draw(text).map(|c| Pixels::from_rgba(c.side, c.side, c.rgba))));
+    }
+
     /// Pins an item at the end of the pinned ones, or unpins it to the top of the rest.
     pub fn toggle_pin(&mut self, i: usize) {
         if i >= self.items.len() { return }
@@ -308,7 +317,29 @@ impl Clipboard {
     }
 }
 
+/// The QR code of a copied text, as large as the tab allows, beside the text.
+fn qr_view(s: &Island, says: &str, code: Option<&Pixels>) -> El {
+    let fg = s.cfg.text();
+    let muted = fg.alpha(0.55 * fg.a);
+    let back = tool(s, "qr-back", &icons::CHEVRON_LEFT, "Back to the clipboard").on_press(|s: &mut Island| s.clipboard.qr = None);
+    let root = row().key("clipboard-qr").w_full().h_full().px(14.0).pt(14.0).pb(14.0).gap(14.0);
+    let Some(code) = code else {
+        return root.items_start().child(back).child(col().key("qr-too-long").role("alert").grow(1.0).h_full().center().gap(6.0).pr(28.0)
+            .child(icon(&icons::QR_CODE, 26.0).color(muted).a11y_hidden())
+            .child(text("Too long for a QR code").font(s.cfg.font(15.0, 600.0)).color(fg))
+            .child(text(format!("This text is {} bytes. A QR code holds up to 2953.", says.len())).font(s.cfg.font(12.0, 400.0)).color(muted)));
+    };
+    root
+        .child(col().key("qr-side").grow(1.0).min_w(0.0).h_full().gap(10.0)
+            .child(back)
+            .child(text(says).key("qr-says").font(s.cfg.font(13.0, 400.0).lh(18.0)).color(fg).w_full().wrap_anywhere().max_lines(9)))
+        // Narrower as a tile on the Overview, where the code shrinks with it.
+        .child(el().key("qr-code").role("img").label("QR code of the copied text").w(QR_SIDE).shrink().min_w(0.0).h_full().radius(s.cfg.radius(12.0))
+            .pixels_fit(code, SurfaceFit::Fit))
+}
+
 pub fn view(s: &Island) -> El {
+    if let Some((says, code)) = &s.clipboard.qr { return qr_view(s, says, code.as_ref()) }
     let fg = s.cfg.text();
     let mut list = col().key("clipboard-list").w_full().gap(8.0);
     let listed = s.clipboard.listed();
@@ -334,6 +365,9 @@ pub fn view(s: &Island) -> El {
         let pin = tool(s, "pin", &icons::STAR, if clip.pinned { "Unpin" } else { "Pin" }).checked(clip.pinned)
             .on_press(move |s: &mut Island| s.toggle_clip_pin(i));
         let pin = if clip.pinned { pin.fill(super::accent::orange().alpha(0.3)) } else { pin };
+        let qr = matches!(clip.content, Content::Text(_)).then(|| tool(s, "qr", &icons::QR_CODE, "Show as a QR code").on_press(move |s: &mut Island| {
+            if let Some(Clip { content: Content::Text(t), .. }) = s.clipboard.items.get(i) { let t = t.clone(); s.clipboard.show_qr(&t) }
+        }));
         let body = match &clip.content {
             Content::Text(t) => text(t).font(s.cfg.font(13.0, 400.0).lh(18.0)).color(fg).grow(1.0).min_w(0.0).wrap_anywhere().max_lines(4),
             Content::Image(image, pixels) => {
@@ -349,6 +383,7 @@ pub fn view(s: &Island) -> El {
                 .radius(s.cfg.radius(16.0))
                 .fill(super::card(fg))
                 .child(body)
+                .children(qr)
                 .child(pin)
                 .child(copy),
         );
