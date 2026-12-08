@@ -111,7 +111,10 @@ impl Folder {
                 Ok(m) if m.is_file() && !hidden(&m) => { files.insert(name, (m.len(), m.modified().ok())); }
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                // Skipped, it would look gone now and new later.
+                // One file that can't be asked now (Windows says so of one being deleted) holds up no other:
+                // a known one stays as it was, and another is looked at again next time.
+                Err(_) if !self.away => if let Some(s) = self.seen.get(&name) { files.insert(name, s.stamp); },
+                // Skipped by the first look, it would be new to the next.
                 Err(e) => return Err(e),
             }
         }
@@ -133,8 +136,10 @@ fn hidden(m: &Metadata) -> bool { std::os::macos::fs::MetadataExt::st_flags(m) &
 #[cfg(not(any(windows, target_os = "macos")))]
 fn hidden(_: &Metadata) -> bool { false }
 
-/// Whether an app still has the file open to write. Windows copies at full size from the start,
-/// so the size alone can't tell; an open that shares no writing fails while there is a writer.
+// Whether an app still has the file open to write: a copy can stall for longer than a file takes to
+// settle, and Windows copies at full size from the start. Asked only of a file about to be found.
+
+/// An open that shares no writing fails while there is a writer.
 #[cfg(windows)]
 fn busy(path: &Path) -> bool {
     use std::os::windows::fs::OpenOptionsExt;
@@ -142,8 +147,27 @@ fn busy(path: &Path) -> bool {
     // FILE_SHARE_READ | FILE_SHARE_DELETE
     std::fs::OpenOptions::new().read(true).share_mode(1 | 4).open(path).is_err_and(|e| e.raw_os_error() == Some(SHARING_VIOLATION))
 }
-#[cfg(not(windows))]
-fn busy(_: &Path) -> bool { false }
+/// The user's own apps: another user's, and a network drive's other computers, can't be seen.
+#[cfg(target_os = "linux")]
+fn busy(path: &Path) -> bool {
+    let Ok(path) = path.canonicalize() else { return false };
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter(|p| p.file_name().as_encoded_bytes()[0].is_ascii_digit()).any(|p| {
+        std::fs::read_dir(p.path().join("fd")).into_iter().flatten().flatten().any(|fd| {
+            std::fs::read_link(fd.path()).is_ok_and(|f| f == path)
+                && std::fs::read_to_string(p.path().join("fdinfo").join(fd.file_name())).is_ok_and(|info| to_write(&info))
+        })
+    })
+}
+/// Whether an open file's `/proc` info says it was opened to write: its flags, in octal, end in the access mode.
+#[cfg(target_os = "linux")]
+fn to_write(info: &str) -> bool {
+    info.lines().find_map(|l| l.strip_prefix("flags:")).and_then(|f| i32::from_str_radix(f.trim(), 8).ok()).is_some_and(|f| f & libc::O_ACCMODE != libc::O_RDONLY)
+}
+/// `lsof` fails when nothing has the file open; each open one's access is a line: r, w or u (both).
+#[cfg(target_os = "macos")]
+fn busy(path: &Path) -> bool {
+    path.to_str().and_then(|p| crate::system::output("/usr/sbin/lsof", &["-w", "-Fa", "--", p])).is_some_and(|out| out.lines().any(|l| l == "aw" || l == "au"))
+}
 
 #[derive(Default)]
 struct Watched {
@@ -257,6 +281,15 @@ mod tests {
         write(&dir.join("old.txt"), "edited");
         assert_eq!(looks(&mut f), [], "an edit is no new file");
 
+        // One that stalls waits too, while the app writing it has it open.
+        write(&dir.join("stalled.iso"), "half");
+        let writer = std::fs::File::options().append(true).open(dir.join("stalled.iso")).unwrap();
+        assert_eq!(looks(&mut f), [], "still open to write");
+        drop(writer);
+        let reader = std::fs::File::open(dir.join("stalled.iso")).unwrap();
+        assert_eq!(looks(&mut f), [new("stalled.iso")], "a reader holds up nothing");
+        drop(reader);
+
         // Chrome's partial file; Firefox's, with the empty file that holds the name.
         write(&dir.join("Unconfirmed 1.crdownload"), "pdf");
         write(&dir.join("b.zip.part"), "zip");
@@ -273,7 +306,7 @@ mod tests {
 
         // The originals are as they were.
         assert_eq!(std::fs::read_to_string(dir.join("a.pdf")).unwrap(), "pdf");
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), if cfg!(unix) { 7 } else { 6 });
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), if cfg!(unix) { 8 } else { 7 });
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
