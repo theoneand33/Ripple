@@ -124,7 +124,10 @@ jobs:
           </dict></plist>
           EOF
           codesign --force --deep --sign - "$APP"
-          hdiutil create -volname Ripple -srcfolder "$APP" -ov -format UDZO "out/Ripple-${{ matrix.os-label }}-v${VERSION}.dmg"
+          # hdiutil's own size estimate is sometimes too small ("No space left on device").
+          # Binary plus 100 MB; the unused space compresses away.
+          SIZE_MB=$(( $(stat -f %z "$APP/Contents/MacOS/Ripple") / 1048576 + 100 ))
+          hdiutil create -volname Ripple -srcfolder "$APP" -size "${SIZE_MB}m" -ov -format UDZO "out/Ripple-${{ matrix.os-label }}-v${VERSION}.dmg"
 
       - name: Package (Windows)
         if: matrix.platform == 'windows'
