@@ -296,6 +296,25 @@ pub struct QuickApp {
     pub launch: String,
 }
 
+impl QuickApp {
+    /// Whether a window with these names (`platform::focused_names`) is this app's: one is the
+    /// app's name or its program's, in any case and punctuation ("Google Chrome", `google-chrome`).
+    pub fn owns(&self, window: &[String]) -> bool {
+        let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+        let (program, args) = crate::command::parse_command(&self.launch);
+        // With arguments the program may be another app's: a browser's web app, a game through Steam.
+        let program = if args.is_empty() { program.rsplit('\\').next().unwrap_or_default() } else { "" };
+        let ours = [self.name.as_str(), program].map(|n| { let n = n.to_lowercase(); plain(n.strip_suffix(".exe").unwrap_or(&n)) });
+        window.iter().any(|name| {
+            // A reverse-DNS class (org.gnome.Nautilus) also goes by its last part.
+            let last = name.rsplit('.').next().filter(|_| !name.contains(char::is_whitespace)).unwrap_or_default();
+            // A title often ends in the app's name: "film.mkv - VLC media player", "Chat | Microsoft Teams".
+            let title = [" - ", " – ", " — ", " | "].iter().fold(name.as_str(), |t, sep| t.rsplit(sep).next().unwrap_or(t));
+            [name, last, title].map(plain).iter().any(|n| !n.is_empty() && ours.contains(n))
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Workflow {
     pub name: String,
@@ -494,6 +513,8 @@ pub struct Config {
     pub standby: bool,
     pub large_standby: bool,
     pub hide_inactive: bool,
+    /// While one of these apps has focus the resting Island hides, a track and live activities too.
+    pub hide_apps: Vec<QuickApp>,
     /// Keep the Island out of screenshots, recordings and screen sharing (Windows and macOS).
     pub hide_from_capture: bool,
     /// Quiet hours: from `quiet_from` until `quiet_to` (hours, 0-24, past midnight when `to` is
@@ -652,6 +673,7 @@ impl Default for Config {
             standby: true,
             large_standby: false,
             hide_inactive: false,
+            hide_apps: Vec::new(),
             hide_from_capture: false,
             quiet_hours: false,
             quiet_from: 22,
@@ -999,6 +1021,20 @@ mod tests {
         let cfg = serde_json::from_str::<Config>(r#"{"dashboard": [{"widget": "clock", "w": 2, "h": 2}, {"widget": {"panel": 99}, "w": 4, "h": 4}, {"widget": {"panel": 6}, "w": 9, "h": 0}, {"widget": "clock", "w": 1, "h": 1}, {"widget": {"panel": 2}, "w": 4, "h": 4}, {"widget": "gone", "w": 1, "h": 1}]}"#).unwrap().normalized();
         assert_eq!(cfg.dashboard, [Tile { widget: Widget::Clock, w: 2, h: 2 }, Tile { widget: Widget::Panel(Tab::Tasks), w: 4, h: 1 }]);
         assert_eq!(serde_json::from_str::<Config>(r#"{"dashboard": null}"#).unwrap().dashboard, Config::default().dashboard);
+    }
+
+    #[test]
+    fn an_app_owns_windows_by_its_name_or_its_program() {
+        let owns = |name: &str, launch: &str, window: &[&str]| QuickApp { name: name.into(), launch: launch.into() }.owns(&window.iter().map(|w| w.to_string()).collect::<Vec<_>>());
+        assert!(owns("Google Chrome", "/usr/bin/google-chrome-stable", &["google-chrome", "Google-chrome"]), "by name");
+        assert!(owns("Google Chrome", r"C:\Program Files\Google\Chrome\Application\chrome.exe", &["chrome", "New Tab - Google Chrome"]), "by program");
+        assert!(owns("Files", "nautilus", &["org.gnome.Nautilus"]) && owns("code.exe", "code.exe", &["Code"]));
+        assert!(!owns("YouTube", "/usr/bin/google-chrome --app-id=x", &["google-chrome"]), "a web app isn't its whole browser");
+        assert!(owns("YouTube", "/usr/bin/google-chrome --app-id=x", &["google-chrome", "YouTube"]), "but its title names it");
+        assert!(owns("VLC media player", "/usr/bin/vlc --started-from-file", &["vlc", "film.mkv - VLC media player"]), "by the end of a title");
+        assert!(owns("Microsoft Teams", r"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams", &["ms-teams", "Chat | Microsoft Teams"]));
+        assert!(owns("WINWORD.EXE", "WINWORD.EXE", &["WINWORD"]));
+        assert!(!owns("Code", "code", &["Xcode", "How to code"]) && !owns("!", "!", &["", "?"]) && !owns("Code", "code", &[]));
     }
 
     #[test]

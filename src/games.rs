@@ -190,9 +190,8 @@ mod shell {
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
     use super::{Match, Target};
@@ -237,29 +236,6 @@ mod shell {
         }
     }
 
-    /// The window's exe name without `.exe`, and its title.
-    fn keys(hwnd: HWND) -> Vec<String> {
-        let mut keys = Vec::new();
-        // SAFETY: sized buffers with their lengths; a stale window or a process we may not open only makes the calls fail.
-        unsafe {
-            let mut pid = 0;
-            GetWindowThreadProcessId(hwnd, &mut pid);
-            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if !process.is_null() {
-                let (mut buf, mut len) = ([0u16; 1024], 1024u32);
-                if QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0 {
-                    let path = String::from_utf16_lossy(&buf[..len as usize]);
-                    if let Some(stem) = std::path::Path::new(&path).file_stem() { keys.push(stem.to_string_lossy().into_owned()) }
-                }
-                CloseHandle(process);
-            }
-            let mut title = [0u16; 512];
-            let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
-            if n > 0 { keys.push(String::from_utf16_lossy(&title[..n as usize])) }
-        }
-        keys
-    }
-
     /// A flashing game shows until its window comes forward or closes, or `HOLD` passes.
     pub fn watch(report: impl Fn(Vec<Match>)) {
         let (tx, rx) = std::sync::mpsc::channel();
@@ -269,7 +245,7 @@ mod shell {
         let mut flagged: BTreeMap<isize, (Match, Instant)> = BTreeMap::new();
         loop {
             match rx.recv_timeout(Duration::from_secs(1)) {
-                Ok((HSHELL_FLASH, hwnd)) => if let Some(game) = super::game(&keys(hwnd as HWND)) {
+                Ok((HSHELL_FLASH, hwnd)) => if let Some(game) = super::game(&crate::platform::window_names(hwnd)) {
                     flagged.insert(hwnd, (Match { game, target: Target::Window(crate::platform::WindowId::Hwnd(hwnd)) }, Instant::now()));
                 },
                 Ok((HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED | HSHELL_WINDOWDESTROYED, hwnd)) => { flagged.remove(&hwnd); }
@@ -308,7 +284,7 @@ fn x11_watch(report: impl Fn(Vec<Match>)) {
 fn x11_scan(conn: &impl x11rb::connection::Connection, screen: usize) -> Result<Vec<Match>, Box<dyn std::error::Error>> {
     use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
     let atom = |name: &[u8]| -> Result<u32, Box<dyn std::error::Error>> { Ok(conn.intern_atom(false, name)?.reply()?.atom) };
-    let (list, state, demands, name, utf8) = (atom(b"_NET_CLIENT_LIST")?, atom(b"_NET_WM_STATE")?, atom(b"_NET_WM_STATE_DEMANDS_ATTENTION")?, atom(b"_NET_WM_NAME")?, atom(b"UTF8_STRING")?);
+    let (list, state, demands) = (atom(b"_NET_CLIENT_LIST")?, atom(b"_NET_WM_STATE")?, atom(b"_NET_WM_STATE_DEMANDS_ATTENTION")?);
     let root = conn.setup().roots[screen].root;
     let windows: Vec<u32> = conn.get_property(false, root, list, AtomEnum::WINDOW, 0, 4096)?.reply()?.value32().into_iter().flatten().collect();
     // All requests first, then the replies: one round trip, not one per window. A window that just closed answers an error and is skipped.
@@ -325,17 +301,9 @@ fn x11_scan(conn: &impl x11rb::connection::Connection, screen: usize) -> Result<
     }
     let mut found = Vec::new();
     for w in wanting {
-        let class = conn.get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)?.reply().map(|r| r.value).unwrap_or_default();
-        let title = conn.get_property(false, w, name, utf8, 0, 256)?.reply().map(|r| r.value).unwrap_or_default();
-        if let Some(game) = game(&x11_keys(&class, &title)) { found.push(Match { game, target: Target::Window(crate::platform::WindowId::X11(w)) }) }
+        if let Some(game) = game(&crate::platform::x11_names(conn, w)?) { found.push(Match { game, target: Target::Window(crate::platform::WindowId::X11(w)) }) }
     }
     Ok(found)
-}
-
-/// WM_CLASS is the instance and class names, each NUL-terminated; then the title.
-#[cfg(any(target_os = "linux", test))]
-fn x11_keys(class: &[u8], title: &[u8]) -> Vec<String> {
-    class.split(|b| *b == 0).chain([title]).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).into_owned()).collect()
 }
 
 #[cfg(test)]
@@ -349,8 +317,6 @@ mod tests {
         assert_eq!(game(&["unknown", "VALORANT  "]), Some("Valorant"), "by title, any case");
         assert_eq!(game(&["firefox", "Counter-Strike 2 guide - Firefox"]), None, "a title only matches whole");
         assert_eq!(game::<&str>(&[]), None);
-        assert_eq!(x11_keys(b"steam_app_730\0steam_app_730\0", b"Counter-Strike 2"), ["steam_app_730", "steam_app_730", "Counter-Strike 2"]);
-        assert_eq!(x11_keys(b"", b""), Vec::<String>::new());
     }
 
     #[test]

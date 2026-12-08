@@ -442,6 +442,8 @@ pub struct Island {
     answered: Option<crate::games::Match>,
     /// The focused app is full screen.
     fullscreen: bool,
+    /// The focused app is one of `cfg.hide_apps`.
+    hide_app: bool,
     /// The alerts showing for a while, each until when; `alert` picks the first in `Alert` order.
     timed: Vec<(Alert, f64)>,
     reminder: String,
@@ -610,6 +612,7 @@ impl Island {
             game: None,
             answered: None,
             fullscreen: false,
+            hide_app: false,
             reminder: String::new(),
             reminder_link: None,
             reminder_code: None,
@@ -712,14 +715,20 @@ impl Island {
     pub fn playing(&self) -> bool { self.track.as_ref().is_some_and(|t| t.playing) }
 
     /// The compact view shows the track: while it plays, and for 3 seconds after a pause.
-    fn shows_track(&self) -> bool { self.playing() || self.paused_until.is_some() }
+    fn shows_track(&self) -> bool { !self.put_away() && (self.playing() || self.paused_until.is_some()) }
 
-    /// Hide when inactive, unless an app is full screen and its rule says otherwise.
+    /// Resting while an app the user hides it for has focus: no track or live activity brings it out.
+    fn put_away(&self) -> bool { self.hide_app && self.mode == Mode::Still }
+
+    /// Hide when inactive, unless the focused app's rule says otherwise.
     pub fn hiding(&self) -> bool {
-        match self.fullscreen_rule() { FullscreenRule::Hidden => true, FullscreenRule::Standby | FullscreenRule::Still => false, FullscreenRule::NoChange => self.cfg.hide_inactive }
+        match self.app_rule() { FullscreenRule::Hidden => true, FullscreenRule::Standby | FullscreenRule::Still => false, FullscreenRule::NoChange => self.cfg.hide_inactive }
     }
 
-    fn fullscreen_rule(&self) -> FullscreenRule { if self.fullscreen { self.cfg.fullscreen } else { FullscreenRule::NoChange } }
+    /// The focused app's rule: hidden for a chosen app, full screen or not, else the full screen one.
+    fn app_rule(&self) -> FullscreenRule {
+        if self.hide_app { FullscreenRule::Hidden } else if self.fullscreen { self.cfg.fullscreen } else { FullscreenRule::NoChange }
+    }
 
     /// Hide when inactive: resting with no track or live activity to show.
     pub fn hidden(&self) -> bool { self.hiding() && self.mode == Mode::Still && !self.shows_track() && self.activities().is_empty() }
@@ -727,6 +736,7 @@ impl Island {
     /// The live activities besides a track, first first: the glance shows the first of the
     /// track and these, and bubbles beside it the rest.
     fn activities(&self) -> Vec<Bubble> {
+        if self.put_away() { return Vec::new() }
         // Plugins tick only while their tab is visible (not hidden), so their activities show only then.
         let plugins = if self.visible_tabs().contains(&Tab::Plugins) { self.plugins.list.len() } else { 0 };
         [
@@ -1011,8 +1021,8 @@ impl Island {
     /// Where the Island rests when nothing holds it open.
     pub fn rest(&self) -> Mode {
         // Standby is on by default, so the opt-in settings win over it or they could never apply.
-        // Hiding wins over both, since it only works at Still. A full screen rule wins over all.
-        match self.fullscreen_rule() { FullscreenRule::Standby => return Mode::Quick, FullscreenRule::Still => return Mode::Still, FullscreenRule::NoChange | FullscreenRule::Hidden => {} }
+        // Hiding wins over both, since it only works at Still. The focused app's rule wins over all.
+        match self.app_rule() { FullscreenRule::Standby => return Mode::Quick, FullscreenRule::Still => return Mode::Still, FullscreenRule::NoChange | FullscreenRule::Hidden => {} }
         if self.hiding() { Mode::Still } else if self.cfg.large_standby { Mode::Large } else if self.cfg.standby { Mode::Quick } else { Mode::Still }
     }
 
@@ -1617,15 +1627,21 @@ impl Island {
         true
     }
 
-    /// The full screen rule applies to a resting Island; one held open stays until it rests.
-    fn set_fullscreen(&mut self, on: bool) -> bool {
+    fn set_fullscreen(&mut self, on: bool) -> bool { self.set_app_state(|s| &mut s.fullscreen, on) }
+
+    pub fn set_hide_app(&mut self, on: bool) -> bool { self.set_app_state(|s| &mut s.hide_app, on) }
+
+    /// Takes a reading of the focused app. Its rule applies to a resting Island; one held open
+    /// stays until it rests.
+    fn set_app_state(&mut self, state: fn(&mut Island) -> &mut bool, on: bool) -> bool {
         // Hovered or focused, the focused-window check may read Ripple itself; keep the last reading.
-        if on == self.fullscreen || self.hovered || self.focused { return false }
+        if on == *state(self) || self.hovered || self.focused { return false }
         let before = self.rest();
         let resting = self.mode == before && !self.large_by_hand;
-        self.fullscreen = on;
+        *state(self) = on;
         // Only a rule that moves the rest moves the Island: a Large opened by hand stays so.
-        if resting && self.rest() != before { self.set_mode(Mode::Still) }
+        // An alert up now shows out its time first; its end rests the Island.
+        if resting && self.rest() != before { self.set_mode(if self.alert().is_some() { Mode::Quick } else { Mode::Still }) }
         true
     }
 
@@ -1962,6 +1978,14 @@ impl Island {
         let store = self.store.clone();
         // No rule and no break reminders, no query: the default pays nothing.
         every(1000, move || { let f = { let c = store.get(); (c.fullscreen != FullscreenRule::NoChange || c.eye_breaks || c.hourly_breaks || c.quiet_fullscreen) && platform::fullscreen() }; h.update_if(move |s, _| s.set_fullscreen(f)); });
+        let (h, store) = (me.clone(), self.store.clone());
+        // No chosen apps, no query.
+        every(1000, move || {
+            let apps = store.get().hide_apps;
+            let on = !apps.is_empty() && { let names = platform::focused_names(); apps.iter().any(|a| a.owns(&names)) };
+            // A poll's commit lands at once otherwise: the Island would snap away and back.
+            h.update_if(move |s, tx| s.set_hide_app(on) && { tx.animated(); true });
+        });
         let h = me.clone();
         every(250, move || { let on = system::caps_lock().unwrap_or(false); h.update_if(move |s, _| s.set_caps_lock(on)); });
         let h = me.clone();
@@ -2947,6 +2971,46 @@ mod tests {
         // A hovered Island may have taken focus, so its reading is ignored.
         s.hovered = true;
         assert!(!s.set_fullscreen(true) && !s.fullscreen);
+    }
+
+    #[test]
+    fn a_chosen_app_hides_the_island_with_its_track_and_activities() {
+        let tx = &mut Tx::default();
+        let mut s = island(Config { fullscreen: FullscreenRule::Standby, ..Config::default() });
+        s.set_track(Some(Track { name: "Song".into(), playing: true, ..Default::default() }), tx);
+        s.set_online(Some(false));
+        s.set_online(Some(false));
+        s.set_fullscreen(true);
+        assert!(s.mode == Mode::Quick && !s.bubbles().is_empty());
+        s.set_hide_app(true);
+        assert!(s.hidden() && s.bubbles().is_empty(), "over the full screen rule");
+        // An alert still shows, then it hides again.
+        s.set_levels(Some(40), None, tx);
+        s.set_levels(Some(70), None, tx);
+        assert!(s.alert() == Some(Alert::Volume) && !s.hidden());
+        s.poll(10.0, tx);
+        assert!(s.hidden());
+        // So does a hover, and what it holds is there.
+        s.hover(true, tx);
+        s.poll(11.0, tx);
+        s.poll(11.0 + REVEAL_DWELL, tx);
+        assert!(!s.hidden() && s.shows_track());
+        s.hover(false, tx);
+        s.poll(12.0, tx);
+        assert!(s.hidden());
+        s.set_hide_app(false);
+        assert!(s.mode == Mode::Quick && !s.hidden() && !s.bubbles().is_empty());
+        // An alert already up stays until it ends.
+        s.set_levels(Some(40), None, tx);
+        s.set_hide_app(true);
+        assert!(s.alert() == Some(Alert::Volume) && !s.hidden());
+        s.poll(20.0, tx);
+        assert!(s.hidden());
+        s.set_hide_app(false);
+        // Opened by hand, Large stays.
+        s.set_mode(Mode::Large);
+        s.set_hide_app(true);
+        assert_eq!(s.mode, Mode::Large);
     }
 
     #[test]

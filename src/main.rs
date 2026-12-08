@@ -116,6 +116,11 @@ fn island_spec() -> AppSpec<Island> {
             ("caps-lock", |s| { s.set_caps_lock(true); }),
             ("offline", |s| { s.set_online(Some(false)); s.set_online(Some(false)); }),
             ("hidden", |s| { s.cfg.hide_inactive = true; s.mode = Mode::Still }),
+            ("hidden-app", |s| {
+                let mut tx = rune::Tx::default();
+                s.set_track(Some(system::Track { name: "Song".into(), playing: true, ..Default::default() }), &mut tx);
+                s.set_hide_app(true);
+            }),
             ("large", |s| s.mode = Mode::Large),
             ("weather-empty", |s| { s.mode = Mode::Large; s.tab = Tab::Weather }),
             ("weather", |s| {
@@ -665,6 +670,13 @@ fn settings_spec() -> AppSpec<Settings> {
             ("appearance-sun", |s| { s.page = Page::Appearance; s.cfg.auto_theme = true }),
             ("features", |s| s.page = Page::Features),
             ("features-quiet", |s| { s.page = Page::Features; s.cfg.quiet_hours = true; s.cfg.quiet_fullscreen = true }),
+            ("features-hide-apps", |s| {
+                let app = |name: &str, launch: &str| config::QuickApp { name: name.into(), launch: launch.into() };
+                s.page = Page::Features;
+                s.cfg.hide_apps = vec![app("Zoom", "zoom"), app("Final Cut Pro", "Final Cut Pro")];
+                s.installed = vec![app("Google Chrome", "/usr/bin/google-chrome"), app("Chromium", "/usr/bin/chromium")];
+                s.hide_app.edit.replace_text("chrom");
+            }),
             ("search", |s| s.query.replace_text("alert")),
             ("panel-stocks", |s| s.page = Page::Tab(Tab::Stocks)),
             ("panel-discord", |s| s.page = Page::Tab(Tab::Discord)),
@@ -683,7 +695,13 @@ fn settings_spec() -> AppSpec<Settings> {
 fn settings_window<S: 'static>(app: &mut App<S>, state: Settings, deferred: bool) -> (AppHandle<Settings>, WindowHandle) {
     let spec = WindowSpec::new("settings", settings_spec()).state(state);
     let spec = if deferred { spec.map_app(App::windowless) } else { spec };
-    app.window(spec.options(WindowOptions { visible: !deferred, min_size: Some((600.0, 400.0)), ..Default::default() }))
+    let (settings, window) = app.window(spec.options(WindowOptions { visible: !deferred, min_size: Some((600.0, 400.0)), ..Default::default() }));
+    // Headless, a scene's own apps stay.
+    if !rune::is_headless() {
+        let handle = settings.clone();
+        std::thread::spawn(move || { let apps = system::discover_apps(); handle.update(move |s, _| s.installed = apps) });
+    }
+    (settings, window)
 }
 
 /// Whether the Wayland compositor offers `zwlr_layer_shell_v1` (KDE, wlroots; not GNOME).
@@ -793,14 +811,6 @@ fn main() {
 
         let settings_state = Settings::new(store.clone(), Some(island.clone()), &screens);
         let (settings_app, settings_window) = settings_window(&mut app, settings_state, false);
-        #[cfg(windows)]
-        std::thread::spawn({
-            let settings_app = settings_app.clone();
-            move || {
-                let apps = system::discover_apps();
-                settings_app.update(move |s, _| s.installed = apps);
-            }
-        });
 
         let mut state = Island::new(store, screens);
         state.me = Some(island.clone());
