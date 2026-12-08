@@ -161,11 +161,10 @@ impl Island {
         }
     }
 
-    /// The last mark goes, or the label being typed.
+    /// The last mark goes, or the label being typed, blank or not.
     fn markup_undo(&mut self, tx: &mut Tx) {
         let Some(shot) = &mut self.screen_text.shot else { return };
-        let typed = shot.typing.take().is_some() && !self.screen_text.label.text.trim().is_empty();
-        if !typed && !shot.marks.is_empty() { self.markup_edit(|marks| { marks.pop(); }, tx) }
+        if shot.typing.take().is_none() && !shot.marks.is_empty() { self.markup_edit(|marks| { marks.pop(); }, tx) }
     }
 
     /// Ctrl+Z or Cmd+Z while marking up, whatever has focus but the label's field.
@@ -446,6 +445,10 @@ mod tests {
         typed(&mut rt, " ");
         click(&mut rt, "markup-label");
         assert_eq!(marks(&rt).len(), 1);
+        // Undo closes a label's field, empty or not, before it takes a mark.
+        drag(&mut rt, (0.0, 0.0), |_| {});
+        press(&mut rt, Key::Command('z'));
+        assert!(rt.find("markup-text").is_none() && marks(&rt).len() == 1);
         typed(&mut rt, "kept");
         click(&mut rt, "markup-done");
         assert_eq!(marks(&rt).len(), 2);
