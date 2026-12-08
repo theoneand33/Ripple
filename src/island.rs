@@ -1596,7 +1596,8 @@ impl Island {
         // The devices before, as they are known now: while a mouse is being paired, Windows doesn't say yet that it is one.
         let before: Vec<_> = self.bluetooth.iter().map(|b| devices.iter().find(|d| d.address == b.address).unwrap_or(b).clone()).collect();
         let mut turned = false;
-        for sleeps in [false, true] {
+        // The steady ones last: when both change in one poll, the alert is theirs.
+        for sleeps in [true, false] {
             let [was, is] = [&before, &devices].map(|list| list.iter().any(|d| d.sleeps() == sleeps));
             let missed = std::mem::replace(&mut self.bluetooth_missed[usize::from(sleeps)], !is);
             // A failed query reads as "nothing connected": one miss alone is not a disconnect.
@@ -3333,6 +3334,11 @@ mod tests {
         assert_eq!(poll(Vec::new()), shown("Disconnected"));
         assert_eq!(poll(vec![mouse(Link::Asleep, 18)]), None, "paired again, still asleep");
         assert_eq!(poll(vec![mouse(Link::Awake, 18)]), shown("Connected"), "and its 18% was already shown");
+        // Both change in one poll: the alert is the headset's.
+        assert_eq!(poll(Vec::new()), None, "one miss");
+        assert_eq!(poll(headset(None)), shown("Connected"), "as the mouse leaves");
+        assert_eq!(poll(Vec::new()), None, "one miss");
+        assert_eq!(poll(vec![mouse(Link::Awake, 18)]), shown("Disconnected"), "as the mouse connects");
     }
 
     #[test]
