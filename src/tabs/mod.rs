@@ -18,6 +18,7 @@ mod overview;
 mod plugins;
 mod pomodoro;
 mod screentext;
+mod screentime;
 mod search;
 mod shelf;
 mod stocks;
@@ -40,6 +41,7 @@ pub use discord::{Discord, live as discord_live, widget as discord_widget};
 pub use controls::Controls;
 pub use colors::Colors;
 pub use screentext::{ScreenText, Step as ScreenTextStep};
+pub use screentime::ScreenTime;
 pub use habits::Habits;
 pub use limits::Limits;
 pub use notes::{Notes, width as notes_width};
@@ -83,6 +85,7 @@ fn panel(s: &Island, tab: Tab, layer: &mut Vec<El>) -> El {
         Tab::Pomodoro => pomodoro::view(s),
         Tab::Calculator => calculator::view(s),
         Tab::Habits => habits::view(s),
+        Tab::ScreenTime => screentime::view(s),
         Tab::Stocks => stocks::view(s),
         Tab::Clocks => clocks::view(s),
         Tab::Discord => discord::view(s),
@@ -103,6 +106,7 @@ pub const fn size(tab: Tab) -> (f32, f32) {
         Tab::T3 | Tab::Plugins | Tab::Calculator => (420.0, 290.0),
         Tab::Tasks | Tab::Agents => (480.0, 320.0),
         Tab::Habits => (520.0, 290.0),
+        Tab::ScreenTime => (480.0, 300.0),
         Tab::Pomodoro => (440.0, 236.0),
         Tab::Calendar => (560.0, 280.0),
         Tab::Overview => (560.0, 320.0),
@@ -139,6 +143,7 @@ pub fn icon_of(tab: Tab) -> &'static rune::Icon {
         Tab::Pomodoro => &icons::TIMER,
         Tab::Calculator => &icons::CALCULATOR,
         Tab::Habits => &icons::FLAME,
+        Tab::ScreenTime => &icons::HOURGLASS,
         Tab::Stocks => &icons::TRENDING_UP,
         Tab::Clocks => &icons::CLOCK,
         Tab::Discord => &icons::HEADPHONES,
@@ -205,6 +210,7 @@ fn load(s: &mut Island, tab: Tab) {
         Tab::Calculator => s.rates_load(),
         Tab::Stocks => s.stocks_load(),
         Tab::Clocks => s.clocks_load(),
+        Tab::ScreenTime => s.screen_time_load(),
         Tab::Controls => s.controls_load(),
         Tab::Notes => s.nextcloud_sync(Kind::Notes),
         Tab::Tasks => tasks::entered(s),
@@ -248,6 +254,7 @@ pub fn reloaded(s: &mut Island, old: &Config) {
         (s.stocks.portfolio, s.stocks.generation, s.stocks.reload_in) = (None, s.stocks.generation + 1, Some(2));
     }
     s.pomodoro.set_lengths(PomodoroLengths::of(&s.cfg));
+    if old.screen_time && !s.cfg.screen_time { s.screen_time.log.finish() }
     if old.github_user != s.cfg.github_user || old.leetcode_user != s.cfg.leetcode_user { s.contributions.reload_in = Some(2) }
 }
 

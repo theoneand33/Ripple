@@ -495,6 +495,9 @@ pub struct Island {
     pub contributions: tabs::Contributions,
     pub clocks: tabs::Clocks,
     pub discord: tabs::Discord,
+    pub screen_time: tabs::ScreenTime,
+    /// Wakes the watcher of the app in front, which sleeps while nothing needs it.
+    front_kick: Option<std::sync::mpsc::Sender<()>>,
     pub controls: tabs::Controls,
     pub colors: tabs::Colors,
     pub screen_text: tabs::ScreenText,
@@ -542,6 +545,9 @@ pub struct Island {
     next_second: f64,
     intro_at: Option<f64>,
 }
+
+/// Whether a setting needs to know which app is in front.
+fn needs_front(cfg: &Config) -> bool { cfg.screen_time || !cfg.hide_apps.is_empty() }
 
 /// The first of `tabs` whose name, or one of its words, starts with `typed` (lower case).
 fn tab_named(tabs: &[Tab], typed: &str) -> Option<Tab> {
@@ -646,6 +652,8 @@ impl Island {
             contributions: tabs::Contributions::default(),
             clocks: tabs::Clocks::default(),
             discord: tabs::Discord::default(),
+            screen_time: tabs::ScreenTime::new(store.dir().as_deref()),
+            front_kick: None,
             controls: tabs::Controls::default(),
             colors: tabs::Colors::default(),
             screen_text: tabs::ScreenText::default(),
@@ -1341,6 +1349,9 @@ impl Island {
     /// Picks up settings another window changed.
     pub fn reload(&mut self) {
         let old = std::mem::replace(&mut self.cfg, self.store.get());
+        // No more readings come once no app is chosen, so the last one ends here.
+        if self.cfg.hide_apps.is_empty() { self.hide_app = false }
+        self.watch_front();
         // A Large kept open after the pointer left (`close_on_leave` off) stays through a settings change.
         if self.mode != Mode::Large || (!self.hovered && self.cfg.close_on_leave) { self.set_mode(Mode::Still) }
         if !self.visible_tabs().contains(&self.tab) {
@@ -1363,6 +1374,17 @@ impl Island {
         }
         if old.overlap_panels != self.cfg.overlap_panels && let Some(Host::Overlay(h, ..)) = &self.me { h.set_exclusive_zone(self.cfg.exclusive_zone()) }
         tabs::reloaded(self, &old);
+    }
+
+    /// Wakes the watcher of the app in front when a setting needs it.
+    pub fn watch_front(&self) {
+        if needs_front(&self.cfg) && let Some(kick) = &self.front_kick { let _ = kick.send(()); }
+    }
+
+    /// Saves what is otherwise saved only now and then, before Ripple quits.
+    pub fn flush(&mut self) {
+        self.store.flush();
+        if self.cfg.screen_time { self.screen_time.log.finish() }
     }
 
     /// Changes the settings from the Island itself (tasks, the T3 choices); an open Settings
@@ -1979,12 +2001,26 @@ impl Island {
         // No rule and no break reminders, no query: the default pays nothing.
         every(1000, move || { let f = { let c = store.get(); (c.fullscreen != FullscreenRule::NoChange || c.eye_breaks || c.hourly_breaks || c.quiet_fullscreen) && platform::fullscreen() }; h.update_if(move |s, _| s.set_fullscreen(f)); });
         let (h, store) = (me.clone(), self.store.clone());
-        // No chosen apps, no query.
-        every(1000, move || {
-            let apps = store.get().hide_apps;
-            let on = !apps.is_empty() && { let names = platform::focused_names(); apps.iter().any(|a| a.owns(&names)) };
-            // A poll's commit lands at once otherwise: the Island would snap away and back.
-            h.update_if(move |s, tx| s.set_hide_app(on) && { tx.animated(); true });
+        let (kick, kicked) = std::sync::mpsc::channel();
+        self.front_kick = Some(kick);
+        // One watcher of the app in front for Hide for apps and Screen Time, asleep while both are off.
+        std::thread::spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError::Disconnected;
+            let mut presence = crate::presence::Watch::default();
+            loop {
+                let cfg = store.get();
+                if !needs_front(&cfg) { if kicked.recv().is_err() { return } else { continue } }
+                let front = platform::front();
+                let on = matches!(&front, Ok(Some(f)) if cfg.hide_apps.iter().any(|a| a.owns(&f.names)));
+                let reading = cfg.screen_time.then(|| crate::screentime::Reading::now(front.map(|f| f.map(|f| f.program)).and_then(|f| Ok((f, presence.read()?)))));
+                h.update_if(move |s, tx| {
+                    // A poll's commit lands at once otherwise: the Island would snap away and back.
+                    // The list may have emptied since, and no later reading would undo this one.
+                    let hid = s.set_hide_app(on && !s.cfg.hide_apps.is_empty()) && { tx.animated(); true };
+                    reading.is_some_and(|r| s.screen_time_reading(r)) | hid
+                });
+                if kicked.recv_timeout(std::time::Duration::from_secs(1)) == Err(Disconnected) { return }
+            }
         });
         let h = me.clone();
         every(250, move || { let on = system::caps_lock().unwrap_or(false); h.update_if(move |s, _| s.set_caps_lock(on)); });

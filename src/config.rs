@@ -43,6 +43,7 @@ tabs! {
     Pomodoro = 16,
     Calculator = 17,
     Habits = 18,
+    ScreenTime = 27,
     Stocks = 20,
     Discord = 25,
     Clocks = 21,
@@ -76,6 +77,7 @@ impl Tab {
             Tab::Pomodoro => "Pomodoro",
             Tab::Calculator => "Calculator",
             Tab::Habits => "Habits",
+            Tab::ScreenTime => "Screen Time",
             Tab::Stocks => "Stocks",
             Tab::Discord => "Discord",
             Tab::Clocks => "World Clocks",
@@ -296,11 +298,13 @@ pub struct QuickApp {
     pub launch: String,
 }
 
+/// A name without case and punctuation, to compare spellings ("Google Chrome", `google-chrome`).
+pub fn plain(name: &str) -> String { name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() }
+
 impl QuickApp {
-    /// Whether a window with these names (`platform::focused_names`) is this app's: one is the
+    /// Whether a window with these names (`platform::Front`) is this app's: one is the
     /// app's name or its program's, in any case and punctuation ("Google Chrome", `google-chrome`).
     pub fn owns(&self, window: &[String]) -> bool {
-        let plain = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
         let (program, args) = crate::command::parse_command(&self.launch);
         // With arguments the program may be another app's: a browser's web app, a game through Steam.
         let program = if args.is_empty() { program.rsplit('\\').next().unwrap_or_default() } else { "" };
@@ -515,6 +519,8 @@ pub struct Config {
     pub hide_inactive: bool,
     /// While one of these apps has focus the resting Island hides, a track and live activities too.
     pub hide_apps: Vec<QuickApp>,
+    /// Count the time each app is in front (`screentime`). Off until asked for: it is a record of the user's day.
+    pub screen_time: bool,
     /// Keep the Island out of screenshots, recordings and screen sharing (Windows and macOS).
     pub hide_from_capture: bool,
     /// Quiet hours: from `quiet_from` until `quiet_to` (hours, 0-24, past midnight when `to` is
@@ -674,6 +680,7 @@ impl Default for Config {
             large_standby: false,
             hide_inactive: false,
             hide_apps: Vec::new(),
+            screen_time: false,
             hide_from_capture: false,
             quiet_hours: false,
             quiet_from: 22,
