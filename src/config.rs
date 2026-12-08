@@ -315,6 +315,23 @@ impl QuickApp {
     }
 }
 
+/// A quick app on the Workflows tab.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Launcher {
+    #[serde(flatten)]
+    pub app: QuickApp,
+    /// The title it shows under, with the others that have it; empty for none.
+    #[serde(default)]
+    pub group: String,
+    /// The system-wide shortcut that opens it; empty for none.
+    #[serde(default)]
+    pub hotkey: String,
+}
+
+impl From<QuickApp> for Launcher {
+    fn from(app: QuickApp) -> Launcher { Launcher { app, group: String::new(), hotkey: String::new() } }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Workflow {
     pub name: String,
@@ -570,7 +587,7 @@ pub struct Config {
     pub island_y: f32,
     /// A display's name; empty means the primary display.
     pub display: String,
-    pub quick_apps: Vec<QuickApp>,
+    pub quick_apps: Vec<Launcher>,
     pub workflows: Vec<Workflow>,
     pub tasks: Vec<Item>,
     pub habits: Vec<Habit>,
@@ -649,7 +666,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        let app = |n: &str| QuickApp { name: n.into(), launch: n.into() };
+        let app = |n: &str| Launcher::from(QuickApp { name: n.into(), launch: n.into() });
         Config {
             tab_order: Tab::ALL.into(),
             hidden_tabs: vec![Tab::Stremflix],
@@ -790,6 +807,17 @@ impl Config {
         if !SEARCH_ENGINES.iter().any(|e| e.0 == self.search_engine) { self.search_engine = "google".into() }
         if !PROVIDERS.iter().any(|p| p.id == self.ai_provider) { self.ai_provider = PROVIDERS[0].id.into() }
         self
+    }
+
+    /// The quick apps by group: those without one first, then each group where its first app stands.
+    pub fn app_groups(&self) -> Vec<(&str, Vec<&QuickApp>)> {
+        let mut groups = vec![("", Vec::new())];
+        for a in &self.quick_apps {
+            let title = a.group.trim();
+            match groups.iter_mut().find(|g| g.0 == title) { Some(g) => g.1.push(&a.app), None => groups.push((title, vec![&a.app])) }
+        }
+        groups.retain(|g| !g.1.is_empty());
+        groups
     }
 
     pub fn move_tab(&mut self, from: usize, to: usize) {
@@ -1035,6 +1063,17 @@ mod tests {
         assert!(owns("Microsoft Teams", r"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams", &["ms-teams", "Chat | Microsoft Teams"]));
         assert!(owns("WINWORD.EXE", "WINWORD.EXE", &["WINWORD"]));
         assert!(!owns("Code", "code", &["Xcode", "How to code"]) && !owns("!", "!", &["", "?"]) && !owns("Code", "code", &[]));
+    }
+
+    #[test]
+    fn quick_apps_group_by_title_and_old_files_have_none() {
+        let cfg = import(r#"{"settings": {"quick_apps": [{"name": "Mail", "launch": "mail", "group": "Work"}, {"name": "Notes", "launch": "notes"}, {"name": "Steam", "launch": "steam", "group": "Play"}, {"name": "Code", "launch": "code", "group": " Work "}]}}"#).unwrap();
+        let names = cfg.app_groups().into_iter().map(|(g, apps)| (g, apps.iter().map(|a| a.name.as_str()).collect())).collect::<Vec<(&str, Vec<&str>)>>();
+        assert_eq!(names, [("", vec!["Notes"]), ("Work", vec!["Mail", "Code"]), ("Play", vec!["Steam"])]);
+        assert_eq!(cfg.quick_apps[1], Launcher::from(QuickApp { name: "Notes".into(), launch: "notes".into() }));
+        let file = export(&cfg);
+        assert_eq!(import(&file), Ok(cfg), "{file}");
+        assert!(Config { quick_apps: Vec::new(), ..Config::default() }.app_groups().is_empty());
     }
 
     #[test]

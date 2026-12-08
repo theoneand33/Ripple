@@ -50,6 +50,7 @@ pub use stocks::Stocks;
 pub use stremflix::Stremflix;
 pub use sync::{SyncState, Syncs};
 pub use t3::T3;
+pub use workflows::open_quick_app;
 pub use tasks::{TaskDraft, Tasks, start_edit};
 
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, el, icon, row, text, text_input};

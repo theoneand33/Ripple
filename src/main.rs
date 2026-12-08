@@ -13,6 +13,7 @@ mod date;
 mod discord;
 mod downloads;
 mod games;
+mod hotkeys;
 mod icons;
 mod ics;
 mod island;
@@ -142,6 +143,14 @@ fn island_spec() -> AppSpec<Island> {
             }),
             ("search-sum", |s| { s.mode = Mode::Large; s.tab = Tab::Search; s.finder.field.replace_text("(12+30)*1.5") }),
             ("workflows", |s| { s.mode = Mode::Large; s.tab = Tab::Workflows }),
+            ("workflows-groups", |s| { s.mode = Mode::Large; s.tab = Tab::Workflows; launcher_scene(&mut s.cfg); s.cfg.workflows = vec![config::Workflow { name: "Morning".into(), urls: vec!["news.example".into(), "mail.example".into()] }] }),
+            ("workflows-many", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Workflows;
+                let app = |i: usize| config::Launcher { group: ["", "Work", "A group with a title too long for the whole width of the tab, which is cut short with an ellipsis", "Play"][i % 4].into(), ..config::QuickApp { name: format!("App number {i}"), launch: "app".into() }.into() };
+                s.cfg.quick_apps = (0..40).map(app).collect();
+                s.cfg.quick_apps[0].app.name = "An app with a name too long for the whole width of the tab, which is cut short with an ellipsis".into();
+            }),
             ("assistant-empty", |s| { s.mode = Mode::Large; s.tab = Tab::Assistant }),
             ("assistant", |s| {
                 s.mode = Mode::Large;
@@ -667,6 +676,12 @@ fn sized_widgets(s: &mut Island, w: i32, h: i32) {
     s.set_track(Some(system::Track { name: "A Song With a Long Title".into(), artist: "Artist".into(), playing: true, progress: Some((89, 200)), ..Default::default() }), &mut tx);
 }
 
+/// Quick apps in groups, with shortcuts: one fine, one another app has too.
+fn launcher_scene(cfg: &mut config::Config) {
+    let app = |name: &str, group: &str, hotkey: &str| config::Launcher { app: config::QuickApp { name: name.into(), launch: name.into() }, group: group.into(), hotkey: hotkey.into() };
+    cfg.quick_apps = vec![app("Notes", "", ""), app("Terminal", "", "ctrl+alt+t"), app("Mail", "Work", "ctrl+alt+m"), app("Calendar", "Work", "ctrl+alt+t"), app("Visual Studio Code", "Work", ""), app("Steam", "Play", ""), app("Spotify", "Play", "super+shift+s")];
+}
+
 fn settings_spec() -> AppSpec<Settings> {
     AppSpec {
         min_size: Some((600.0, 400.0)),
@@ -688,6 +703,13 @@ fn settings_spec() -> AppSpec<Settings> {
             ("search", |s| s.query.replace_text("alert")),
             ("panel-stocks", |s| s.page = Page::Tab(Tab::Stocks)),
             ("panel-discord", |s| s.page = Page::Tab(Tab::Discord)),
+            ("panel-apps", |s| {
+                s.page = Page::Tab(Tab::Workflows);
+                s.store.update(launcher_scene);
+                s.refresh();
+                s.reset_apps();
+                s.hotkeys_refused(vec![("ctrl+alt+m".parse().unwrap(), rune::ShortcutError::Conflict)]);
+            }),
             ("panel-ai", |s| s.page = Page::Tab(Tab::Assistant)),
             ("panel-pomodoro", |s| s.page = Page::Tab(Tab::Pomodoro)),
             ("panel-limits", |s| s.page = Page::Tab(Tab::Limits)),
