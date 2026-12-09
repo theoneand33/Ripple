@@ -203,6 +203,8 @@ fn island_spec() -> AppSpec<Island> {
                 s.clipboard.tools = true;
                 s.clipboard.tool_error = Some("JSON: Not JSON".into());
             }),
+            ("clipboard-qr", |s| { s.mode = Mode::Large; s.tab = Tab::Clipboard; s.clipboard.show_qr("https://github.com/theoneand33/Ripple/releases/latest") }),
+            ("clipboard-qr-too-long", |s| { s.mode = Mode::Large; s.tab = Tab::Clipboard; s.clipboard.show_qr(&"Lorem ipsum ".repeat(300)) }),
             ("clipboard-pinned", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Clipboard;
