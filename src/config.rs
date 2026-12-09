@@ -583,6 +583,8 @@ pub struct Config {
     pub fullscreen: FullscreenRule,
     /// Wayland layer-shell: sit over panels (KDE Plasma) instead of below them.
     pub overlap_panels: bool,
+    /// Keep the resting Island's height free at the display's top, so maximized windows stay below it.
+    pub reserve_space: bool,
     pub show_info_idle: bool,
     pub hour12: bool,
     pub weather_unit: WeatherUnit,
@@ -748,6 +750,7 @@ impl Default for Config {
             update_day: 0,
             fullscreen: FullscreenRule::NoChange,
             overlap_panels: false,
+            reserve_space: false,
             show_info_idle: false,
             hour12: true,
             weather_unit: WeatherUnit::Fahrenheit,
@@ -832,10 +835,8 @@ impl Default for Config {
 }
 
 impl Config {
-    /// How the Island's layer surface treats panels' exclusive zones (Wayland layer-shell).
-    pub fn exclusive_zone(&self) -> rune::ExclusiveZone {
-        if self.overlap_panels { rune::ExclusiveZone::Ignore } else { rune::ExclusiveZone::Auto }
-    }
+    /// The compact Island's height. Mini notch keeps the notch height.
+    pub fn compact_h(&self) -> f32 { if self.notch_mode { 34.0 } else { 40.0 } }
 
     /// Repairs what a hand-edited or older file can get wrong.
     fn normalized(mut self) -> Self {

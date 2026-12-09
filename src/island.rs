@@ -7,8 +7,8 @@ use std::sync::mpsc::Sender;
 
 use rune::time::LocalTime;
 use rune::{
-    AppHandle, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, GesturePhase, El, Image, ImageCache, Key, KeyEvent, Live, LoopSpec, OverlayHandle, OverlayInput, OverlayPlacement,
-    Phase, Shadow, Shortcut, ShortcutId, Spring, SurfaceFit, SystemMaterial, Transition, Tx, Vec2, Waker, WheelEvent, WindowHandle, col, el, icon, row, text,
+    Align, AppHandle, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, ExclusiveZone, GesturePhase, El, Image, ImageCache, Key, KeyEvent, Live, LoopSpec, OverlayHandle, OverlayInput, OverlayPlacement,
+    Phase, ScreenEdge, Shadow, Shortcut, ShortcutId, Spring, SurfaceFit, SystemMaterial, Transition, Tx, Vec2, Waker, WheelEvent, WindowHandle, col, el, icon, row, text,
 };
 
 use crate::config::{Config, FullscreenRule, Position, Store, Tab};
@@ -18,6 +18,7 @@ use crate::system::{self, MediaCommand, Track};
 use crate::tabs::{self, accent};
 use crate::icons;
 use crate::reminders::{Reminder, Reminders, Source};
+use crate::reserve::{Band, Reserved};
 
 /// The Island's smallest window, in points: the largest Island at its hover scale, its tab dock, plus their shadows.
 /// The window spans the display's width when that's wider, so a widened Overview grows to it.
@@ -286,6 +287,13 @@ impl Placement {
     /// taskbar or Dock, which would cover it.
     pub fn at_top(&self) -> bool { self.top && self.window.1 == 0.0 }
 
+    /// The points at the display's top that would keep other windows off the Island: down to the
+    /// compact Island's bottom, however large it rests or opens. None for one at the bottom or
+    /// placed low, where that would cost half the display (a small display's window meets its top anyway).
+    pub fn space(&self, cfg: &Config) -> Option<f32> {
+        (self.at_top() && self.y <= PAD).then(|| (self.y + cfg.compact_h()) * self.zoom)
+    }
+
     /// The tallest the Island gets with its dock and shadow still on the display.
     pub fn max_h(&self) -> f32 {
         (if self.top { self.visible_h - self.y } else { self.y }) - DOCK.0 - DOCK.1 - 8.0
@@ -460,6 +468,7 @@ pub struct Island {
     pub screens: Vec<Screen>,
     pub placement: Placement,
     passthrough: Passthrough,
+    reserved: Reserved,
     /// The Island's window has keyboard focus.
     focused: bool,
     /// The window that had focus when the pointer reached the Island; it gets focus back on close.
@@ -614,6 +623,7 @@ impl Island {
             placement: Placement::of(&cfg, (1920.0, 1080.0)),
             screens,
             passthrough: Passthrough::default(),
+            reserved: Reserved::default(),
             focused: false,
             prior: None,
             weather_kick: None,
@@ -658,9 +668,44 @@ impl Island {
         self.placement = Placement::of(&self.cfg, screen.size);
         if let Some(me) = &self.me {
             let [x, y, width, height] = self.placement.frame();
-            me.place(screen.target, OverlayPlacement::Rect { x, y, width, height });
-            match me { Host::Window(_) => self.passthrough.resize((width, height)), Host::Overlay(h, ..) => h.resize((width, height)) }
+            match me {
+                Host::Window(_) => { me.place(screen.target, OverlayPlacement::Rect { x, y, width, height }); self.passthrough.resize((width, height)) }
+                Host::Overlay(h, ..) => {
+                    let (placement, zone, span) = self.layer();
+                    h.set_exclusive_zone(zone);
+                    h.set_span_edge(span);
+                    me.place(screen.target, placement);
+                    h.resize((width, height));
+                }
+            }
         }
+    }
+
+    /// The layer surface's placement, how it treats the space panels reserve, and whether it spans
+    /// its edge (Wayland layer-shell). To reserve space itself it must be anchored along the whole
+    /// top edge, and can't ignore panels: compositors place this layer first, so a panel there moves below it.
+    pub fn layer(&self) -> (OverlayPlacement, ExclusiveZone, bool) {
+        if let Some(space) = self.placement.space(&self.cfg).filter(|_| self.cfg.reserve_space) {
+            return (OverlayPlacement::Edge { edge: ScreenEdge::Top, margin: 0.0, align: Align::Start, inset: 0.0 }, ExclusiveZone::Reserve(space.ceil() as u32), true);
+        }
+        let [x, y, width, height] = self.placement.frame();
+        (OverlayPlacement::Rect { x, y, width, height }, if self.cfg.overlap_panels { ExclusiveZone::Ignore } else { ExclusiveZone::Auto }, false)
+    }
+
+    /// Keeps the space the settings ask for free while the Island is shown, hiding itself or not:
+    /// windows that resized each time it came and went would be worse. The tray's Hide releases it.
+    pub fn reserve_space(&mut self) {
+        let Some(me @ Host::Window(_)) = &self.me else { return };
+        let space = self.placement.space(&self.cfg).filter(|_| self.cfg.reserve_space && me.is_visible() && crate::reserve::possible(Some(me)));
+        self.reserved.set(space.and_then(|points| Band::on(&self.screen(), &self.screens, points)));
+    }
+
+    /// Before the app quits: saves what was typed last and the Screen Time since the last save, and
+    /// frees the space kept for the Island.
+    pub fn quitting(&mut self) {
+        self.store.flush();
+        if self.cfg.screen_time { self.screen_time.log.finish() }
+        self.reserved = Reserved::default();
     }
 
     // --- What it shows ---
@@ -877,7 +922,7 @@ impl Island {
             // Controls grows with its sliders, and scrolls past what the display holds.
             Mode::Large if self.tab == Tab::Controls => ((self.notch_inset() - LARGE_EDGE).max(0.0) + tabs::controls_height(self)).min(self.placement.max_h().max(large.1)),
             Mode::Large => (self.notch_inset() - LARGE_EDGE).max(0.0) + large.1,
-            _ => if self.cfg.notch_mode { 34.0 } else { 40.0 }, // Mini notch keeps the notch height
+            _ => self.cfg.compact_h(),
         };
         (w, h)
     }
@@ -1331,7 +1376,9 @@ impl Island {
             self.set_tab(self.first_tab());
         }
         let size = self.screen().size;
-        if old.display != self.cfg.display || Placement::of(&old, size) != Placement::of(&self.cfg, size) { self.place_window() }
+        // What `layer` reads besides the placement.
+        let zones = |c: &Config| (c.overlap_panels, c.reserve_space, c.notch_mode);
+        if old.display != self.cfg.display || zones(&old) != zones(&self.cfg) || Placement::of(&old, size) != Placement::of(&self.cfg, size) { self.place_window() }
         if old.location != self.cfg.location { self.location_changed() } else if old.weather_unit != self.cfg.weather_unit { self.refresh_weather() }
         if old.bg_image != self.cfg.bg_image { self.load_background() }
         if old.hour12 != self.cfg.hour12 { self.set_clock() }
@@ -1341,7 +1388,6 @@ impl Island {
             let on = self.cfg.auto_launch;
             std::thread::spawn(move || system::set_auto_launch(on));
         }
-        if old.overlap_panels != self.cfg.overlap_panels && let Some(Host::Overlay(h, ..)) = &self.me { h.set_exclusive_zone(self.cfg.exclusive_zone()) }
         self.release_hotkeys();
         tabs::reloaded(self, &old);
     }
@@ -1349,12 +1395,6 @@ impl Island {
     /// Wakes the watcher of the app in front when a setting needs it.
     pub fn watch_front(&self) {
         if needs_front(&self.cfg) && let Some(kick) = &self.front_kick { let _ = kick.send(()); }
-    }
-
-    /// Saves what is otherwise saved only now and then, before Ripple quits.
-    pub fn flush(&mut self) {
-        self.store.flush();
-        if self.cfg.screen_time { self.screen_time.log.finish() }
     }
 
     /// Changes the settings from the Island itself (tasks, the T3 choices); an open Settings
@@ -1938,6 +1978,7 @@ impl Island {
         let (wx, wy) = self.placement.window;
         let shapes: Vec<Rounded> = shapes.into_iter().map(|s| s.scaled(k)).collect();
         self.passthrough.sync(&shapes, (wx * k, wy * k), &screen, tx);
+        self.reserve_space();
         changed
     }
 
@@ -2955,6 +2996,29 @@ mod tests {
         s.remind("Look away 20s".into(), 0.0);
         s.poll(7.0, &mut Tx::default());
         assert!(!s.reminding() && s.mode == Mode::Large, "a reminder ending leaves it open too");
+    }
+
+    #[test]
+    fn only_an_island_at_the_top_has_windows_kept_below_it() {
+        let space = |cfg: Config, display| Placement::of(&cfg, display).space(&cfg);
+        let at = |position_mode| space(Config { position_mode, ..Config::default() }, (1920.0, 1080.0));
+        assert_eq!([at(Position::TopCenter), at(Position::TopLeft), at(Position::TopRight)], [Some(60.0), Some(55.0), Some(55.0)]);
+        assert_eq!([at(Position::BottomCenter), at(Position::BottomLeft), at(Position::BottomRight)], [None; 3]);
+        assert_eq!(space(Config { notch_mode: true, ..Config::default() }, (1920.0, 1080.0)), Some(34.0));
+        let free = |island_y, display| space(Config { position_mode: Position::Free, island_y, ..Config::default() }, display);
+        assert_eq!(free(10.0, (1920.0, 1080.0)), Some(50.0));
+        assert_eq!([free(400.0, (1920.0, 1080.0)), free(400.0, (1024.0, 600.0))], [None; 2], "low, even where the window fills the display");
+        let large = Config { island_scale: 150.0, position_mode: Position::TopCenter, ..Config::default() };
+        assert_eq!(space(large.clone(), (2560.0, 1440.0)), Some(60.0 * large.zoom()), "as large as the Island is drawn");
+    }
+
+    #[test]
+    fn a_layer_reserves_space_only_along_the_whole_top_edge() {
+        let layer = |cfg| Island::new(Store::memory(cfg), vec![]).layer();
+        let on = Config { reserve_space: true, overlap_panels: true, position_mode: Position::TopCenter, ..Config::default() };
+        assert!(matches!(layer(on.clone()), (OverlayPlacement::Edge { edge: ScreenEdge::Top, .. }, ExclusiveZone::Reserve(60), true)));
+        assert!(matches!(layer(Config { position_mode: Position::BottomCenter, ..on.clone() }), (OverlayPlacement::Rect { .. }, ExclusiveZone::Ignore, false)), "back to the panels setting");
+        assert!(matches!(layer(Config { reserve_space: false, overlap_panels: false, ..on }), (OverlayPlacement::Rect { .. }, ExclusiveZone::Auto, false)));
     }
 
     #[test]

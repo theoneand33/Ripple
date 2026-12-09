@@ -45,6 +45,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/paste.rs` | Pastes clipboard contents into the window used before the Island: the paste keys per OS, when the app has read each one, and when to stop |
 | `src/qr.rs` | QR codes: those in a captured image and which of them are web links, and drawing one from a text |
 | `src/platform.rs` | Displays, click-through around the Island (X11 input shape), focus hand-back |
+| `src/reserve.rs` | Space kept free at the display's top, so maximized windows stay below the Island: an X11 strut, a Windows app bar |
 | `src/mac.rs` | macOS pieces Rune lacks: the notch window frame, screen-capture sharing, the frontmost app, file drags, download progress |
 | `src/calc.rs` | Calculator sums, unit and currency conversions, and the exchange rates they use |
 | `src/date.rs` | Calendar date maths and the wall clock |

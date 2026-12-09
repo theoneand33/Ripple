@@ -43,6 +43,7 @@ mod qr;
 mod recur;
 mod reminders;
 mod screentime;
+mod reserve;
 mod settings;
 mod shot;
 mod sound;
@@ -93,7 +94,7 @@ fn tray_pick(island: &Host, id: &str) {
         "toggle" => if island.is_visible() { island.hide() } else { island.show() },
         "settings" => island.update(|s, _| if let Some(w) = &s.settings { w.open() }),
         // Saves a note typed in the last 2 s first; on the UI thread, so the save lands before the quit.
-        _ => { let h = island.clone(); island.update(move |s, _| { s.phone_quit(); s.flush(); h.quit() }) }
+        _ => { let h = island.clone(); island.update(move |s, _| { s.phone_quit(); s.quitting(); h.quit() }) }
     }
 }
 
@@ -986,15 +987,16 @@ fn has_layer_shell() -> bool {
 /// XWayland fallback refuses overlays that take keys.
 #[cfg(target_os = "linux")]
 fn overlay_island(screens: Vec<Screen>, store: Store) -> Vec<rune::AnyWindowSpec> {
-    use rune::{Align, KeyPolicy, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec, ScreenEdge};
+    use rune::{Align, KeyPolicy, OverlayInput, OverlayOptions, OverlaySpec, ScreenEdge};
     use std::sync::{Arc, atomic::AtomicBool};
     let spec = AppSpec { fonts: FONTS, families: FAMILIES, ..AppSpec::new("Ripple", (1.0, 1.0), || (), |_, _| rune::el()) };
     let mut host = App::new(spec).windowless();
     let state = Island::new(store.clone(), screens.clone());
     let screen = state.screen();
-    let [x, y, width, height] = state.placement.frame();
+    let [_, _, width, height] = state.placement.frame();
+    let (placement, zone, span) = state.layer();
     let options = OverlayOptions {
-        placement: Some(OverlayPlacement::Rect { x, y, width, height }),
+        placement: Some(placement),
         display: screen.target,
         // Only the Island, its dock and an open select's menu (`.hit()`) take the pointer.
         input: OverlayInput::Regions,
@@ -1002,10 +1004,9 @@ fn overlay_island(screens: Vec<Screen>, store: Store) -> Vec<rune::AnyWindowSpec
         xwayland_input: true,
         ..Default::default()
     };
-    let zone = state.cfg.exclusive_zone();
     let spec = OverlaySpec { name: "ripple", size: (width, height), edge: ScreenEdge::Top, margin: 0.0, align: Align::Start, inset: 0.0, interactive: true, view: island::view };
     let overlay = host.overlay(
-        spec.options(options).exclusive_zone(zone).setup(Island::start).poll(Island::poll).on_key(Island::key).on_focus(Island::window_focus),
+        spec.options(options).exclusive_zone(zone).span_edge(span).setup(Island::start).poll(Island::poll).on_key(Island::key).on_focus(Island::window_focus),
         state,
     );
     let me = Host::Overlay(overlay.clone(), host.handle(), Arc::new(AtomicBool::new(false)));
@@ -1070,7 +1071,7 @@ fn main() {
         if wayland { return overlay_island(screens, store) }
         // The Island only takes focus when clicked, never on launch (macOS and Windows).
         // Saves a note typed since the last per-second save: macOS Quit and logout, Windows logoff and shutdown.
-        let mut app = App::new(island_spec()).keep_running().open_inactive().on_focus(Island::window_focus).on_quit(|s, _| s.flush());
+        let mut app = App::new(island_spec()).keep_running().open_inactive().on_focus(Island::window_focus).on_quit(|s, _| s.quitting());
         let island = Host::Window(app.handle());
 
         let settings_state = Settings::new(store.clone(), Some(island.clone()), &screens);
