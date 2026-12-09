@@ -94,7 +94,7 @@ impl Island {
         match hit {
             Hit::Answer(a) => tx.copy(a.clone()),
             Hit::App(app) => { let launch = app.launch.clone(); std::thread::spawn(move || system::launch_app(&launch)); }
-            Hit::File(path) => system::open_external(&file_url(path)),
+            Hit::File(path) => system::open_external(&crate::url::file_url(path)),
             Hit::Web => system::open_external(&self.web_url()),
         }
         self.finder.field.clear();
@@ -134,25 +134,13 @@ fn ranked<'a, T: 'a>(items: impl Iterator<Item = (String, T)> + Clone + 'a, q: &
 fn rank_files(mut files: Vec<PathBuf>, q: &str) -> Vec<PathBuf> {
     let q = q.to_lowercase();
     // Programs and bundles: `open_external` refuses them, so Enter on one would do nothing.
-    files.retain(|p| system::openable(&file_url(p)));
+    files.retain(|p| system::openable(&crate::url::file_url(p)));
     files.sort_by_key(|p| {
         let name = p.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
         if name.starts_with(&q) { 0 } else if name.contains(&q) { 1 } else { 2 }
     });
     files.truncate(PER_KIND);
     files
-}
-
-/// `file://` URL of a path, each segment percent-encoded; a Windows drive keeps its colon.
-fn file_url(path: &Path) -> String {
-    let p = path.to_string_lossy();
-    // Only Windows separates with `\`; elsewhere it's part of a name and is encoded.
-    let p = if cfg!(windows) { p.replace('\\', "/") } else { p.into_owned() };
-    let enc: Vec<String> = p.split('/').map(|seg| if seg.len() == 2 && seg.ends_with(':') { seg.into() } else { crate::url::percent_encode(seg) }).collect();
-    let joined = enc.join("/");
-    // A Windows UNC path `\\server\share` names its server as the URL's host.
-    if cfg!(windows) && joined.starts_with("//") { format!("file:{joined}") }
-    else if joined.starts_with('/') { format!("file://{joined}") } else { format!("file:///{joined}") }
 }
 
 fn keys(s: &mut Island, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -229,16 +217,5 @@ mod tests {
     fn file_hits_put_name_matches_before_content_matches() {
         let files = ["/a/report.txt", "/a/my-notes.md", "/a/notes.sh", "/a/notes.md", "/a/x/todo"].map(PathBuf::from).to_vec();
         assert_eq!(rank_files(files, "Notes"), ["/a/notes.md", "/a/my-notes.md", "/a/report.txt"].map(PathBuf::from));
-    }
-
-    #[test]
-    fn file_urls_encode_each_segment() {
-        assert_eq!(file_url(Path::new("/home/me/My Notes/a#1.txt")), "file:///home/me/My%20Notes/a%231.txt");
-        #[cfg(windows)]
-        assert_eq!(file_url(Path::new(r"C:\Users\me\a b.pdf")), "file:///C:/Users/me/a%20b.pdf");
-        #[cfg(windows)]
-        assert_eq!(file_url(Path::new(r"\\server\share\a.pdf")), "file://server/share/a.pdf");
-        #[cfg(not(windows))]
-        assert_eq!(file_url(Path::new(r"/home/me/foo\bar.txt")), "file:///home/me/foo%5Cbar.txt");
     }
 }
