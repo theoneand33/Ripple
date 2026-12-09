@@ -104,7 +104,7 @@ pub fn watch(on: impl Fn(Option<Progress>)) {
 }
 
 /// The Downloads folder: `xdg-user-dir`'s on Linux, as its name follows the language.
-fn folder() -> Option<PathBuf> {
+pub fn folder() -> Option<PathBuf> {
     // With none set it answers the home folder, which is not one to scan.
     #[cfg(target_os = "linux")]
     if let Some(dir) = crate::system::output("xdg-user-dir", &["DOWNLOAD"]).map(PathBuf::from).filter(|d| !d.as_os_str().is_empty() && Some(d) != rune::dirs::home().as_ref()) { return Some(dir) }

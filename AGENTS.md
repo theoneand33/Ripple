@@ -18,6 +18,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/desktop.rs` | The desktop's dark theme, Night Light and Do Not Disturb, per OS and desktop |
 | `src/net.rs` | Weather, the AI assistant stream, images by URL |
 | `src/stocks.rs` | Stock quotes (Yahoo Finance) and the Sure portfolio |
+| `src/transfer.rs` | Phone transfer: the HTTP server for one transfer with a phone on the local network, and what it refuses. `tabs/phone.rs` starts, shows and ends it |
 | `src/convert.rs` | File conversion for the Shelf: images and animations in Rust, audio, video and HEIC through `ffmpeg` (HEIC through `sips` on macOS), documents through LibreOffice |
 | `src/track.rs` | Tracked folders: finds files new in a folder once they are fully written, one thread per folder. Read-only |
 | `src/downloads.rs` | Download progress from each OS, shown as a live activity |

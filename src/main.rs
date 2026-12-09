@@ -48,6 +48,7 @@ mod t3;
 mod task;
 mod tabs;
 mod track;
+mod transfer;
 mod url;
 mod vpn;
 #[cfg(test)]
@@ -87,7 +88,7 @@ fn tray_pick(island: &Host, id: &str) {
         "toggle" => if island.is_visible() { island.hide() } else { island.show() },
         "settings" => island.update(|s, _| if let Some(w) = &s.settings { w.open() }),
         // Saves a note typed in the last 2 s first; on the UI thread, so the save lands before the quit.
-        _ => { let h = island.clone(); island.update(move |s, _| { s.store.flush(); h.quit() }) }
+        _ => { let h = island.clone(); island.update(move |s, _| { s.phone_quit(); s.store.flush(); h.quit() }) }
     }
 }
 
@@ -595,6 +596,12 @@ fn island_spec() -> AppSpec<Island> {
                 s.cfg.shelf = ["/home/me/Downloads/Boarding pass.pdf", "/home/me/Report final.pdf"].map(Into::into).into();
                 s.cfg.shelf_tracked = vec!["/home/me/Downloads/Boarding pass.pdf".into()];
             }),
+            ("shelf-phone", |s| { phone_scene(s); s.shelf.phone = tabs::Phone::Choosing }),
+            ("shelf-phone-send", |s| { phone_scene(s); s.shelf.phone = phone(3, 1, None, 0, None) }),
+            ("shelf-phone-sending", |s| { phone_scene(s); s.shelf.phone = phone(3, 0, Some("192.168.1.23"), 1, Some(0.46)) }),
+            ("shelf-phone-receive", |s| { phone_scene(s); s.shelf.phone = phone(0, 0, Some("192.168.1.23"), 0, None) }),
+            ("phone-live", |s| s.shelf.phone = phone(3, 0, None, 0, None)),
+            ("phone-live-progress", |s| { (s.cfg.hide_inactive, s.shelf.phone) = (true, phone(3, 0, Some("192.168.1.23"), 1, Some(0.46))) }),
             ("shelf-menu", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Shelf;
@@ -776,6 +783,18 @@ fn island_spec() -> AppSpec<Island> {
         ],
         ..AppSpec::new("Ripple", CANVAS, || unreachable!("state comes from App::init"), island::view)
     }
+}
+
+/// A scene: the Shelf with files to send to a phone.
+fn phone_scene(s: &mut Island) {
+    (s.mode, s.tab) = (Mode::Large, Tab::Shelf);
+    s.cfg.shelf = ["/home/me/Report final.pdf", "/home/me/photo.png", "/home/me/notes.txt"].map(Into::into).into();
+}
+
+/// A scene's phone transfer, with no port behind it: `files` offered, or receiving for 0.
+fn phone(files: usize, skipped: usize, client: Option<&str>, done: usize, progress: Option<f32>) -> tabs::Phone {
+    let status = transfer::Status { client: client.and_then(|c| c.parse().ok()), done, progress, left: std::time::Duration::from_secs(247), end: None };
+    tabs::PhoneOpen::new(None, "http://192.168.1.7:49152/q3J1c2VkIGluIGEgc2Nlbm", files, skipped, status)
 }
 
 /// A scene's Bluetooth device.

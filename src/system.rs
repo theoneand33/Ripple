@@ -1464,6 +1464,50 @@ fn physical_nics() -> impl Fn(&str) -> bool {
     move |name| aliases.iter().any(|a| a == name)
 }
 
+/// This computer's address on the local network: a private IPv4 one of its Wi-Fi or Ethernet, the
+/// one that leads to the internet if it has several. Not a VPN's, a container's or a virtual switch's.
+pub fn lan_address() -> Option<std::net::Ipv4Addr> {
+    let nets = sysinfo::Networks::new_with_refreshed_list();
+    let physical = physical_nics();
+    let cards: Vec<(String, bool, Vec<std::net::Ipv4Addr>)> = nets.list().iter().map(|(name, n)| {
+        (name.clone(), physical(name), n.ip_networks().iter().filter_map(|n| match n.addr { std::net::IpAddr::V4(a) => Some(a), _ => None }).collect())
+    }).collect();
+    // Connecting a UDP socket only picks a route: nothing is sent to this documentation address.
+    let route = std::net::UdpSocket::bind(("0.0.0.0", 0)).and_then(|s| { s.connect(("192.0.2.1", 9))?; s.local_addr() }).ok();
+    local_address(&cards, route.and_then(|r| match r.ip() { std::net::IpAddr::V4(a) => Some(a), _ => None }))
+}
+
+/// `lan_address` from each card's name, whether it is physical, and its addresses.
+fn local_address(cards: &[(String, bool, Vec<std::net::Ipv4Addr>)], route: Option<std::net::Ipv4Addr>) -> Option<std::net::Ipv4Addr> {
+    let mut real: Vec<std::net::Ipv4Addr> = cards.iter().filter(|c| c.1).flat_map(|c| c.2.iter().copied()).filter(|a| a.is_private()).collect();
+    real.sort();
+    route.filter(|r| real.contains(r)).or(real.first().copied())
+        // A computer whose card is in a bridge (for virtual machines) has its address on the bridge.
+        .or(route.filter(|r| r.is_private() && cards.iter().any(|(name, _, v4)| v4.contains(r) && !crate::vpn::is_tunnel(name, v4))))
+}
+
+/// Bytes free for this user on the disk that holds `dir`; None when it can't tell.
+pub fn free_space(dir: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let path = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str())).ok()?;
+        // SAFETY: `path` is a C string and `stat` is written only by the call, read only if it succeeds.
+        unsafe {
+            let mut stat: libc::statvfs = std::mem::zeroed();
+            #[allow(clippy::unnecessary_cast)] // narrower on macOS
+            (libc::statvfs(path.as_ptr(), &mut stat) == 0).then(|| (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+        }
+    }
+    #[cfg(windows)]
+    {
+        let path: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(dir.as_os_str()).chain([0]).collect();
+        let mut free = 0;
+        // SAFETY: `path` ends in a nul and outlives the call; the two counts not asked for may be null.
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(path.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (ok != 0).then_some(free)
+    }
+}
+
 /// Keeps the previous sample: CPU load and network rates are deltas between two.
 pub struct Monitor {
     sys: sysinfo::System,
@@ -1966,6 +2010,27 @@ mod tests {
         let pcm: Vec<u8> = [100i16, -16384, 8192].iter().flat_map(|s| s.to_le_bytes()).collect();
         assert_eq!(pcm_peak(&pcm), 0.5);
         assert_eq!(pcm_peak(&i16::MIN.to_le_bytes()), 1.0);
+    }
+
+    #[test]
+    fn the_lan_address_is_a_real_cards_private_one() {
+        let ip = |s: &str| s.parse::<std::net::Ipv4Addr>().unwrap();
+        let card = |name: &str, real: bool, a: &[&str]| (name.to_string(), real, a.iter().map(|a| ip(a)).collect::<Vec<_>>());
+        let (docker, vpn) = (card("docker0", false, &["172.17.0.1"]), card("wg0", false, &["10.2.0.2"]));
+        let (wifi, wired) = (card("wlan0", true, &["192.168.1.9"]), card("eth0", true, &["192.168.1.7"]));
+        let all = [docker.clone(), vpn.clone(), wifi, wired];
+        assert_eq!(local_address(&all, Some(ip("192.168.1.9"))), Some(ip("192.168.1.9")), "the one in use");
+        assert_eq!(local_address(&all, Some(ip("10.2.0.2"))), Some(ip("192.168.1.7")), "a VPN takes the route, not the phone");
+        assert_eq!(local_address(&all, None), Some(ip("192.168.1.7")), "no internet");
+        assert_eq!(local_address(&[docker.clone(), vpn], Some(ip("10.2.0.2"))), None);
+        assert_eq!(local_address(&[docker.clone(), card("eth0", true, &["203.0.113.5", "169.254.1.1"])], Some(ip("203.0.113.5"))), None, "a public address is not the local network");
+        assert_eq!(local_address(&[docker, card("eth0", true, &[]), card("br0", false, &["192.168.1.7"])], Some(ip("192.168.1.7"))), Some(ip("192.168.1.7")), "its card is in a bridge");
+    }
+
+    #[test]
+    fn free_space_is_known_for_a_folder_and_not_for_a_missing_one() {
+        assert!(free_space(&std::env::temp_dir()).is_some_and(|f| f > 0));
+        assert_eq!(free_space(std::path::Path::new("/no/such/folder")), None);
     }
 
     #[test]

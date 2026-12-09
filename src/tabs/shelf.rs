@@ -35,7 +35,7 @@ pub struct Shelf {
     pub renaming: Option<PathBuf>,
     pub name: TextEdit,
     /// The last action's error, or the work in progress.
-    status: String,
+    pub(super) status: String,
     /// The files the last conversion of several left out: each one's name, and why.
     pub failed: Vec<(String, String)>,
     pub sync: super::SyncState,
@@ -51,6 +51,7 @@ pub struct Shelf {
     pub tracker: Tracker,
     /// Tracked folders that can't be read now: unplugged, deleted, or not allowed.
     pub away: Vec<PathBuf>,
+    pub phone: super::Phone,
 }
 
 impl Island {
@@ -434,6 +435,10 @@ fn menu(s: &Island, path: &Path, tile: El, layer: &mut Vec<El>) -> El {
         let files = chosen(s, &p);
         new_folder(s, files)
     })));
+    m = m.item(MenuItem::new("Send to Phone").on_select_tx(act(|s, p, _| {
+        let files = chosen(s, &p);
+        s.phone_send(files)
+    })));
     m.item(MenuItem::new("Copy Path").on_select_tx(act(|_, p, tx| tx.copy(p.display().to_string()))))
         .separator()
         .item(MenuItem::new("Remove from Shelf").danger(true).on_select_tx(act(|s, p, _| { s.save(|c| c.shelf.retain(|f| *f != p)); s.nextcloud_shelf_sync() })))
@@ -442,6 +447,8 @@ fn menu(s: &Island, path: &Path, tile: El, layer: &mut Vec<El>) -> El {
 }
 
 pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
+    // A drag over the Island still finds the drop zone.
+    if !s.shelf.dropping && let Some(phone) = super::phone::view(s, s.cfg.shelf.len(), selection(s)) { return phone }
     let fg = s.cfg.text();
     let muted = fg.alpha(0.55 * fg.a);
     let mut header = row().key("shelf-header").w_full().h(28.0).gap(8.0).center_y()
@@ -463,6 +470,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
         let label = format!("New folder with {selected} selected");
         header = header.child(tool(s, "new-folder", &icons::FOLDER_PLUS, &label).on_press(|s: &mut Island| { let files = selection(s); new_folder(s, files) }));
     }
+    header = header.child(tool(s, "phone-shelf", &icons::SMARTPHONE, "Send to or receive from a phone").on_press(|s: &mut Island| s.shelf.phone = super::Phone::Choosing));
     header = header.child(tool(s, "paste-shelf", &icons::CLIPBOARD_PASTE, "Add from clipboard").on_press_tx(paste));
     if !s.cfg.shelf.is_empty() {
         header = header.child(tool(s, "clear-shelf", &icons::TRASH, "Clear shelf").on_press(|s: &mut Island| {

@@ -133,6 +133,8 @@ impl Alert {
 /// A live activity shown in a bubble beside the compact Island.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bubble {
+    /// A phone transfer is open, and with it a port.
+    Phone,
     Pomodoro,
     Download,
     /// A Discord voice call.
@@ -151,7 +153,7 @@ pub enum Bubble {
 impl Bubble {
     /// The tab a press opens, when the activity has one.
     fn tab(self) -> Option<Tab> {
-        match self { Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(Tab::Discord), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
+        match self { Bubble::Phone => Some(Tab::Shelf), Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(Tab::Discord), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
     }
 }
 
@@ -721,7 +723,7 @@ impl Island {
     /// The compact view shows the track: while it plays, and for 3 seconds after a pause.
     fn shows_track(&self) -> bool { !self.put_away() && (self.playing() || self.paused_until.is_some()) }
 
-    /// Resting while an app the user hides it for has focus: no track or live activity brings it out.
+    /// Resting while an app the user hides it for has focus: no track or live activity brings it out, bar a phone transfer.
     fn put_away(&self) -> bool { self.hide_app && self.mode == Mode::Still }
 
     /// Hide when inactive, unless the focused app's rule says otherwise.
@@ -740,10 +742,12 @@ impl Island {
     /// The live activities besides a track, first first: the glance shows the first of the
     /// track and these, and bubbles beside it the rest.
     fn activities(&self) -> Vec<Bubble> {
-        if self.put_away() { return Vec::new() }
+        // An open port shows whatever else is put away.
+        let phone = tabs::phone_live(self).map(|_| Bubble::Phone);
+        if self.put_away() { return phone.into_iter().collect() }
         // Plugins tick only while their tab is visible (not hidden), so their activities show only then.
         let plugins = if self.visible_tabs().contains(&Tab::Plugins) { self.plugins.list.len() } else { 0 };
-        [
+        phone.into_iter().chain([
             (self.pomodoro.active(), Bubble::Pomodoro),
             (self.download.is_some(), Bubble::Download),
             (tabs::discord_live(self).is_some(), Bubble::Call),
@@ -752,12 +756,13 @@ impl Island {
         ].into_iter()
             .chain((0..plugins).map(|i| (tabs::plugin_live(self, i).is_some(), Bubble::Plugin(i))))
             .chain([(self.cfg.vpn_alerts && self.vpn.is_some(), Bubble::Vpn), (self.caps_lock, Bubble::CapsLock)])
-            .filter_map(|(on, kind)| on.then_some(kind)).collect()
+            .filter_map(|(on, kind)| on.then_some(kind))).collect()
     }
 
     /// The label of the live activity the glance shows beside the time; Caps Lock shows as an alert instead.
     fn live(&self) -> Option<String> {
         match self.activities().first()? {
+            Bubble::Phone => tabs::phone_live(self).map(|l| l.label),
             Bubble::Pomodoro => Some(self.pomodoro.live_label()),
             Bubble::Download => self.download.map(|d| d.label()),
             Bubble::Call => tabs::discord_live(self).map(|l| l.label),
@@ -2290,6 +2295,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
     let cfg = &s.cfg;
     let fg = cfg.text();
     let (key, content) = match kind {
+        Bubble::Phone => ("bubble-phone".into(), tabs::phone_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Pomodoro => ("bubble-pomodoro".to_string(), tabs::pomodoro_bubble(&s.pomodoro, h * 0.6)),
         Bubble::Download => ("bubble-download".into(), s.download.map_or_else(el, |d| download_ring(s, d, h * 0.6))),
         Bubble::Call => ("bubble-call".into(), tabs::discord_live(s).map_or_else(el, |l| l.bubble(h))),
@@ -2301,6 +2307,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
     };
     let enter = Transition::blur_replace();
     let bubble = el().key(key).role("button").label(match kind {
+        Bubble::Phone => "Phone transfer open: open the Shelf".into(),
         Bubble::Pomodoro => "Pomodoro: open its tab".to_string(),
         Bubble::Download => "Downloading: open Ripple".into(),
         Bubble::Call => "Discord call: open its tab".into(),
@@ -2408,6 +2415,7 @@ fn glance(s: &Island, fg: Color) -> El {
         Some(alert) => text(s.alert_label(alert)).key("label").font(style).color(color),
         // The first live activity takes the right side; the rest take bubbles.
         None if let Some(kind) = s.activities().first().filter(|k| **k != Bubble::CapsLock) => match kind {
+            Bubble::Phone => tabs::phone_live(s).map_or_else(el, |l| l.view(style.features("'tnum' 1"))),
             Bubble::Pomodoro => tabs::pomodoro_live(&s.pomodoro, style),
             Bubble::Download => s.download.map_or_else(el, |d| row().key("download").gap(6.0).center_y()
                 .child(download_ring(s, d, 18.0))
@@ -3056,6 +3064,13 @@ mod tests {
         assert!(s.alert() == Some(Alert::Volume) && !s.hidden());
         s.poll(20.0, tx);
         assert!(s.hidden());
+        s.set_hide_app(false);
+        // An open port always shows, alone.
+        s.set_hide_app(true);
+        let status = crate::transfer::Status { client: None, done: 0, progress: None, left: std::time::Duration::from_secs(65), end: None };
+        s.shelf.phone = tabs::PhoneOpen::new(None, "http://192.168.1.7/x", 1, 0, status);
+        assert!(!s.hidden() && !s.shows_track() && s.activities() == [Bubble::Phone] && s.live().as_deref() == Some("1:05"));
+        s.shelf.phone = tabs::Phone::Closed;
         s.set_hide_app(false);
         // Opened by hand, Large stays.
         s.set_mode(Mode::Large);

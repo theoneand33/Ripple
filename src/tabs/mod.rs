@@ -18,6 +18,7 @@ mod mixer;
 mod monitor;
 mod notes;
 mod overview;
+mod phone;
 mod plugins;
 mod pomodoro;
 mod screentext;
@@ -49,6 +50,7 @@ pub use limits::Limits;
 pub use markup::{Shot, size as markup_size};
 pub use notes::{Notes, width as notes_width};
 pub use shelf::{CONVERT as SHELF_CONVERT, Shelf, TRACKED as SHELF_TRACKED};
+pub use phone::{Open as PhoneOpen, Phone, live as phone_live};
 pub use pomodoro::{Clock, Lengths as PomodoroLengths, Phase as PomodoroPhase, Pomodoro, bubble as pomodoro_bubble, live as pomodoro_live};
 pub use search::Finder;
 pub use stocks::Stocks;
@@ -236,7 +238,8 @@ pub fn each_second(s: &mut Island, now: f64) -> bool {
     if shows(s, Tab::Controls) { s.mixer_load() }
     let clocks = s.pomodoro.tick_all(crate::date::wall());
     if s.chime_due() && !rune::is_headless() { std::thread::spawn(crate::sound::play_chime); }
-    clocks | plugins | agents
+    let phone = s.phone_tick();
+    clocks | plugins | agents | phone
 }
 
 /// Before every frame, from `Island::poll`.
@@ -257,6 +260,8 @@ pub fn reloaded(s: &mut Island, old: &Config) {
     }
     s.pomodoro.set_lengths(PomodoroLengths::of(&s.cfg));
     if old.shelf_folders != s.cfg.shelf_folders || old.hidden_tabs != s.cfg.hidden_tabs { s.shelf_track() }
+    // A hidden Shelf has nowhere to show or end an open transfer.
+    if s.cfg.hidden_tabs.contains(&Tab::Shelf) { s.phone_close() }
     if old.github_user != s.cfg.github_user || old.leetcode_user != s.cfg.leetcode_user { s.contributions.reload_in = Some(2) }
 }
 

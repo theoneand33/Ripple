@@ -89,6 +89,7 @@ icons! {
         X = X,
         PLUS = Plus,
         QR_CODE = QrCode,
+        SMARTPHONE = Smartphone,
         EYE = Eye,
         EYE_OFF = EyeOff,
         GRIP = GripVertical,
