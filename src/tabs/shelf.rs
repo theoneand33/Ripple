@@ -179,7 +179,8 @@ fn convert_files(s: &mut Island, files: Vec<PathBuf>, format: &'static Format) {
     let Some(me) = s.me.clone() else { return };
     s.shelf.status = format!("Converting {} files…", files.len());
     s.shelf.jobs += 1;
-    me.spawn(move || convert_each(&files, format), |s, (made, failed)| {
+    let tracker = s.shelf.tracker.clone();
+    me.spawn(move || convert_each(&files, format, &tracker), |s, (made, failed)| {
         s.shelf.jobs -= 1;
         s.shelf.status.clear();
         s.shelf.failed.extend(failed);
@@ -191,12 +192,13 @@ fn convert_files(s: &mut Island, files: Vec<PathBuf>, format: &'static Format) {
 /// from a tracked file are tracked too.
 fn shelve_made(s: &mut Island, made: Vec<(PathBuf, PathBuf)>) { for (from, new) in made.into_iter().rev() { shelve(s, &[from], &[], new) } }
 
-/// Each file's source and the file made, and the name of each that failed with why.
-fn convert_each(files: &[PathBuf], format: &Format) -> (Vec<(PathBuf, PathBuf)>, Vec<(String, String)>) {
+/// Each file's source and the file made, and the name of each that failed with why. `tracker` hears
+/// of each one at once: in a tracked folder, it would find the first as new before the last is made.
+fn convert_each(files: &[PathBuf], format: &Format, tracker: &Tracker) -> (Vec<(PathBuf, PathBuf)>, Vec<(String, String)>) {
     let (mut made, mut failed) = (Vec::new(), Vec::new());
     for file in files {
         match convert_to(file, format) {
-            Ok(out) => made.push((file.clone(), out)),
+            Ok(out) => { tracker.taken(std::slice::from_ref(&out)); made.push((file.clone(), out)) }
             Err(e) => failed.push((file_name(file), e.to_string())),
         }
     }
@@ -704,9 +706,34 @@ mod tests {
 
         // One bad file among good ones is named, and the ones after it are still converted.
         std::fs::copy(&src, dir.join("last.png")).unwrap();
-        let (made, failed) = convert_each(&[src.clone(), dir.join("bad.png"), dir.join("last.png")], jpeg);
+        let (made, failed) = convert_each(&[src.clone(), dir.join("bad.png"), dir.join("last.png")], jpeg, &Tracker::default());
         assert_eq!(made, [(src, dir.join("My.photo 3.jpg")), (dir.join("last.png"), dir.join("last.jpg"))]);
         assert!(matches!(failed.as_slice(), [(name, why)] if name == "bad.png" && !why.is_empty()), "{failed:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_batch_converted_in_a_tracked_folder_is_not_found_as_new() {
+        let dir = std::env::temp_dir().join(format!("ripple-batch-tracked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("photo.png");
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icons/icon.png"), &src).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tracker = Tracker::default();
+        tracker.set(std::slice::from_ref(&dir), move |r: Report| { let _ = tx.send(r.found); });
+        // New files are written until the watcher finds one: it has had its first look by then.
+        let found = |name: &str| -> Vec<PathBuf> {
+            (0..40).find_map(|i| { std::fs::write(dir.join(format!("{name}{i}")), "x").unwrap(); rx.recv_timeout(std::time::Duration::from_millis(500)).ok() }).unwrap().into_iter().map(|f| f.path).collect()
+        };
+        found("before");
+        let jpeg = convert::targets(&src).find(|f| f.label == "JPEG").unwrap();
+        let (made, _) = convert_each(std::slice::from_ref(&src), jpeg, &tracker);
+        // Settled for longer than what is written after it.
+        let mut after = Vec::new();
+        while !after.iter().any(|f: &PathBuf| f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("after"))) { after.extend(found("after")) }
+        assert!(!after.contains(&made[0].1), "{after:?}");
+        tracker.set(&[], |_: Report| {});
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
