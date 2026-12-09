@@ -1,10 +1,11 @@
 //! Screen Text: select part of the screen (`shot.rs`) and read the text in it (`ocr.rs`). The
-//! text is copied as soon as it is read. A QR code in it (`qr.rs`) shows what it says, to copy or,
-//! for a web link, open. The screenshot shortcut takes a shot without reading it;
-//! either way the last shot can be copied or saved.
+//! text is copied as soon as it is read. Each QR code in it (`qr.rs`) shows what it says, to copy
+//! or, for a web link, open. The screenshot shortcut takes a shot without reading it;
+//! either way the last shot can be marked up, copied or saved (`tabs/markup.rs`).
 
-use rune::{ClipboardContent, ClipboardImage, El, FileDialogOptions, FileDialogResult, Image, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{ClipboardImage, El, TextEdit, Tx, col, el, icon, row, text};
 
+use super::markup::{self, Shot};
 use super::{Scrolls, button, card, pill, tool};
 use crate::config::Tab;
 use crate::icons;
@@ -15,10 +16,12 @@ pub struct ScreenText {
     pub step: Step,
     /// The text last read, or why reading failed.
     pub result: Option<Result<String, String>>,
-    /// What a QR code in the part last read says.
-    pub qr: Option<String>,
-    /// The last screenshot, with its preview once loaded.
-    pub shot: Option<(ClipboardImage, Option<Image>)>,
+    /// What each QR code in the part last read says.
+    pub qr: Vec<String>,
+    /// The last screenshot. The text above is what was read in it, whatever is drawn on it since.
+    pub shot: Option<Shot>,
+    /// The label being typed on the shot.
+    pub label: TextEdit,
     /// What copying or saving the shot last did, or why it failed; it replaces "Copied".
     pub note: Option<Result<String, String>>,
 }
@@ -31,6 +34,11 @@ pub enum Step {
     Selecting,
     /// Reading the shot; `true` while the model first downloads.
     Reading(bool),
+}
+
+impl ScreenText {
+    /// A mark is being dragged on the shot.
+    pub fn held(&self) -> bool { self.shot.as_ref().is_some_and(Shot::held) }
 }
 
 impl Island {
@@ -53,7 +61,7 @@ impl Island {
                 Ok(None) => return me.update(|s, _| s.screen_text.step = Step::Idle),
                 Err(e) => return me.update(move |s, _| {
                     s.screen_text.step = Step::Idle;
-                    s.screen_text.qr = None;
+                    s.screen_text.qr.clear();
                     s.screen_text.result = Some(Err(e));
                     if read.is_none() { s.open_by_hand(Tab::ScreenText) }
                 }),
@@ -62,10 +70,10 @@ impl Island {
             let (kept, reading) = (png.clone(), read.is_some());
             me.update(move |s, _| {
                 let preview = s.images.as_ref().map(|cache| cache.load(kept.clone()));
-                s.screen_text.shot = ClipboardImage::from_png(kept).map(|image| (image, preview));
+                s.screen_text.shot = ClipboardImage::from_png(kept).map(|image| Shot::new(image, preview));
                 s.screen_text.note = None;
                 s.screen_text.result = None;
-                s.screen_text.qr = None;
+                s.screen_text.qr.clear();
                 if reading { s.screen_text.step = Step::Reading(downloading) } else {
                     s.screen_text.step = Step::Idle;
                     s.open_by_hand(Tab::ScreenText);
@@ -73,7 +81,8 @@ impl Island {
             });
             let Some(dir) = read else { return };
             // Before the text: a code takes no model, and shows even when reading the text fails.
-            if let Some(says) = crate::qr::read(&png) { me.update(move |s, _| s.screen_text.qr = Some(says)) }
+            let codes = crate::qr::read(&png);
+            if !codes.is_empty() { me.update(move |s, _| s.screen_text.qr = codes) }
             let read = crate::ocr::read(&dir, &png);
             me.update(move |s, tx: &mut Tx| {
                 s.screen_text.step = Step::Idle;
@@ -83,42 +92,24 @@ impl Island {
         });
     }
 
-    fn qr_copy(&mut self, tx: &mut Tx) {
-        let Some(says) = &self.screen_text.qr else { return };
+    fn qr_copy(&mut self, i: usize, tx: &mut Tx) {
+        let Some(says) = self.screen_text.qr.get(i) else { return };
         tx.copy(says.clone());
         self.screen_text.note = Some(Ok("QR code copied".into()));
     }
 
-    fn qr_open(&mut self) {
-        if let Some(url) = self.screen_text.qr.as_deref().and_then(crate::qr::link) { crate::system::open_external(url) }
-    }
-
-    fn screenshot_copy(&mut self, tx: &mut Tx) {
-        let Some((image, _)) = &self.screen_text.shot else { return };
-        tx.copy_rich(ClipboardContent::default().with_image(image.clone()));
-        self.screen_text.note = Some(Ok("Screenshot copied".into()));
-    }
-
-    fn screenshot_save(&mut self, tx: &mut Tx) {
-        let Some((image, _)) = &self.screen_text.shot else { return };
-        let png = image.png().to_vec();
-        let options = FileDialogOptions { title: "Save screenshot".into(), file_name: Some("Screenshot.png".into()), ..Default::default() }.filter("PNG image", &["png"]);
-        tx.save_file(options, move |s: &mut Island, picked: FileDialogResult, _| {
-            s.screen_text.note = match picked {
-                Ok(Some(path)) => Some(std::fs::write(&path, &png).map(|()| "Screenshot saved".into()).map_err(|e| format!("Couldn't save: {e}"))),
-                Ok(None) => return,
-                Err(e) => Some(Err(format!("Couldn't save: {e}"))),
-            };
-        });
+    fn qr_open(&mut self, i: usize) {
+        if let Some(url) = self.screen_text.qr.get(i).and_then(|says| crate::qr::link(says)) { crate::system::open_external(url) }
     }
 }
 
 pub fn view(s: &Island) -> El {
+    if let Some(shot) = markup::marking(s) { return markup::view(s, shot) }
     let fg = s.cfg.text();
     let muted = fg.alpha(0.55 * fg.a);
     let (message, body) = match &s.screen_text.result {
         None => (None, "Select part of the screen to copy the text in it.".to_string()),
-        Some(Ok(t)) if t.is_empty() && s.screen_text.qr.is_some() => (None, "No text besides the QR code.".to_string()),
+        Some(Ok(t)) if t.is_empty() && !s.screen_text.qr.is_empty() => (None, format!("No text besides the QR {}.", if s.screen_text.qr.len() == 1 { "code" } else { "codes" })),
         Some(Ok(t)) if t.is_empty() => (None, "No text found in that part of the screen.".to_string()),
         Some(Ok(t)) => (Some(("Copied", true)), t.clone()),
         Some(Err(e)) => (None, e.clone()),
@@ -131,15 +122,14 @@ pub fn view(s: &Island) -> El {
     let found = matches!(&s.screen_text.result, Some(Ok(t)) if !t.is_empty());
     // A shot with no text read (the screenshot shortcut's) shows the shot itself; one being read shows progress.
     let preview = match (&s.screen_text.result, &s.screen_text.shot) {
-        (None, Some((image, pixels))) if !matches!(s.screen_text.step, Step::Reading(_)) => Some((image.size(), pixels.as_ref().filter(|p| p.is_ready() && p.error().is_none()))),
+        (None, Some(shot)) if !matches!(s.screen_text.step, Step::Reading(_)) => Some(shot),
         _ => None,
     };
     let mut shown = col().key("screen-text-body").w_full().grow(1.0).min_h(0.0).radius(s.cfg.radius(14.0)).fill(card(fg));
     shown = match preview {
-        Some(((w, h), pixels)) => {
-            let mut shot = el().key("screen-text-shot").role("img").label(format!("Screenshot, {w} × {h}")).w_full().h_full();
-            if let Some(p) = pixels { shot = shot.pixels_fit(p.pixels(), SurfaceFit::Fit) }
-            shown.px(10.0).py(10.0).child(shot)
+        Some(shot) => {
+            let (w, h) = shot.size();
+            shown.px(10.0).py(10.0).child(shot.picture(el().key("screen-text-shot").role("img").label(format!("Screenshot, {w} × {h}")).w_full().h_full()))
         }
         None => shown.child(col().key("screen-text-scroll").w_full().h_full().scrolls().scroll_edge_fade(12.0)
             .child(text(body).key("screen-text-result").font(s.cfg.font(14.0, if found { 500.0 } else { 400.0 }).lh(20.0))
@@ -161,24 +151,31 @@ pub fn view(s: &Island) -> El {
         .child(icon(&icons::SCAN_TEXT, 16.0).color(muted).a11y_hidden())
         .child(button(s, "screen-text-capture", label, idle).grow(1.0).on_press(Island::screen_text_capture));
     if s.screen_text.shot.is_some() {
+        // Not while it is read: the text is copied when that ends, blurred since or not.
         actions = actions
+            .child(tool(s, "markup-start", &icons::PENCIL, "Mark up screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).disabled(!idle).focusable(idle).opacity(if idle { 1.0 } else { 0.4 }).on_press(Island::markup_start))
             .child(tool(s, "screenshot-copy", &icons::COPY, "Copy screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).on_press_tx(Island::screenshot_copy))
             .child(tool(s, "screenshot-save", &icons::DOWNLOAD, "Save screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).on_press_tx(Island::screenshot_save));
     }
     let mut root = col().key("screen-text").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(12.0);
-    if let Some(says) = &s.screen_text.qr { root = root.child(qr_card(s, says)) }
+    if !s.screen_text.qr.is_empty() {
+        // Two codes show whole and a third's edge says the list scrolls; the text below keeps its room.
+        let cards = s.screen_text.qr.iter().enumerate().fold(col().key("qr-list").w_full().gap(8.0), |list, (i, says)| list.child(qr_card(s, i, says)));
+        root = root.child(col().key("qr-codes").w_full().max_h(120.0).scrolls().scroll_edge_fade(12.0).child(cards));
+    }
     root.child(shown).child(actions)
 }
 
-/// What the QR code says, whole (a long one scrolls), so a link can be read before it is opened.
-fn qr_card(s: &Island, says: &str) -> El {
+/// What a QR code says, whole (a long one scrolls), so a link can be read before it is opened.
+fn qr_card(s: &Island, i: usize, says: &str) -> El {
     let fg = s.cfg.text();
-    let mut card = row().key("qr").role("group").label("QR code").w_full().px(14.0).py(8.0).gap(8.0).center_y().radius(s.cfg.radius(14.0)).fill(card(fg))
+    let label = if s.screen_text.qr.len() == 1 { "QR code".to_string() } else { format!("QR code {} of {}", i + 1, s.screen_text.qr.len()) };
+    let mut card = row().key(format!("qr-{i}")).role("group").label(label).w_full().px(14.0).py(8.0).gap(8.0).center_y().radius(s.cfg.radius(14.0)).fill(card(fg))
         .child(icon(&icons::QR_CODE, 18.0).color(fg.alpha(0.55 * fg.a)).a11y_hidden())
         .child(col().key("qr-scroll").grow(1.0).min_w(0.0).max_h(57.0).scrolls()
             .child(text(says).key("qr-says").font(s.cfg.font(14.0, 500.0).lh(19.0)).color(fg).w_full().wrap_anywhere()))
-        .child(pill(s, "qr-copy", "Copy").on_press_tx(Island::qr_copy));
-    if crate::qr::link(says).is_some() { card = card.child(pill(s, "qr-open", "Open").on_press(Island::qr_open)) }
+        .child(pill(s, &format!("qr-copy-{i}"), "Copy").on_press_tx(move |s: &mut Island, tx| s.qr_copy(i, tx)));
+    if crate::qr::link(says).is_some() { card = card.child(pill(s, &format!("qr-open-{i}"), "Open").on_press(move |s: &mut Island| s.qr_open(i))) }
     card
 }
 
@@ -188,17 +185,31 @@ mod tests {
     use crate::island::{CANVAS, Island, Mode};
 
     #[test]
-    fn a_qr_code_offers_copy_and_only_a_web_link_open() {
-        let buttons = |says: Option<&str>| {
+    fn each_qr_code_offers_copy_and_only_a_web_link_open() {
+        let buttons = |says: &[&str]| {
             let mut s = Island::new(Store::memory(Config { default_tab: crate::config::Tab::ScreenText, ..Config::default() }), Vec::new());
             s.mode = Mode::Large;
-            s.screen_text.qr = says.map(Into::into);
+            s.screen_text.qr = says.iter().map(|t| t.to_string()).collect();
             let mut rt = rune::Runtime::new(s, crate::island::view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
             rt.frame(0.0);
-            (rt.find("qr-copy").is_some(), rt.find("qr-open").is_some())
+            [0, 1].map(|i| (rt.find(&format!("qr-copy-{i}")).is_some(), rt.find(&format!("qr-open-{i}")).is_some()))
         };
-        assert_eq!(buttons(Some("https://example.com")), (true, true));
-        assert_eq!(buttons(Some("file:///etc/passwd")), (true, false));
-        assert_eq!(buttons(None), (false, false));
+        assert_eq!(buttons(&["https://example.com"]), [(true, true), (false, false)]);
+        assert_eq!(buttons(&["https://example.com/\u{202e}moc", "https://example.com"]), [(true, false), (true, true)], "each by its own text");
+        assert_eq!(buttons(&["file:///etc/passwd"]), [(true, false), (false, false)]);
+        assert_eq!(buttons(&[]), [(false, false); 2]);
+    }
+
+    #[test]
+    fn each_qr_code_copies_its_own_text() {
+        let mut s = Island::new(Store::memory(Config { default_tab: crate::config::Tab::ScreenText, ..Config::default() }), Vec::new());
+        s.mode = Mode::Large;
+        s.screen_text.qr = vec!["first".into(), "second".into()];
+        let mut rt = rune::Runtime::new(s, crate::island::view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+        let clipboard = rune::clipboard::memory();
+        rt.use_clipboard(&clipboard);
+        rt.update(|s, tx| s.qr_copy(1, tx));
+        assert_eq!(rt.state.screen_text.note, Some(Ok("QR code copied".into())));
+        assert_eq!(clipboard.text().unwrap().as_str(), "second");
     }
 }

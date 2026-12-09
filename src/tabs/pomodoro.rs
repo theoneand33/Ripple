@@ -1,22 +1,44 @@
 //! Pomodoro: a focus phase, then a break (25 and 5 minutes unless set otherwise), round after
-//! round; beside it a timer and a stopwatch. While one runs, the compact Island shows it beside a ring, as a live activity.
+//! round, with a long break after every fourth when one is set; beside it a timer and a stopwatch. While one runs, the compact Island shows it beside a ring, as a live activity.
 
 use rune::tok::TextStyle;
-use rune::{El, col, el, icon, row, text};
+use rune::{El, TextEdit, col, el, icon, row, text};
 
-use super::{accent, chip, chip_button, ring, tinted, tool};
+use super::{accent, chip, chip_button, clip, field, ring, tinted, tool};
 use crate::config::Config;
 use crate::icons;
 use crate::island::Island;
 
-/// How long each phase lasts, in seconds; never 0.
+/// Focus rounds between long breaks.
+const LONG_BREAK_EVERY: u32 = 4;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase { Focus, Break, LongBreak }
+
+impl Phase {
+    fn name(self) -> &'static str { match self { Phase::Focus => "Focus", Phase::Break => "Break", Phase::LongBreak => "Long break" } }
+
+    fn color(self) -> rune::Color { if self == Phase::Focus { accent::orange() } else { accent::green() } }
+}
+
+/// How long each phase lasts, in seconds; never 0. No `long` means every break is the short one.
 #[derive(Clone, Copy)]
-pub struct Lengths { focus: f64, rest: f64 }
+pub struct Lengths { focus: f64, rest: f64, long: Option<f64> }
 
 impl Lengths {
-    pub fn of(cfg: &Config) -> Lengths { Lengths { focus: f64::from(cfg.pomodoro_focus.max(1)) * 60.0, rest: f64::from(cfg.pomodoro_break.max(1)) * 60.0 } }
+    pub fn of(cfg: &Config) -> Lengths {
+        let secs = |minutes: u32| f64::from(minutes) * 60.0;
+        Lengths { focus: secs(cfg.pomodoro_focus.max(1)), rest: secs(cfg.pomodoro_break.max(1)), long: (cfg.pomodoro_long_break > 0).then(|| secs(cfg.pomodoro_long_break)) }
+    }
 
-    fn phase(self, focus: bool) -> f64 { if focus { self.focus } else { self.rest } }
+    /// The phase that runs when `phase` is due, and its length: a long break with none set is a short one.
+    fn enter(self, phase: Phase) -> (Phase, f64) {
+        match (phase, self.long) {
+            (Phase::Focus, _) => (phase, self.focus),
+            (Phase::LongBreak, Some(long)) => (phase, long),
+            _ => (Phase::Break, self.rest),
+        }
+    }
 }
 
 /// Which of the tab's clocks shows.
@@ -34,7 +56,7 @@ pub struct Pomodoro {
     pub stopwatch: Stopwatch,
     /// What the next phases last.
     lengths: Lengths,
-    pub focus: bool,
+    pub phase: Phase,
     /// What this phase lasts: a change in Settings leaves one under way alone.
     length: f64,
     /// Seconds left, as of the last tick.
@@ -64,14 +86,33 @@ pub struct Timer {
     pub left: f64,
     pub ends: Option<f64>,
     pub rung: bool,
+    /// What it is for ("pasta"), as typed; empty for none.
+    pub name: TextEdit,
 }
 
 impl Default for Timer {
-    fn default() -> Self { Timer { length: 5.0 * 60.0, left: 5.0 * 60.0, ends: None, rung: false } }
+    fn default() -> Self { Timer { length: 5.0 * 60.0, left: 5.0 * 60.0, ends: None, rung: false, name: TextEdit::new("") } }
 }
+
+/// The most of a timer's name the compact Island shows, in characters.
+const NAME: usize = 16;
 
 impl Timer {
     pub fn label(&self) -> String { if self.rung { "Done".into() } else { clock_label(self.left.ceil()) } }
+
+    /// What the compact Island shows: "pasta 4:12", then "pasta done"; the time alone with no name.
+    fn named_label(&self) -> String {
+        match self.name.text.trim() {
+            "" => self.label(),
+            name => format!("{} {}", clip(name, NAME), if self.rung { "done".into() } else { self.label() }),
+        }
+    }
+
+    /// What a screen reader hears for it.
+    fn spoken(&self) -> String {
+        let name = match self.name.text.trim() { "" => "Timer".to_string(), name => format!("{name} timer") };
+        if self.rung { format!("{name} done") } else { format!("{name}, {} left", self.label()) }
+    }
 
     pub fn percent(&self) -> f32 { ((1.0 - self.left / self.length) * 100.0).clamp(0.0, 100.0) as f32 }
 
@@ -125,19 +166,18 @@ impl Stopwatch {
 
 impl Pomodoro {
     pub fn new(lengths: Lengths) -> Pomodoro {
-        Pomodoro { clock: Clock::default(), timer: Timer::default(), stopwatch: Stopwatch::default(), lengths, focus: true, length: lengths.focus, left: lengths.focus, ends: None, rounds: 0, ended: false }
+        Pomodoro { clock: Clock::default(), timer: Timer::default(), stopwatch: Stopwatch::default(), lengths, phase: Phase::Focus, length: lengths.focus, left: lengths.focus, ends: None, rounds: 0, ended: false }
     }
 
     /// Takes on new lengths: from the next phase, or now for one not started.
     pub fn set_lengths(&mut self, lengths: Lengths) {
         self.lengths = lengths;
-        if self.ends.is_none() && self.left == self.length { self.enter(self.focus) }
+        if self.ends.is_none() && self.left == self.length { self.enter(self.phase) }
     }
 
     /// Puts a whole phase on the clock.
-    fn enter(&mut self, focus: bool) {
-        self.focus = focus;
-        self.length = self.lengths.phase(focus);
+    pub fn enter(&mut self, phase: Phase) {
+        (self.phase, self.length) = self.lengths.enter(phase);
         self.left = self.length;
     }
 
@@ -167,12 +207,12 @@ impl Pomodoro {
 
     pub fn reset(&mut self) {
         self.ends = None;
-        self.enter(true);
+        self.enter(Phase::Focus);
     }
 
-    /// A skipped focus phase is not a finished round.
+    /// A skipped focus phase is not a finished round, so only a short break follows it.
     pub fn skip(&mut self, now: f64) {
-        self.enter(!self.focus);
+        self.enter(if self.phase == Phase::Focus { Phase::Break } else { Phase::Focus });
         if self.ends.is_some() { self.ends = Some(now + self.left) }
     }
 
@@ -181,8 +221,12 @@ impl Pomodoro {
         let Some(mut ends) = self.ends.filter(|_| now.is_finite()) else { return false };
         while now >= ends {
             self.ended = true;
-            if self.focus { self.rounds += 1 }
-            self.enter(!self.focus);
+            if self.phase == Phase::Focus {
+                self.rounds += 1;
+                self.enter(if self.rounds.is_multiple_of(LONG_BREAK_EVERY) { Phase::LongBreak } else { Phase::Break });
+            } else {
+                self.enter(Phase::Focus);
+            }
             ends += self.length;
         }
         (self.ends, self.left) = (Some(ends), ends - now);
@@ -195,8 +239,6 @@ impl Island {
     /// quiet stays silent, not late.
     pub fn chime_due(&mut self) -> bool { std::mem::take(&mut self.pomodoro.ended) && self.cfg.timer_sound && !self.quiet() }
 }
-
-fn color(focus: bool) -> rune::Color { if focus { accent::orange() } else { accent::green() } }
 
 /// The compact Island's live activity: the Pomodoro, else the timer, else the stopwatch, as a
 /// ring and its time.
@@ -221,10 +263,9 @@ struct Shown {
 fn shown(p: &Pomodoro) -> Shown {
     if p.running() {
         let time = p.label();
-        Shown { key: "pomodoro", glyph: if p.focus { &icons::TIMER } else { &icons::COFFEE }, tint: color(p.focus), percent: f32::from(p.percent()), spoken: format!("{}, {time} left", if p.focus { "Focus" } else { "Break" }), time }
+        Shown { key: "pomodoro", glyph: if p.phase == Phase::Focus { &icons::TIMER } else { &icons::COFFEE }, tint: p.phase.color(), percent: f32::from(p.percent()), spoken: format!("{}, {time} left", p.phase.name()), time }
     } else if p.timer.ends.is_some() || p.timer.rung {
-        let time = p.timer.label();
-        Shown { key: "timer", glyph: &icons::TIMER, tint: if p.timer.rung { accent::red() } else { accent::teal() }, percent: p.timer.percent(), spoken: if p.timer.rung { "Timer done".into() } else { format!("Timer, {time} left") }, time }
+        Shown { key: "timer", glyph: &icons::TIMER, tint: if p.timer.rung { accent::red() } else { accent::teal() }, percent: p.timer.percent(), spoken: p.timer.spoken(), time: p.timer.named_label() }
     } else {
         let time = p.stopwatch.label();
         Shown { key: "stopwatch", glyph: &icons::TIMER, tint: accent::indigo(), percent: p.stopwatch.percent(), spoken: format!("Stopwatch, {time}"), time }
@@ -253,7 +294,9 @@ fn timer_view(s: &Island) -> El {
     }
     row().key("timer").w_full().gap(18.0).center_y()
         .child(dial(s, "timer", t.percent(), tint, t.label()))
-        .child(col().gap(12.0).child(presets).child(row().gap(10.0).center_y()
+        .child(col().grow(1.0).min_w(0.0).gap(10.0)
+            .child(row().w_full().child(field(s, "timer-name", &t.name, "Label (optional)", |s: &mut Island| &mut s.pomodoro.timer.name, |_, tx| tx.blur())))
+            .child(presets).child(row().gap(10.0).center_y()
             .child(tinted(s, "timer-start", if t.ends.is_some() { "Pause" } else { "Start" }, tint)
                 .on_press(|s: &mut Island| s.pomodoro.timer.toggle(crate::date::wall())))
             .child(tool(s, "timer-reset", &icons::ROTATE_CCW, "Reset").on_press(|s: &mut Island| s.pomodoro.timer.reset()))))
@@ -292,17 +335,17 @@ pub fn view(s: &Island) -> El {
 fn pomodoro_view(s: &Island) -> El {
     let fg = s.cfg.text();
     let p = &s.pomodoro;
-    let color = color(p.focus);
-    let phase = if p.focus { "Focus" } else { "Break" };
+    let color = p.phase.color();
+    let focus = p.phase == Phase::Focus;
     let header = row().key("pomodoro-phases").w_full().center_y().justify_between()
-        .child(chip(s, "pomodoro-focus", "Focus", accent::orange(), p.focus))
+        .child(chip(s, "pomodoro-focus", "Focus", accent::orange(), focus))
         .child(text(format!("{} {} done", p.rounds, if p.rounds == 1 { "round" } else { "rounds" }))
             .font(s.cfg.font(12.0, 500.0)).color(fg.alpha(0.5 * fg.a)))
-        .child(chip(s, "pomodoro-break", "Break", accent::green(), !p.focus));
+        .child(chip(s, "pomodoro-break", if focus { Phase::Break } else { p.phase }.name(), accent::green(), !focus));
     // A ruler of the phase: lit ticks are the time left, the brightest one is now.
     const TICKS: usize = 36;
     let lit = ((p.left / p.length) * TICKS as f64).ceil() as usize;
-    let mut ruler = row().key("pomodoro-ruler").role("img").label(format!("{phase}, {} left", p.label()))
+    let mut ruler = row().key("pomodoro-ruler").role("img").label(format!("{}, {} left", p.phase.name(), p.label()))
         .w_full().h(26.0).center_y().justify_between();
     for i in 0..TICKS {
         let tone = if i + 1 == lit { fg } else if i < lit { color.alpha(0.35 + 0.65 * (i + 1) as f32 / lit as f32) } else { color.alpha(0.18) };
@@ -342,9 +385,9 @@ mod tests {
         assert_eq!(p.label(), "25:00", "paused too");
         p.toggle(1500.0);
         p.tick(3000.0);
-        assert!(!p.focus && p.label() == "2:00", "the next phase takes the new one");
+        assert!(p.phase == Phase::Break && p.label() == "2:00", "the next phase takes the new one");
         p.tick(3120.0);
-        assert!(p.focus && p.label() == "20:00");
+        assert!(p.phase == Phase::Focus && p.label() == "20:00");
     }
 
     #[test]
@@ -384,6 +427,25 @@ mod tests {
     }
 
     #[test]
+    fn a_named_timer_says_its_name_while_it_runs_and_once_it_ends() {
+        let mut p = pomodoro(25, 5);
+        p.timer.name.replace_text(" pasta ");
+        p.timer.set(1.0, 0.0);
+        p.timer.toggle(0.0);
+        p.tick_all(30.0);
+        assert_eq!((p.live_label().as_str(), shown(&p).spoken.as_str()), ("pasta 0:30", "pasta timer, 0:30 left"));
+        p.tick_all(61.0);
+        assert_eq!((p.live_label().as_str(), shown(&p).spoken.as_str()), ("pasta done", "pasta timer done"));
+        p.timer.reset();
+        assert_eq!(p.timer.name.text, " pasta ", "kept for the next time");
+        p.timer.name.replace_text("the slow-roasted tomatoes");
+        p.timer.toggle(0.0);
+        assert_eq!(p.live_label(), "the slow-roaste… 1:00", "a long name is cut on the compact Island");
+        p.timer.name.replace_text("  ");
+        assert_eq!((p.live_label().as_str(), shown(&p).spoken.as_str()), ("1:00", "Timer, 1:00 left"));
+    }
+
+    #[test]
     fn phases_alternate_and_count_rounds() {
         let mut p = pomodoro(25, 5);
         assert!(!p.tick(10.0));
@@ -392,7 +454,7 @@ mod tests {
         assert_eq!(p.label(), "24:00");
         // Past focus and into the break.
         p.tick(FOCUS + 60.0);
-        assert!(!p.focus && p.rounds == 1 && p.label() == "4:00");
+        assert!(p.phase == Phase::Break && p.rounds == 1 && p.label() == "4:00");
         // A pause between ticks keeps the part second already gone.
         let mut q = pomodoro(25, 5);
         q.toggle(0.0);
@@ -402,12 +464,53 @@ mod tests {
         p.toggle(FOCUS + 60.0);
         assert!(!p.tick(FOCUS + 600.0) && p.label() == "4:00");
         p.skip(0.0);
-        assert!(p.focus && p.left == FOCUS && p.rounds == 1);
+        assert!(p.phase == Phase::Focus && p.left == FOCUS && p.rounds == 1);
         p.skip(0.0);
-        assert!(!p.focus && p.rounds == 1);
+        assert!(p.phase == Phase::Break && p.rounds == 1);
         p.skip(0.0);
         p.reset();
-        assert!(p.rounds == 1 && p.focus && !p.running());
+        assert!(p.rounds == 1 && p.phase == Phase::Focus && !p.running());
+    }
+
+    #[test]
+    fn every_fourth_round_ends_in_a_long_break_once_one_is_set() {
+        let cfg = Config { pomodoro_long_break: 15, ..Config::default() };
+        // The breaks after rounds 1 to 8, each read a second in.
+        let breaks = |lengths: Lengths| {
+            let mut p = Pomodoro::new(lengths);
+            p.toggle(0.0);
+            let mut now = 0.0;
+            (0..8).map(|_| {
+                now += p.left + 1.0;
+                p.tick(now);
+                let rest = (p.phase, p.length);
+                now += p.left + 1.0;
+                p.tick(now);
+                assert_eq!(p.phase, Phase::Focus);
+                rest
+            }).collect::<Vec<_>>()
+        };
+        let (short, long) = ((Phase::Break, 300.0), (Phase::LongBreak, 900.0));
+        assert_eq!(breaks(Lengths::of(&cfg)), [short, short, short, long, short, short, short, long]);
+        assert_eq!(breaks(Lengths::of(&Config::default())), [short; 8], "off by default");
+
+        let mut p = Pomodoro::new(Lengths::of(&cfg));
+        p.rounds = 4;
+        p.skip(0.0);
+        assert_eq!(p.phase, Phase::Break, "a skipped round earns no second long break");
+        // Asleep through three whole rounds and into the fourth's long break.
+        let mut p = Pomodoro::new(Lengths::of(&cfg));
+        p.toggle(0.0);
+        p.tick(4.0 * FOCUS + 3.0 * 300.0 + 60.0);
+        assert_eq!((p.phase, p.label()), (Phase::LongBreak, "14:00".into()));
+        // Turned off: the one under way runs on, one not started turns short.
+        p.set_lengths(Lengths::of(&Config::default()));
+        assert_eq!(p.phase, Phase::LongBreak);
+        p.reset();
+        p.set_lengths(Lengths::of(&cfg));
+        p.enter(Phase::LongBreak);
+        p.set_lengths(Lengths::of(&Config::default()));
+        assert_eq!((p.phase, p.left), short);
     }
 
     #[test]

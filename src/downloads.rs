@@ -112,7 +112,7 @@ fn folder() -> Option<PathBuf> {
 }
 
 /// A browser's file for a download still running.
-fn is_partial(p: &Path) -> bool {
+pub fn is_partial(p: &Path) -> bool {
     p.extension().and_then(|x| x.to_str()).is_some_and(|x| PARTIAL.iter().any(|s| x.eq_ignore_ascii_case(s)))
 }
 
