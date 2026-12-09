@@ -7,10 +7,10 @@ use crate::config::QuickApp;
 use crate::island::Island;
 use crate::system;
 
-/// Opens a quick app, from its button or its shortcut.
+/// Opens a quick app or brings it forward, from its button or its shortcut.
 pub fn open_quick_app(app: &QuickApp) {
-    let launch = app.launch.clone();
-    std::thread::spawn(move || system::open_app(&launch));
+    let app = app.clone();
+    std::thread::spawn(move || system::open_quick_app(&app));
 }
 
 pub fn view(s: &Island) -> El {
