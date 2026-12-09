@@ -3,7 +3,7 @@
 //! or, for a web link, open. The screenshot shortcut takes a shot without reading it;
 //! either way the last shot can be marked up, copied or saved (`tabs/markup.rs`).
 
-use rune::{ClipboardImage, El, SurfaceFit, TextEdit, Tx, col, el, icon, row, text};
+use rune::{ClipboardImage, El, TextEdit, Tx, col, el, icon, row, text};
 
 use super::markup::{self, Shot};
 use super::{Scrolls, button, card, pill, tool};
@@ -122,15 +122,14 @@ pub fn view(s: &Island) -> El {
     let found = matches!(&s.screen_text.result, Some(Ok(t)) if !t.is_empty());
     // A shot with no text read (the screenshot shortcut's) shows the shot itself; one being read shows progress.
     let preview = match (&s.screen_text.result, &s.screen_text.shot) {
-        (None, Some(shot)) if !matches!(s.screen_text.step, Step::Reading(_)) => Some((shot.size(), shot.preview())),
+        (None, Some(shot)) if !matches!(s.screen_text.step, Step::Reading(_)) => Some(shot),
         _ => None,
     };
     let mut shown = col().key("screen-text-body").w_full().grow(1.0).min_h(0.0).radius(s.cfg.radius(14.0)).fill(card(fg));
     shown = match preview {
-        Some(((w, h), pixels)) => {
-            let mut shot = el().key("screen-text-shot").role("img").label(format!("Screenshot, {w} × {h}")).w_full().h_full();
-            if let Some(p) = pixels { shot = shot.pixels_fit(p, SurfaceFit::Fit) }
-            shown.px(10.0).py(10.0).child(shot)
+        Some(shot) => {
+            let (w, h) = shot.size();
+            shown.px(10.0).py(10.0).child(shot.picture(el().key("screen-text-shot").role("img").label(format!("Screenshot, {w} × {h}")).w_full().h_full()))
         }
         None => shown.child(col().key("screen-text-scroll").w_full().h_full().scrolls().scroll_edge_fade(12.0)
             .child(text(body).key("screen-text-result").font(s.cfg.font(14.0, if found { 500.0 } else { 400.0 }).lh(20.0))
