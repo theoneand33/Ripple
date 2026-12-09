@@ -3,7 +3,7 @@
 
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use image::codecs::{jpeg::JpegEncoder, png::PngEncoder, tiff::TiffEncoder, webp::WebPEncoder};
@@ -70,6 +70,12 @@ pub fn targets(path: &Path) -> impl Iterator<Item = &'static Format> {
         _ => &[],
     };
     formats.iter().copied().filter(move |f| !f.exts.contains(&ext.as_str()))
+}
+
+/// The formats every one of `paths` can be converted to.
+pub fn common_targets(paths: &[PathBuf]) -> Vec<&'static Format> {
+    let Some((first, rest)) = paths.split_first() else { return Vec::new() };
+    targets(first).filter(|f| rest.iter().all(|p| targets(p).any(|t| std::ptr::eq(t, *f)))).collect()
 }
 
 /// Converts `src` into `out`, writing over it. `out` has the format's extension.
