@@ -1,6 +1,7 @@
 //! Clipboard: the last 50 texts and 10 images copied anywhere, newest first, each one copyable
 //! again. Pinned items stay on top and are kept across restarts; pinned images are saved as PNG
-//! files in a `clipboard` folder beside prefs.json. Text tools turn the newest copied text into
+//! files in a `clipboard` folder beside prefs.json. A copy its source marked as secret or not to be
+//! recorded, as password managers do, is left out. Text tools turn the newest copied text into
 //! another form (case, Base64, JSON, URL encoding, a JWT's claims, a Unix time) and copy that.
 
 use rune::{ClipboardContent, ClipboardImage, Color, El, Image, SurfaceFit, TextEdit, Transition, Tx, col, el, row, text};
@@ -16,6 +17,34 @@ use crate::island::Island;
 
 const TEXTS: usize = 50;
 const IMAGES: usize = 10;
+
+/// Types a source offers beside a copy that is secret or not to be recorded: Linux, macOS (nspasteboard.org), Windows.
+const PRIVATE: [&str; 4] = ["x-kde-passwordManagerHint", "org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "ExcludeClipboardContentFromMonitorProcessing"];
+/// Windows' other one holds a number: 0 keeps the copy out of histories, 1 lets it in.
+const HISTORY: &str = "CanIncludeInClipboardHistory";
+/// How long after finding a new copy it is read again (see `Clipboard::settle`).
+const SETTLE: f64 = 0.25;
+
+/// Windows keeps a type's name in whichever case an app first used.
+fn offers(types: &[String], name: &str) -> bool { types.iter().any(|t| t.eq_ignore_ascii_case(name)) }
+
+/// Whether a copy of `text` with these `types` must not be recorded; `history` is what `HISTORY` holds.
+/// A text has a type, so with none they couldn't be read. An image may have none: Windows' bitmaps have no name.
+fn private(types: &[String], text: &str, history: Option<&[u8]>) -> bool {
+    let kept_out = || !history.and_then(|h| h.first_chunk::<4>()).is_some_and(|n| *n != [0; 4]);
+    types.is_empty() && !text.is_empty() || PRIVATE.iter().any(|p| offers(types, p)) || offers(types, HISTORY) && kept_out()
+}
+
+/// What a read of the clipboard found.
+#[derive(Debug, PartialEq)]
+enum Found {
+    /// Nothing to record.
+    Nothing,
+    /// A new copy, to read again before it is recorded.
+    Unsettled,
+    /// A new copy to record.
+    Copy,
+}
 
 #[derive(Clone)]
 pub enum Content {
@@ -48,9 +77,11 @@ pub struct Clipboard {
     pub copied: Option<(usize, f64)>,
     pub search: TextEdit,
     next_read: f64,
-    /// What the last read found: an unchanged clipboard is not pushed again, so a copy holding
+    /// The copy last recorded: an unchanged clipboard is not pushed again, so a copy holding
     /// both text and an image doesn't reshuffle the list every poll.
     last_read: Option<ClipboardContent>,
+    /// A new copy the last read found, not recorded yet.
+    unsettled: Option<ClipboardContent>,
     /// Where pinned images are saved; None keeps them only this run (headless).
     dir: Option<PathBuf>,
     /// The text tools show under the search.
@@ -165,17 +196,28 @@ impl Island {
         if now >= self.clipboard.next_read && !rune::is_headless() {
             self.clipboard.next_read = now + 2.0;
             tx.wake_at(self.clipboard.next_read);
-            // A copy from a spreadsheet or browser can carry both; the text goes on top.
-            tx.read_clipboard(|s: &mut Island, content, _| {
-                if s.clipboard.last_read.as_ref() == Some(content) { return }
-                s.clipboard.last_read = Some(content.clone());
-                if let Some(image) = content.image() { s.clipboard_image(image.clone()); }
-                s.clipboard.push(Content::Text(content.text().to_string()));
+            tx.read_clipboard(|s: &mut Island, content, tx| {
+                let types = content.offered_types();
+                if !offers(types, HISTORY) { return s.clipboard_found(content, private(types, content.text(), None), tx) }
+                let content = content.clone();
+                tx.read_clipboard_format(HISTORY, move |s: &mut Island, history, tx| s.clipboard_found(&content, private(content.offered_types(), content.text(), history.as_deref()), tx));
             });
         }
         let ended = self.clipboard.copied.is_some_and(|c| now >= c.1);
         if ended { self.clipboard.copied = None }
         ended
+    }
+
+    fn clipboard_found(&mut self, content: &ClipboardContent, private: bool, tx: &mut Tx) {
+        match self.clipboard.settle(content, private) {
+            Found::Nothing => {}
+            Found::Unsettled => { self.clipboard.next_read = tx.clock() + SETTLE; tx.wake_at(self.clipboard.next_read) }
+            // A copy from a spreadsheet or browser can carry both; the text goes on top.
+            Found::Copy => {
+                if let Some(image) = content.image() { self.clipboard_image(image.clone()); }
+                self.clipboard.push(Content::Text(content.text().to_string()));
+            }
+        }
     }
 
     /// Adds a copied image, decoding it only when it is new.
@@ -236,6 +278,19 @@ impl Clipboard {
             pinned: true,
         })).collect();
         Clipboard { items, dir, ..Clipboard::default() }
+    }
+
+    /// Takes in one read. A copy and its types are read one after the other, so a password copied in
+    /// between can come with the types of the copy before it or after it, and an app may add its mark
+    /// a moment after the text. So a copy counts once two reads in a row find it, neither `private`.
+    fn settle(&mut self, content: &ClipboardContent, private: bool) -> Found {
+        // Only what the history keeps: some apps write the HTML anew for each read.
+        let same = |other: &Option<ClipboardContent>| other.as_ref().is_some_and(|o| o.text() == content.text() && o.image() == content.image());
+        let before = self.unsettled.take();
+        if private || same(&self.last_read) { return Found::Nothing }
+        if !same(&before) { self.unsettled = Some(content.clone()); return Found::Unsettled }
+        self.last_read = before;
+        Found::Copy
     }
 
     fn pinned(&self) -> usize { self.items.iter().take_while(|c| c.pinned).count() }
@@ -377,10 +432,52 @@ pub fn view(s: &Island) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{Clipboard, Content};
+    use super::{Clipboard, Content, Found, private};
+    use rune::ClipboardContent;
 
     fn texts(c: &Clipboard) -> Vec<String> {
         c.items.iter().map(|i| match &i.content { Content::Text(t) => t.clone(), Content::Image(..) => "<image>".into() }).collect()
+    }
+
+    #[test]
+    fn a_copy_marked_by_its_source_is_private() {
+        let is = |types: &[&str], history: Option<&[u8]>| private(&types.iter().map(|t| t.to_string()).collect::<Vec<_>>(), "hunter2", history);
+        let text = "text/plain;charset=utf-8";
+        assert!(!is(&[text, "text/html"], None));
+        for mark in ["x-kde-passwordManagerHint", "org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "ExcludeClipboardContentFromMonitorProcessing", "excludeclipboardcontentfrommonitorprocessing"] {
+            assert!(is(&[text, mark], None), "{mark}");
+        }
+        let history = [text, "CanIncludeInClipboardHistory"];
+        assert!(is(&history, Some(&[0, 0, 0, 0])));
+        assert!(!is(&history, Some(&[1, 0, 0, 0])), "1 asks for it to be kept");
+        assert!(is(&history, None) && is(&history, Some(&[1])), "unreadable");
+        assert!(is(&[], None), "the types couldn't be read");
+        assert!(!private(&[], "", None), "Print Screen on Windows");
+    }
+
+    #[test]
+    fn a_secret_is_never_recorded_even_when_the_clipboard_changes_mid_read() {
+        let [a, b, secret] = ["a", "b", "hunter2"].map(ClipboardContent::new);
+        let mut c = Clipboard::default();
+        // An ordinary copy: found, then confirmed, then nothing new.
+        assert_eq!([c.settle(&a, false), c.settle(&a, false), c.settle(&a, false)], [Found::Unsettled, Found::Copy, Found::Nothing]);
+        assert_eq!([c.settle(&secret, true), c.settle(&secret, true)], [Found::Nothing, Found::Nothing]);
+        // Read with the types of the copy before it, or before its mark was added.
+        assert_eq!([c.settle(&secret, false), c.settle(&secret, true), c.settle(&secret, true)], [Found::Unsettled, Found::Nothing, Found::Nothing]);
+        assert!(c.unsettled.is_none() && c.last_read.as_ref() == Some(&a), "and it isn't held on to");
+        // Read with the types of the copy after it.
+        assert_eq!([c.settle(&secret, false), c.settle(&b, false), c.settle(&b, false)], [Found::Unsettled, Found::Unsettled, Found::Copy]);
+        // Two such reads apart are no confirmation.
+        assert_eq!([c.settle(&secret, false), c.settle(&b, false), c.settle(&secret, false), c.settle(&secret, true)], [Found::Unsettled, Found::Nothing, Found::Unsettled, Found::Nothing]);
+        // The same text copied again without a mark is an ordinary copy.
+        assert_eq!([c.settle(&secret, false), c.settle(&secret, false)], [Found::Unsettled, Found::Copy]);
+    }
+
+    #[test]
+    fn a_copy_whose_html_differs_on_each_read_settles() {
+        let read = |n: u32| ClipboardContent::new("cell").with_html(format!("<b id=\"{n}\">cell</b>"));
+        let mut c = Clipboard::default();
+        assert_eq!([c.settle(&read(1), false), c.settle(&read(2), false), c.settle(&read(3), false)], [Found::Unsettled, Found::Copy, Found::Nothing]);
     }
 
     #[test]

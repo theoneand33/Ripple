@@ -3,8 +3,15 @@
 use rune::{Color, El, Transition, col, el, row, text};
 
 use super::{Scrolls, empty};
+use crate::config::QuickApp;
 use crate::island::Island;
 use crate::system;
+
+/// Opens a quick app, from its button or its shortcut.
+pub fn open_quick_app(app: &QuickApp) {
+    let launch = app.launch.clone();
+    std::thread::spawn(move || system::open_app(&launch));
+}
 
 pub fn view(s: &Island) -> El {
     let (bg, fg) = (s.cfg.bg().alpha(1.0), s.cfg.text());
@@ -34,26 +41,32 @@ pub fn view(s: &Island) -> El {
         );
     }
 
-    let mut apps = row().key("quick-apps").px(15.0).gap(12.0);
-    for (i, app) in s.cfg.quick_apps.iter().enumerate() {
-        let launch = app.launch.clone();
-        apps = apps.child(
-            el().key(format!("quick-app-{i}-{}", app.name)).role("button").label(app.name.clone()).focusable(true)
-                .h(34.0).px(16.0).center().radius(s.cfg.radius(17.0))
-                .fill(fg).hover(bg.alpha(0.1)).press(bg.alpha(0.2)).press_scale(0.97)
-                .transition(Transition::opacity())
-                .child(text(&app.name).font(s.cfg.font(13.0, 600.0)).color(bg).single_line().a11y_hidden())
-                .on_press(move |_: &mut Island| {
-                    let launch = launch.clone();
-                    std::thread::spawn(move || system::open_app(&launch));
-                }),
-        );
+    let mut apps = col().key("quick-apps").w_full().px(15.0).py(12.0).gap(12.0);
+    for (title, group) in s.cfg.app_groups() {
+        let mut chips = row().key("chips").w_full().gap(12.0).flex_wrap();
+        for (i, app) in group.into_iter().enumerate() {
+            let open = app.clone();
+            chips = chips.child(
+                el().key(format!("quick-app-{i}-{}", app.name)).role("button").label(app.name.clone()).focusable(true)
+                    .h(34.0).px(16.0).max_w(460.0).center().radius(s.cfg.radius(17.0))
+                    .fill(fg).hover(bg.alpha(0.1)).press(bg.alpha(0.2)).press_scale(0.97)
+                    .transition(Transition::opacity())
+                    .child(text(&app.name).font(s.cfg.font(13.0, 600.0)).color(bg).truncate().a11y_hidden())
+                    .on_press(move |_: &mut Island| open_quick_app(&open)),
+            );
+        }
+        let mut part = col().key(format!("group-{title}")).w_full().gap(7.0);
+        if !title.is_empty() {
+            part = part.role("group").label(title).child(text(title).font(s.cfg.font(11.0, 600.0)).color(fg.alpha(0.55 * fg.a)).truncate().a11y_hidden());
+        }
+        apps = apps.child(part.child(chips));
     }
     col().key("workflows").w_full().h_full()
         .child(col().key("workflow-scroll").w_full().grow(1.0).min_h(0.0).scrolls().child(list))
+        // Many apps scroll in their own part, so the workflows above stay in reach.
         .child(
-            el().key("quick-app-strip").w_full().py(12.0)
+            col().key("quick-app-strip").w_full().max_h(150.0)
                 .fill(fg.alpha(0.02 * fg.a)).border_sides([1.0, 0.0, 0.0, 0.0], fg.alpha(0.1 * fg.a))
-                .scroll_x().child(apps),
+                .scrolls().child(apps),
         )
 }

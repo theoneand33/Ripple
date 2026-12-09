@@ -1,13 +1,17 @@
 //! The Settings window. Every change saves at once and the Island picks it up.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use rune::{Color, Cursor, Cx, Drag, El, FileDialogOptions, FileDialogResult, Phase, ScrollSpec, Shortcut, ShortcutError, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, Kit, RadioGroup, RadioItem, Select, ShortcutRecorder, ShortcutRecorderState, Switch, TextArea, TextInput};
 
 use crate::config::{Config, FullscreenRule, Position, WeatherUnit, PROVIDERS, QuickApp, SEARCH_ENGINES, Store, T3Device, THEMES, Tab, Workflow};
 use crate::icons;
-use crate::island::{self, Host, Hotkey};
+use crate::hotkeys::{self, Hotkey};
+use crate::island::{self, Host};
 use crate::platform::Screen;
 use crate::tabs;
 
@@ -76,7 +80,7 @@ pub struct Settings {
     text_color: TextEdit,
     bg_image: TextEdit,
     vpn_lookup: TextEdit,
-    location: TextEdit,
+    pub new_city: TextEdit,
     ai_model: TextEdit,
     ai_url: TextEdit,
     api_key: TextEdit,
@@ -84,7 +88,8 @@ pub struct Settings {
     pub hide_app: AppField,
     /// Installed apps, found once in the background.
     pub installed: Vec<QuickApp>,
-    app_names: Vec<TextEdit>,
+    /// Each quick app's fields: its name and its group.
+    apps: Vec<[TextEdit; 2]>,
     t3_name: TextEdit,
     t3_url: TextEdit,
     t3_token: TextEdit,
@@ -99,13 +104,23 @@ pub struct Settings {
     nc_calendar: TextEdit,
     calendar_feeds: TextEdit,
     nc_shelf: TextEdit,
+    /// The folder to track being typed, and why the last one wasn't added.
+    pub folder: TextEdit,
+    folder_error: Option<String>,
+    /// Tracked folders the Island can't read now.
+    pub away: Vec<PathBuf>,
     sure_url: TextEdit,
     sure_key: TextEdit,
     discord_id: TextEdit,
     discord_secret: TextEdit,
     stocks_currency: TextEdit,
-    pub hotkey: ShortcutRecorderState,
-    pub screenshot_hotkey: ShortcutRecorderState,
+    recorders: HashMap<Hotkey, ShortcutRecorderState>,
+    /// The saved chords that could not be registered, at launch or on an import.
+    refused: Vec<(Shortcut, ShortcutError)>,
+    /// The recorder last seen recording, and when.
+    recording: Option<(Hotkey, Instant)>,
+    /// A chord Ripple already uses, pressed into this recorder.
+    clash: Option<(Hotkey, Shortcut)>,
     github_user: TextEdit,
     leetcode_user: TextEdit,
     /// The search box at the top of the sidebar; while it has text, the page shows the matching rows.
@@ -125,14 +140,14 @@ impl Settings {
             text_color: edit(&cfg.text_color),
             bg_image: edit(&cfg.bg_image),
             vpn_lookup: edit(&cfg.vpn_lookup),
-            location: edit(&cfg.location),
+            new_city: edit(""),
             ai_model: edit(&cfg.ai_model),
             ai_url: edit(&cfg.ai_url),
             api_key: TextEdit::new("").secure(),
             new_app: AppField::default(),
             hide_app: AppField::default(),
             installed: Vec::new(),
-            app_names: cfg.quick_apps.iter().map(|a| edit(&a.name)).collect(),
+            apps: app_fields(&cfg),
             t3_name: edit(""),
             t3_url: edit(""),
             t3_token: TextEdit::new("").secure(),
@@ -147,13 +162,18 @@ impl Settings {
             nc_calendar: edit(&cfg.nextcloud.calendar),
             calendar_feeds: edit(&cfg.calendar_feeds.join("\n")),
             nc_shelf: edit(&cfg.nextcloud.shelf_folder),
+            folder: edit(""),
+            folder_error: None,
+            away: Vec::new(),
             sure_url: edit(&cfg.sure_url),
             sure_key: TextEdit::new("").secure(),
             discord_id: edit(&cfg.discord_id),
             discord_secret: TextEdit::new("").secure(),
             stocks_currency: edit(&cfg.stocks_currency),
-            hotkey: ShortcutRecorderState::new(cfg.hotkey.parse().ok()),
-            screenshot_hotkey: ShortcutRecorderState::new(cfg.screenshot_hotkey.parse().ok()),
+            recorders: recorders(&cfg, &[]),
+            refused: Vec::new(),
+            recording: None,
+            clash: None,
             github_user: edit(&cfg.github_user),
             leetcode_user: edit(&cfg.leetcode_user),
             query: edit(""),
@@ -190,19 +210,54 @@ impl Settings {
         }
     }
 
-    fn reset_app_names(&mut self) {
-        self.app_names = self.cfg.quick_apps.iter().map(|a| TextEdit::new(&a.name)).collect();
+    /// Shows the quick apps anew once one came or went: their fields go by place.
+    pub fn reset_apps(&mut self) {
+        self.apps = app_fields(&self.cfg);
+        self.recorders = recorders(&self.cfg, &self.refused);
+        (self.recording, self.clash) = (None, None);
     }
 
     fn add_quick_app(&mut self) {
         let Some(app) = self.new_app.take() else { return };
-        self.save(|c| c.quick_apps.push(app));
-        self.reset_app_names();
+        self.save(|c| c.quick_apps.push(app.into()));
+        self.reset_apps();
     }
 
     fn add_hide_app(&mut self) {
         let Some(app) = self.hide_app.take() else { return };
         self.save(|c| if !c.hide_apps.contains(&app) { c.hide_apps.push(app) });
+    }
+
+    fn add_city(&mut self) {
+        let name = self.new_city.text.clone();
+        self.new_city.clear();
+        self.save(|c| c.add_location(&name));
+    }
+
+    /// Tracks the typed folder. Whether it is there is for its watcher to find: a network folder
+    /// could hang here.
+    fn add_typed_folder(&mut self) {
+        let typed = self.folder.text.trim().to_string();
+        if typed.is_empty() { return }
+        self.add_folder(crate::paths::expand_home(&rune::dirs::home().unwrap_or_default(), &typed));
+        if self.folder_error.is_none() { self.folder.clear() }
+    }
+
+    fn add_folder(&mut self, folder: PathBuf) {
+        self.folder_error = if !folder.is_absolute() { Some("Type the folder's full path, or start it with ~".into()) }
+            else if folder.to_str().is_none() { Some("That folder's name can't be saved".into()) }
+            // Its Nextcloud downloads are deleted once they leave the Shelf.
+            else if self.store.dir().is_some_and(|d| folder.starts_with(d)) { Some("Ripple keeps its own files there".into()) }
+            else { None };
+        if self.folder_error.is_none() { self.save(|c| if !c.shelf_folders.contains(&folder) { c.shelf_folders.push(folder) }) }
+    }
+
+    fn pick_folder(&mut self, tx: &mut Tx) {
+        tx.open_folder(FileDialogOptions { title: "Track a folder".into(), ..Default::default() }, |s: &mut Settings, picked: FileDialogResult, _| match picked {
+            Ok(Some(folder)) => s.add_folder(folder),
+            Ok(None) => {}
+            Err(e) => s.folder_error = Some(format!("Couldn't open the folder picker: {e}")),
+        });
     }
 
     fn add_workflow(&mut self) {
@@ -214,17 +269,51 @@ impl Settings {
         self.workflow_urls.clear();
     }
 
-    /// The recorder that shows `which` shortcut.
-    pub fn recorder(&mut self, which: Hotkey) -> &mut ShortcutRecorderState {
-        match which { Hotkey::Large => &mut self.hotkey, Hotkey::Screenshot => &mut self.screenshot_hotkey }
+    /// A refused chord keeps the old one, and isn't saved. The old one goes once the new is
+    /// registered and saved (`Island::release_hotkeys`).
+    fn set_hotkey(&mut self, which: Hotkey, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
+        self.clash = None;
+        if let Some(chord) = next {
+            if Hotkey::of(&self.cfg, chord).is_some_and(|h| h != which) { return Err(ShortcutError::Conflict) }
+            self.island.as_ref().ok_or(ShortcutError::NotRunning)?.hold_hotkey(chord.clone(), &which.name(&self.cfg))?;
+            self.refused.retain(|r| r.0 != *chord);
+        }
+        self.save(|c| which.set_chord(c, next));
+        Ok(())
     }
 
-    /// A refused chord keeps the old one, and isn't saved.
-    fn set_hotkey(&mut self, which: Hotkey, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
-        self.island.as_ref().ok_or(ShortcutError::NotRunning)?.set_hotkey(which, next.cloned())?;
-        let chord = next.map_or(String::new(), Shortcut::to_string);
-        self.save(|c| *which.chord_mut(c) = chord);
-        Ok(())
+    /// The saved chords that could not be registered stay for the next launch; recording one again retries it.
+    pub fn hotkeys_refused(&mut self, refused: Vec<(Shortcut, ShortcutError)>) {
+        for state in self.recorders.values_mut() {
+            if state.shortcut().is_some_and(|k| refused.iter().any(|r| r.0 == *k)) { state.mark_unregistered() }
+        }
+        self.refused.extend(refused);
+    }
+
+    /// Takes a chord Ripple already holds if a recorder is waiting for one, which then says what
+    /// it is used for unless it is its own.
+    pub fn recorded_own(&mut self, chord: &Shortcut) -> bool {
+        // On X11 the press also takes focus away for a moment, which ends the recording, at times before it gets here.
+        let just = self.recording.filter(|r| r.1.elapsed() < Duration::from_millis(500)).map(|r| r.0);
+        let Some(which) = self.recorders.iter().find(|r| r.1.is_recording()).map(|r| *r.0).or(just) else { return false };
+        if Hotkey::of(&self.cfg, chord) != Some(which) { self.clash = Some((which, chord.clone())) }
+        if let Some(state) = self.recorders.get_mut(&which) { state.cancel() }
+        true
+    }
+
+    /// The recorder for `which`, as each of its events reaches it.
+    fn recorder_mut(&mut self, which: Hotkey) -> &mut ShortcutRecorderState {
+        let state = self.recorders.entry(which).or_default();
+        if state.is_recording() { self.recording = Some((which, Instant::now())) }
+        state
+    }
+
+    /// What is wrong with the chord `which` shows, beyond what its recorder says itself.
+    fn hotkey_note(&self, which: Hotkey, state: &ShortcutRecorderState) -> Option<String> {
+        if state.error().is_some() { return None }
+        let clash = self.clash.as_ref().filter(|c| c.0 == which).map(|c| &c.1);
+        let chord = match clash { Some(chord) => chord, None if state.is_recording() => return None, None => state.shortcut()? };
+        hotkeys::refusal(&self.cfg, which, chord, self.refused.iter().find(|r| r.0 == *chord).map(|r| &r.1))
     }
 
     /// Writes every setting to a file the user picks, readable by its owner only: it holds the
@@ -261,16 +350,16 @@ impl Settings {
 
     /// Takes on imported settings: saved, shown in every field, and told to the Island.
     fn load(&mut self, cfg: Config, _: &mut Tx) {
-        let changed: Vec<(Hotkey, String)> = Hotkey::ALL.into_iter()
-            .filter(|w| w.chord(&cfg) != w.chord(&self.cfg)).map(|w| (w, w.chord(&cfg).to_string())).collect();
+        // Those registered now stay as they are, whatever the file gives them to; the rest are tried, again if need be.
+        let mut held = Hotkey::wanted(&self.cfg);
+        held.retain(|h| !self.refused.iter().any(|r| r.0 == h.0));
+        let mut new = Hotkey::wanted(&cfg);
+        new.retain(|n| !held.iter().any(|h| h.0 == n.0));
         self.store.update(|c| *c = cfg);
         let fresh = Settings::new(self.store.clone(), self.island.clone(), &[]);
-        *self = Settings { screens: std::mem::take(&mut self.screens), installed: std::mem::take(&mut self.installed), page: self.page, ..fresh };
+        *self = Settings { screens: std::mem::take(&mut self.screens), installed: std::mem::take(&mut self.installed), away: std::mem::take(&mut self.away), page: self.page, ..fresh };
         self.save(|_| {});
-        // The Island registers the shortcut itself; a refused one is left off, as at launch.
-        for (which, chord) in changed {
-            if let Err(e) = self.set_hotkey(which, chord.parse().ok().as_ref()) { eprintln!("Ripple: the shortcut {chord} is off: {e}") }
-        }
+        if let Some(island) = &self.island { island.hold_hotkeys(new) }
         self.transfer = Some("Imported".into());
     }
 
@@ -318,8 +407,36 @@ fn toggle_open(key: &'static str) -> impl Fn(&mut Settings) + Clone {
 
 fn close(s: &mut Settings) { s.open = None }
 
-fn app_name_at(i: usize) -> impl for<'a> Fn(&'a mut Settings) -> &'a mut TextEdit {
-    move |s| &mut s.app_names[i]
+fn app_field(i: usize, field: usize) -> impl for<'a> Fn(&'a mut Settings) -> &'a mut TextEdit {
+    move |s| &mut s.apps[i][field]
+}
+
+fn app_fields(cfg: &Config) -> Vec<[TextEdit; 2]> {
+    cfg.quick_apps.iter().map(|a| [TextEdit::new(&a.app.name), TextEdit::new(&a.group)]).collect()
+}
+
+fn recorders(cfg: &Config, refused: &[(Shortcut, ShortcutError)]) -> HashMap<Hotkey, ShortcutRecorderState> {
+    Hotkey::all(cfg).map(|h| {
+        let chord = h.chord(cfg);
+        let off = chord.as_ref().is_some_and(|k| refused.iter().any(|r| r.0 == *k));
+        let mut state = ShortcutRecorderState::new(chord);
+        if off { state.mark_unregistered() }
+        (h, state)
+    }).collect()
+}
+
+/// Records the chord for `which`, and says below why one is refused or off.
+fn recorder(s: &Settings, k: &Kit, which: Hotkey) -> El {
+    let state = s.recorders.get(&which).cloned().unwrap_or_default();
+    let label = which.name(&s.cfg);
+    let used = state.refused().and_then(|chord| hotkeys::refusal(&s.cfg, which, chord, state.error()));
+    let control = ShortcutRecorder::new(format!("hotkey-{which:?}"), &state, move |s: &mut Settings| s.recorder_mut(which))
+        .label(label).width(190.0)
+        .error_message(move |e, chord| used.clone().unwrap_or_else(|| rune_kit::shortcut_error_message(e, chord)))
+        .on_change(move |s: &mut Settings, k: Option<&Shortcut>, _: &mut Tx| s.set_hotkey(which, k)).build(k);
+    let note = s.hotkey_note(which, &state);
+    col().key(format!("recorder-{which:?}")).w(190.0).gap(4.0).child(control)
+        .children(note.map(|n| text(n).key("note").role("alert").font(k.ty.small_medium).color(k.c.danger.fg).wrap().w_full()))
 }
 
 /// A select of fixed choices: `(value, label)` pairs, saving the chosen value through `set`.
@@ -497,7 +614,7 @@ fn tab_pages(cfg: &Config) -> impl Iterator<Item = Page> + '_ {
 
 /// A part of a tab's settings page; tabs that share a feature share its section.
 #[derive(Clone, Copy)]
-enum Section { Search, Weather, Water, Music, Contributions, QuickApps, Workflows, Ai, T3, Limits, Nextcloud(NextcloudList), EventAlerts, CalendarLinks, Sure, Discord, Pomodoro }
+enum Section { Search, Weather, Water, Music, Contributions, QuickApps, Workflows, Ai, T3, Limits, Nextcloud(NextcloudList), EventAlerts, CalendarLinks, Sure, Discord, Pomodoro, TrackedFolders }
 
 /// The list a Nextcloud section names besides the account: the one its tab syncs with.
 #[derive(Clone, Copy)]
@@ -518,7 +635,7 @@ fn sections(tab: Tab) -> &'static [Section] {
         Tab::Notes => &[Section::Nextcloud(NextcloudList::Notes)],
         Tab::Tasks => &[Section::Nextcloud(NextcloudList::Tasks)],
         Tab::Calendar => &[Section::Nextcloud(NextcloudList::Calendar), Section::EventAlerts, Section::CalendarLinks],
-        Tab::Shelf => &[Section::Nextcloud(NextcloudList::Shelf)],
+        Tab::Shelf => &[Section::TrackedFolders, Section::Nextcloud(NextcloudList::Shelf)],
         Tab::Stocks => &[Section::Sure],
         Tab::Discord => &[Section::Discord],
         Tab::Pomodoro => &[Section::Pomodoro],
@@ -542,12 +659,27 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                 setting(s, "Search engine", choice(s, k, layer, "engine", "Search engine", &engines, &cfg.search_engine, |c, v| c.search_engine = v.into())),
             ])
         }
-        Section::Weather => section(s, "weather", "Weather", vec![
-            setting(s, "Location", TextInput::new(&s.location).label("Location").placeholder("City, ST, Country").width(Some(200.0))
-                .binds(|s| &mut s.location, |c, v| c.location = v.into()).build(k)),
-            setting(s, "Unit", pick(s, k, layer, "unit", "Unit", &WeatherUnit::ALL, cfg.weather_unit, WeatherUnit::label, |c, v| c.weather_unit = v)),
-            toggle(s, k, "Alert before rain or snow", cfg.rain_alerts, |c| c.rain_alerts = !c.rain_alerts),
-        ]),
+        Section::Weather => {
+            let mut rows = vec![stacked(s, "Locations", row().key("add-city").w_full().gap(8.0).center_y()
+                .child(TextInput::new(&s.new_city).label("Add a city").placeholder("City, ST, Country")
+                    .on_edit(|s: &mut Settings| &mut s.new_city).on_submit(|s: &mut Settings, _| s.add_city()).build(k).grow(1.0))
+                .child(IconButton::new(&icons::PLUS).label("Add a city").on_press(Settings::add_city).build(k)))];
+            for city in &cfg.locations {
+                let (show, remove) = (city.clone(), city.clone());
+                let used = if *city == cfg.location { text("Shown").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.6)) } else {
+                    Button::new("Show").variant(ButtonVariant::Ghost).on_press(move |s: &mut Settings| s.save(|c| c.location = show.clone())).build(k).label(format!("Show {city}"))
+                };
+                rows.push(row().key(format!("city-{city}")).w_full().min_h(40.0).gap(8.0).center_y()
+                    .child(text(city).font(cfg.font(14.0, 500.0)).color(fg.alpha(0.85)).grow(1.0).min_w(0.0).truncate())
+                    .child(used)
+                    .child(IconButton::new(&icons::TRASH).label(format!("Remove {city}")).on_press(move |s: &mut Settings| s.save(|c| c.remove_location(&remove))).build(k)));
+            }
+            rows.extend([
+                setting(s, "Unit", pick(s, k, layer, "unit", "Unit", &WeatherUnit::ALL, cfg.weather_unit, WeatherUnit::label, |c, v| c.weather_unit = v)),
+                toggle(s, k, "Alert before rain or snow", cfg.rain_alerts, |c| c.rain_alerts = !c.rain_alerts),
+            ]);
+            section(s, "weather", "Weather", rows)
+        }
         Section::Water => section(s, "water", "Water", vec![
             setting(s, &format!("Daily goal ({} glasses)", cfg.water_goal), slider(s, "water-goal", "Daily goal", (1.0, 20.0, 1.0), |c| c.water_goal as f32, |c, v| c.water_goal = v as u32)).key("water-goal-row"),
             toggle(s, k, "Hourly reminders", cfg.water_reminders, |c| c.water_reminders = !c.water_reminders),
@@ -557,6 +689,8 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
         Section::Pomodoro => section(s, "pomodoro", "Pomodoro", vec![
             setting(s, &format!("Focus ({} min)", cfg.pomodoro_focus), slider(s, "pomodoro-focus", "Focus minutes", (1.0, 120.0, 1.0), |c| c.pomodoro_focus as f32, |c, v| c.pomodoro_focus = v as u32)).key("pomodoro-focus-row"),
             setting(s, &format!("Break ({} min)", cfg.pomodoro_break), slider(s, "pomodoro-break", "Break minutes", (1.0, 60.0, 1.0), |c| c.pomodoro_break as f32, |c, v| c.pomodoro_break = v as u32)).key("pomodoro-break-row"),
+            setting(s, &match cfg.pomodoro_long_break { 0 => "Long break every 4th (off)".to_string(), m => format!("Long break every 4th ({m} min)") },
+                slider(s, "pomodoro-long-break", "Long break minutes", (0.0, 60.0, 1.0), |c| c.pomodoro_long_break as f32, |c, v| c.pomodoro_long_break = v as u32)).key("pomodoro-long-break-row"),
             toggle(s, k, "Sound when a phase or timer ends", cfg.timer_sound, |c| c.timer_sound = !c.timer_sound),
         ]),
         Section::Music => section(s, "music", "Music", vec![
@@ -570,19 +704,27 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
         ]),
         Section::QuickApps => {
             let mut apps = add_app(s, k, "add-app", "Add app", "Add app, like Apple Music", &s.new_app, |s| &mut s.new_app, Settings::add_quick_app);
-            for (i, edit) in s.app_names.iter().enumerate() {
-                apps.push(
-                    row().key(format!("app-{i}")).w_full().gap(8.0).center_y()
-                        .child(TextInput::new(edit).label(format!("Quick app {}", i + 1)).plain()
-                            .on_edit(app_name_at(i))
-                            .on_change(move |s: &mut Settings, _| {
-                                let name = s.app_names[i].text.clone();
-                                s.save(|c| if let Some(a) = c.quick_apps.get_mut(i) { *a = QuickApp { launch: name.clone(), name } });
-                            })
-                            .build(k).grow(1.0))
-                        .child(IconButton::new(&icons::TRASH).label(format!("Remove quick app {}", i + 1))
-                            .on_press(move |s: &mut Settings| { s.save(|c| { if i < c.quick_apps.len() { c.quick_apps.remove(i); } }); s.reset_app_names() }).build(k)),
-                );
+            for (i, [name, group]) in s.apps.iter().enumerate() {
+                let names = row().key("name").w_full().gap(8.0).center_y()
+                    .child(TextInput::new(name).label(format!("Quick app {}", i + 1)).plain()
+                        .on_edit(app_field(i, 0))
+                        .on_change(move |s: &mut Settings, _| {
+                            let name = s.apps[i][0].text.clone();
+                            s.save(|c| if let Some(a) = c.quick_apps.get_mut(i) { a.app = QuickApp { launch: name.clone(), name } });
+                        })
+                        .build(k).grow(1.0).min_w(0.0))
+                    .child(IconButton::new(&icons::TRASH).label(format!("Remove quick app {}", i + 1))
+                        .on_press(move |s: &mut Settings| { s.save(|c| { if i < c.quick_apps.len() { c.quick_apps.remove(i); } }); s.reset_apps() }).build(k));
+                let more = row().key("more").w_full().gap(8.0).items_start()
+                    .child(TextInput::new(group).label(format!("Group of quick app {}", i + 1)).placeholder("Group").width(None)
+                        .on_edit(app_field(i, 1))
+                        .on_change(move |s: &mut Settings, _| {
+                            let group = s.apps[i][1].text.clone();
+                            s.save(|c| if let Some(a) = c.quick_apps.get_mut(i) { a.group = group });
+                        })
+                        .build(k).h(32.0).grow(1.0).min_w(0.0))
+                    .child(recorder(s, k, Hotkey::App(i)));
+                apps.push(col().key(format!("app-{i}")).w_full().gap(4.0).pt(8.0).border_sides([1.0, 0.0, 0.0, 0.0], fg.alpha(0.05)).child(names).child(more));
             }
             section(s, "quick-apps", "Quick apps", apps)
         }
@@ -673,6 +815,28 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
             }
             section(s, "nextcloud", "Nextcloud", rows)
         }
+        Section::TrackedFolders => {
+            let mut list = col().key("tracked-folders-list").w_full().gap(6.0)
+                .child(row().key("add-folder").w_full().gap(8.0).center_y()
+                    .child(TextInput::new(&s.folder).label("Folder to track").placeholder("~/Downloads")
+                        .on_edit(|s: &mut Settings| &mut s.folder).on_change(|s: &mut Settings, _| s.folder_error = None)
+                        .on_submit(|s: &mut Settings, _| s.add_typed_folder()).build(k).grow(1.0))
+                    .child(IconButton::new(&icons::PLUS).label("Track folder").on_press(Settings::add_typed_folder).build(k))
+                    .child(Button::new("Choose…").on_press_tx(Settings::pick_folder).build(k)));
+            if let Some(e) = &s.folder_error { list = list.child(text(e).key("folder-error").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.8)).wrap()) }
+            for (i, folder) in cfg.shelf_folders.iter().enumerate() {
+                let name = folder.display().to_string();
+                let mut label = col().shrink().min_w(0.0).child(text(&name).font(cfg.font(14.0, 500.0)).color(fg.alpha(0.85)).truncate());
+                if s.away.contains(folder) { label = label.child(text("Can't be read now").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6))) }
+                list = list.child(row().key(format!("tracked-folder-{i}")).w_full().gap(8.0).center_y().justify_between().child(label)
+                    .child(IconButton::new(&icons::TRASH).label(format!("Stop tracking {name}"))
+                        .on_press(move |s: &mut Settings| s.save(|c| { if i < c.shelf_folders.len() { c.shelf_folders.remove(i); } })).build(k).key(format!("untrack-folder-{i}"))));
+            }
+            section(s, "tracked-folders", "Tracked folders", vec![
+                text(format!("A file that is new in one of these folders joins the Shelf once it is fully written, and stays where it is. Files already there, files that arrive while Ripple is closed, hidden files and subfolders don't. The Shelf keeps the newest {} and never syncs them with Nextcloud.", tabs::SHELF_TRACKED)).font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
+                stacked(s, "Add new files in these folders to the Shelf", list),
+            ])
+        }
         Section::EventAlerts => section(s, "event-alerts", "Alerts", vec![
             setting(s, &match cfg.event_alert_minutes { 0 => "Alert before events: off".to_string(), m => format!("Alert {m} min before events") },
                 slider(s, "event-alert", "Minutes before an event its alert shows", (0.0, 60.0, 5.0), |c| c.event_alert_minutes as f32, |c, v| c.event_alert_minutes = v as u32)).key("event-alert-row"),
@@ -722,10 +886,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                     .on_choose(|s: &mut Settings, name: &str, _: &mut Tx| { s.open = None; let name = name.to_string(); s.save(|c| c.display = name) })
                     .build(k, layer)));
             }
-            general.push(setting(s, "Open Large Mode", ShortcutRecorder::new("hotkey", &s.hotkey, |s: &mut Settings| &mut s.hotkey)
-                .label("Open Large Mode").width(190.0).on_change(|s: &mut Settings, k: Option<&Shortcut>, _: &mut Tx| s.set_hotkey(Hotkey::Large, k)).build(k)));
-            general.push(setting(s, "Take a screenshot", ShortcutRecorder::new("screenshot-hotkey", &s.screenshot_hotkey, |s: &mut Settings| &mut s.screenshot_hotkey)
-                .label("Take a screenshot").width(190.0).on_change(|s: &mut Settings, k: Option<&Shortcut>, _: &mut Tx| s.set_hotkey(Hotkey::Screenshot, k)).build(k)));
+            for which in [Hotkey::Large, Hotkey::Screenshot] { general.push(setting(s, &which.name(cfg), recorder(s, k, which))) }
             general.push(toggle(s, k, "Check for updates daily", cfg.update_check, |c| c.update_check = !c.update_check));
             sections.push(section(s, "general", "System", general));
             let mut backup = vec![
@@ -906,7 +1067,7 @@ fn nav_item(s: &Settings, item: Page) -> El {
         .fill(fg.alpha(if on { 0.1 } else { 0.0 })).hover(fg.alpha(if on { 0.12 } else { 0.06 }))
         .child(icon(item.icon(), 16.0).color(fg.alpha(if on { 1.0 } else { 0.6 })))
         .child(text(item.title()).font(s.cfg.font(13.0, if on { 600.0 } else { 500.0 })).color(fg.alpha(if on { 1.0 } else { 0.75 })).truncate().shrink())
-        .on_press(move |s: &mut Settings| { s.open = None; s.page = item; s.query.clear() })
+        .on_press(move |s: &mut Settings| { s.open = None; s.page = item; s.query.clear(); s.clash = None })
 }
 
 /// The rows of every page whose labels match the search, under their page's title.
@@ -1017,7 +1178,7 @@ mod tests {
         let cfg = crate::config::import(&crate::config::export(&Config { location: "Oslo".into(), quiet_hours: true, ..Config::default() })).unwrap();
         s.load(cfg, &mut Tx::default());
         assert_eq!((store.get().location.as_str(), store.get().quiet_hours), ("Oslo", true));
-        assert_eq!((s.location.text.as_str(), s.page), ("Oslo", Page::Features), "the fields show it, the page stays");
+        assert_eq!((s.cfg.locations.as_slice(), s.page), (["Oslo".to_string()].as_slice(), Page::Features), "the rows show it, the page stays");
     }
 
     #[test]
@@ -1048,6 +1209,82 @@ mod tests {
         assert_eq!(store.get().hide_apps, [chrome, zoom.clone()]);
         click(&mut rt, "remove-hide-app-0");
         assert_eq!(store.get().hide_apps, [zoom]);
+    }
+
+    #[test]
+    fn folders_to_track_are_typed_once_each_and_removed() {
+        let store = Store::memory(Config::default());
+        let mut s = Settings::new(store.clone(), None, &[]);
+        let home = rune::dirs::home().unwrap();
+        for typed in ["~/Downloads", "~/Downloads/", " ", "Downloads"] { s.folder.replace_text(typed); s.add_typed_folder() }
+        assert_eq!(store.get().shelf_folders, [home.join("Downloads")]);
+        assert!(s.folder_error.is_some() && s.folder.text == "Downloads", "a relative path stays to be fixed");
+        s.page = Page::Tab(Tab::Shelf);
+        let mut rt = rune::Runtime::new(s, view, (720.0, 1200.0), rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        let (x, y) = rt.find("untrack-folder-0").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(store.get().shelf_folders.is_empty());
+    }
+
+    #[test]
+    fn renaming_grouping_and_removing_quick_apps_keep_each_ones_shortcut() {
+        let store = Store::memory(Config::default());
+        let mut s = Settings::new(store.clone(), None, &[]);
+        s.page = Page::Tab(Tab::Workflows);
+        s.save(|c| { c.quick_apps[1].hotkey = "ctrl+alt+s".into(); c.quick_apps[2].hotkey = "ctrl+alt+c".into() });
+        s.reset_apps();
+        let mut rt = rune::Runtime::new(s, view, (720.0, 1400.0), rune::Env { system_dark: true, scale: 1.0 });
+        let click = |rt: &mut rune::Runtime<Settings>, key: &str| {
+            rt.frame(0.0);
+            let r = rt.elements().into_iter().find(|e| e.label.as_deref() == Some(key)).unwrap().rect;
+            let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        click(&mut rt, "Quick app 2");
+        rt.key(rune::KeyEvent { key: rune::Key::Text("X".into()), mods: rune::Mods::default() });
+        click(&mut rt, "Group of quick app 2");
+        rt.key(rune::KeyEvent { key: rune::Key::Text("Play".into()), mods: rune::Mods::default() });
+        click(&mut rt, "Remove quick app 1");
+        let app = &store.get().quick_apps[0];
+        assert!(app.app.name.contains('X') && app.app.launch == app.app.name, "{app:?}");
+        assert_eq!((app.group.as_str(), app.hotkey.as_str()), ("Play", "ctrl+alt+s"));
+        let shown = |s: &Settings, i| s.recorders[&Hotkey::App(i)].shortcut().map(Shortcut::to_string);
+        assert_eq!((shown(&rt.state, 0), shown(&rt.state, 1), rt.state.recorders.len()), (Some("ctrl+alt+s".into()), Some("ctrl+alt+c".into()), 5));
+    }
+
+    #[test]
+    fn a_shortcut_ripple_uses_is_refused_and_named() {
+        let store = Store::memory(Config::default());
+        let mut s = Settings::new(store.clone(), None, &[]);
+        let (large, files) = ("ctrl+alt+space".parse().unwrap(), Hotkey::App(0));
+        assert_eq!(s.set_hotkey(files, Some(&large)), Err(ShortcutError::Conflict), "before the OS is asked");
+        assert_eq!(store.get().quick_apps[0].hotkey, "");
+        assert!(!s.recorded_own(&large), "no recorder waits: the press does its job");
+
+        // Ripple's own chord reaches a recorder only through the Island.
+        s.recorders.get_mut(&files).unwrap().begin();
+        assert!(s.recorded_own(&large));
+        let note = s.hotkey_note(files, &s.recorders[&files]).unwrap();
+        assert!(note.ends_with("used in Ripple: Open Large Mode."), "{note}");
+        assert_eq!(s.hotkey_note(Hotkey::App(1), &s.recorders[&Hotkey::App(1)]), None, "only there");
+        // Its own again: nothing to change. The press may also come just after the recording ended.
+        s.recorders.get_mut(&Hotkey::Large).unwrap().begin();
+        s.recorder_mut(Hotkey::Large).cancel();
+        s.clash = None;
+        assert!(s.recorded_own(&large) && s.clash.is_none());
+        s.recording = None;
+        assert!(!s.recorded_own(&large));
+
+        s.hotkeys_refused(vec![(large.clone(), ShortcutError::Conflict)]);
+        s.reset_apps();
+        let note = s.hotkey_note(Hotkey::Large, &s.recorders[&Hotkey::Large]).unwrap();
+        assert!(note.ends_with("used by another program."), "{note}");
+        assert_eq!(store.get().hotkey, "ctrl+alt+space", "kept for the next launch");
     }
 
     #[test]
