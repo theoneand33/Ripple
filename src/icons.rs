@@ -43,6 +43,7 @@ icons! {
         PIPETTE = Pipette,
         COPY = Copy,
         SCAN_TEXT = ScanText,
+        LANGUAGES = Languages,
         CLOCK = Clock,
         MOON = Moon,
         SUNRISE = Sunrise,

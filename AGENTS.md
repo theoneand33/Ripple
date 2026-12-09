@@ -16,7 +16,8 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/bluetooth.rs` | Bluetooth devices connected now, their battery levels, and when a low one alerts |
 | `src/brightness.rs` | The brightness of each display that can be set: built-in panels, and external monitors over DDC |
 | `src/desktop.rs` | The desktop's dark theme, Night Light and Do Not Disturb, per OS and desktop |
-| `src/net.rs` | Weather, the AI assistant stream, images by URL |
+| `src/net.rs` | Weather, the AI provider's chat completions stream, images by URL |
+| `src/ai.rs` | One streamed answer from the AI provider set in Settings, for the AI Assistant and Translate |
 | `src/stocks.rs` | Stock quotes (Yahoo Finance) and the Sure portfolio |
 | `src/transfer.rs` | Phone transfer: the HTTP server for one transfer with a phone on the local network, and what it refuses. `tabs/phone.rs` starts, shows and ends it |
 | `src/convert.rs` | File conversion for the Shelf: images and animations in Rust, audio, video and HEIC through `ffmpeg` (HEIC through `sips` on macOS), documents through LibreOffice |

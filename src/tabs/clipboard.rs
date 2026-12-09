@@ -300,9 +300,9 @@ impl Clipboard {
 
     fn pinned(&self) -> usize { self.items.iter().take_while(|c| c.pinned).count() }
 
-    /// What the text tools run on: the newest copied text, the first below the pins; with none
+    /// What the text tools and Translate take: the newest copied text, the first below the pins; with none
     /// there, the first pinned text. The tools row shows it, so it is never a guess.
-    fn tool_source(&self) -> Option<&str> {
+    pub fn tool_source(&self) -> Option<&str> {
         self.items[self.pinned()..].iter().chain(&self.items).find_map(|c| match &c.content { Content::Text(t) => Some(t.as_str()), Content::Image(..) => None })
     }
 

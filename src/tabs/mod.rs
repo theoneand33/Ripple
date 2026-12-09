@@ -30,6 +30,7 @@ mod stremflix;
 mod sync;
 mod t3;
 mod tasks;
+mod translate;
 mod weather;
 mod workflows;
 
@@ -59,6 +60,7 @@ pub use sync::{SyncState, Syncs};
 pub use t3::T3;
 pub use workflows::open_quick_app;
 pub use tasks::{TaskDraft, Tasks, start_edit};
+pub use translate::{Translate, Translation};
 
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, el, icon, row, text, text_input};
 
@@ -97,6 +99,7 @@ fn panel(s: &Island, tab: Tab, layer: &mut Vec<El>) -> El {
         Tab::Controls => controls::view(s, layer),
         Tab::Colors => colors::view(s),
         Tab::ScreenText => screentext::view(s),
+        Tab::Translate => translate::view(s, layer),
     }
 }
 
@@ -122,6 +125,7 @@ pub const fn size(tab: Tab) -> (f32, f32) {
         Tab::Controls => (500.0, 282.0),
         Tab::Colors => (520.0, 240.0),
         Tab::ScreenText => (480.0, 290.0),
+        Tab::Translate => (560.0, 300.0),
     }
 }
 
@@ -153,6 +157,7 @@ pub fn icon_of(tab: Tab) -> &'static rune::Icon {
         Tab::Controls => &icons::POWER,
         Tab::Colors => &icons::PIPETTE,
         Tab::ScreenText => &icons::SCAN_TEXT,
+        Tab::Translate => &icons::LANGUAGES,
     }
 }
 
