@@ -84,7 +84,7 @@ fn spawn(mut cmd: Command) {
 
 /// Text inside a PowerShell single-quoted string: PowerShell ends one at any of these quotes.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-fn ps_quote(text: &str) -> String {
+pub(crate) fn ps_quote(text: &str) -> String {
     text.chars().flat_map(|c| match c {
         '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => vec![c, c],
         c => vec![c],
@@ -842,7 +842,7 @@ pub fn watch_levels(on: impl Fn(Option<u8>, Option<u8>)) {
     }
     // One process for good: starting one per poll costs too much CPU at this rate.
     #[cfg(windows)]
-    let (program, args, from_stderr) = ("powershell", vec!["-NoProfile".to_string(), "-EncodedCommand".into(), ps_encode(&format!("{WINDOWS_AUDIO}{WINDOWS_LEVELS}"))], false);
+    let (program, args, from_stderr) = ("powershell", vec!["-NoProfile".to_string(), "-EncodedCommand".into(), ps_encode(&windows_levels(std::process::id()))], false);
     // AppleScript's `log` writes to stderr. Brightness is read beside each volume line.
     #[cfg(target_os = "macos")]
     let (program, args, from_stderr) = ("osascript", MAC_LEVELS.iter().flat_map(|line| ["-e".to_string(), line.to_string()]).collect::<Vec<_>>(), true);
@@ -994,18 +994,22 @@ public static class RippleAudio {
 '@ }
 "#;
 
-/// Prints "volume brightness" ten times a second, after `WINDOWS_AUDIO`; -1 for one it can't read.
+/// Prints "volume brightness" ten times a second until the process `ripple` quits; -1 for one it can't read.
+#[cfg(windows)]
+fn windows_levels(ripple: u32) -> String {
+    format!("$ripple = [Diagnostics.Process]::GetProcessById({ripple})\n{WINDOWS_AUDIO}{WINDOWS_LEVELS}")
+}
+
 #[cfg(windows)]
 const WINDOWS_LEVELS: &str = r#"
-while ($true) {
+do {
   $v = try { [RippleAudio]::Level() } catch { -1 }
   # WMI is slow: brightness every third pass; -1 keeps the last level.
   $i++
   $b = if ($i % 3) { -1 } else { try { [int](Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction Stop | Select-Object -First 1).CurrentBrightness } catch { -1 } }
-  # Ripple closed the pipe: quit rather than poll on as an orphan.
-  try { [Console]::Out.WriteLine("$v $b"); [Console]::Out.Flush() } catch { exit }
-  Start-Sleep -Milliseconds 100
-}
+  [Console]::Out.WriteLine("$v $b"); [Console]::Out.Flush()
+  # .NET hides a write to a closed pipe, so only Ripple's process tells when it quit.
+} while ($ripple -and -not $ripple.WaitForExit(100))
 "#;
 
 /// "volume brightness" from `WINDOWS_LEVELS`, or "volume" from `MAC_LEVELS`; anything outside 0-100 is None.
@@ -1198,6 +1202,13 @@ fn powershell_radios(script: &str) -> String {
 
 #[cfg(windows)]
 fn radio_kind(t: Toggle) -> &'static str { if t == Toggle::Wifi { "WiFi" } else { "Bluetooth" } }
+
+/// Brightness gets a process of its own, so a slider never waits on another poller.
+#[cfg(windows)]
+pub(crate) fn powershell_brightness(script: &str) -> String {
+    static SERVER: PsSlot = std::sync::Mutex::new(None);
+    powershell_in(&SERVER, script)
+}
 
 /// `$radios`: the PC's Wi-Fi and Bluetooth radios, through WinRT, which switches them without admin rights.
 #[cfg(windows)]
@@ -1958,6 +1969,26 @@ mod tests {
         assert_eq!(powershell("$a = 'é'\nreturn @($a, 'b')"), "é\nb");
         assert_eq!(powershell("throw 'x'"), "");
         assert_eq!(powershell("@(1).Count -gt 0"), "True");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_levels_script_quits_when_ripple_does() {
+        use std::io::BufRead;
+        let mut ripple = command("powershell").args(["-NoProfile", "-Command", "Start-Sleep 120"]).stdin(Stdio::null()).spawn().unwrap();
+        let mut levels = command("powershell").args(["-NoProfile", "-EncodedCommand", &ps_encode(&windows_levels(ripple.id()))])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut lines = std::io::BufReader::new(levels.stdout.take().unwrap()).lines();
+        let read = lines.by_ref().take(3).map_while(Result::ok).count();
+        ripple.kill().unwrap();
+        ripple.wait().unwrap();
+        drop(lines);
+        let quit = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            levels.try_wait().unwrap().is_some()
+        });
+        let _ = levels.kill();
+        assert_eq!((read, quit), (3, true), "it runs on while Ripple does, then quits");
     }
 
     #[test]

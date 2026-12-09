@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use rune::Color;
 use rune::prefs::Prefs;
 use rune::tok::{Family, TextStyle};
+use rune_kit::syntax::{Syntax, SyntaxTheme};
 use rune_kit::{Kit, PaletteSeed};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -534,7 +535,10 @@ pub struct Config {
     pub show_info_idle: bool,
     pub hour12: bool,
     pub weather_unit: WeatherUnit,
+    /// The city whose weather shows, one of `locations`; empty while there are none.
     pub location: String,
+    /// The saved cities, as typed, in the order added.
+    pub locations: Vec<String>,
     /// An alert about an hour before rain or snow starts at the location.
     pub rain_alerts: bool,
     /// Synced lyrics under the Overview player, looked up on LRCLIB by title and artist.
@@ -586,6 +590,8 @@ pub struct Config {
     /// Pomodoro: how long a focus phase and a break last, in minutes.
     pub pomodoro_focus: u32,
     pub pomodoro_break: u32,
+    /// Pomodoro: minutes of the break after every fourth round; 0 keeps it as long as the others.
+    pub pomodoro_long_break: u32,
     /// A chime when a Pomodoro phase or the timer ends, except while it's quiet.
     pub timer_sound: bool,
     /// Contributions: the GitHub and LeetCode user names whose graphs show; empty leaves one out.
@@ -687,6 +693,7 @@ impl Default for Config {
             hour12: true,
             weather_unit: WeatherUnit::Fahrenheit,
             location: String::new(),
+            locations: Vec::new(),
             rain_alerts: true,
             // Off until asked for: it sends each track's title and artist to lrclib.net.
             lyrics: false,
@@ -722,6 +729,7 @@ impl Default for Config {
             water_to: 21,
             pomodoro_focus: 25,
             pomodoro_break: 5,
+            pomodoro_long_break: 0,
             timer_sound: true,
             github_user: String::new(),
             leetcode_user: String::new(),
@@ -785,11 +793,30 @@ impl Config {
         self.safe_zone = self.safe_zone.clamp(0.0, 60.0);
         self.island_scale = if self.island_scale.is_finite() { self.island_scale.clamp(80.0, 200.0) } else { 100.0 };
         for o in [&mut self.compact_opacity, &mut self.large_opacity] { *o = if o.is_finite() { o.clamp(10.0, 100.0) } else { 100.0 } }
+        // A file from before `locations` has only the one city.
+        self.location = self.location.trim().into();
+        if !self.location.is_empty() && !self.locations.contains(&self.location) { self.locations.insert(0, self.location.clone()) }
+        if self.location.is_empty() { self.location = self.locations.first().cloned().unwrap_or_default() }
         self.pomodoro_focus = self.pomodoro_focus.clamp(1, 120);
         self.pomodoro_break = self.pomodoro_break.clamp(1, 60);
+        self.pomodoro_long_break = self.pomodoro_long_break.min(60);
         if !SEARCH_ENGINES.iter().any(|e| e.0 == self.search_engine) { self.search_engine = "google".into() }
         if !PROVIDERS.iter().any(|p| p.id == self.ai_provider) { self.ai_provider = PROVIDERS[0].id.into() }
         self
+    }
+
+    /// Saves a city, unless it already is, and shows its weather.
+    pub fn add_location(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() { return }
+        let saved = self.locations.iter().find(|l| l.to_lowercase() == name.to_lowercase()).cloned();
+        self.location = saved.unwrap_or_else(|| { self.locations.push(name.into()); name.into() });
+    }
+
+    /// Forgets a city; the first one left shows in its place.
+    pub fn remove_location(&mut self, name: &str) {
+        self.locations.retain(|l| l != name);
+        if self.location == name { self.location = self.locations.first().cloned().unwrap_or_default() }
     }
 
     pub fn move_tab(&mut self, from: usize, to: usize) {
@@ -851,6 +878,19 @@ impl Config {
         kit
     }
 
+    /// The colours of code in this theme, over `fill` on the Island's own: rune-kit's, each moved towards
+    /// the text colour until it reads (WCAG AA), as the user picks both colours freely.
+    pub fn syntax(&self, fill: Color) -> SyntaxTheme {
+        use Syntax::*;
+        let (bg, fg) = (over(fill, self.bg()), self.text().alpha(1.0));
+        [Keyword, String, Number, Comment, Type, Function, Property, Punctuation, Inserted, Deleted, Parameter, Heading, Link, Operator, Regex, Attribute, Variable].into_iter()
+            .fold(SyntaxTheme::from_kit(&self.kit()), |theme, kind| {
+                let color = theme.color(kind);
+                let mut steps = (0..=10).map(|i| color.mix(fg, i as f32 / 10.0));
+                theme.with(kind, steps.find(|c| contrast(*c, bg) >= 4.5).unwrap_or(fg))
+            })
+    }
+
     /// Quiet hours cover `hour` (0-23).
     pub fn quiet_at(&self, hour: u32) -> bool {
         let (from, to) = (self.quiet_from, self.quiet_to);
@@ -878,6 +918,19 @@ impl Config {
         let e = SEARCH_ENGINES.iter().find(|e| e.0 == self.search_engine).unwrap_or(&SEARCH_ENGINES[0]);
         (e.1, e.2)
     }
+}
+
+/// `top` painted on `bottom`, blended in sRGB as the windows are.
+fn over(top: Color, bottom: Color) -> Color {
+    use rune::color::{srgb_decode, srgb_encode};
+    let blend = |t: f32, b: f32| srgb_decode(srgb_encode(t) * top.a + srgb_encode(b) * (1.0 - top.a));
+    Color { r: blend(top.r, bottom.r), g: blend(top.g, bottom.g), b: blend(top.b, bottom.b), a: 1.0 }
+}
+
+/// WCAG's contrast ratio of two opaque colours, 1 to 21.
+fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (a.luminance(), b.luminance());
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// CSS colours as the settings fields take them: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`.
@@ -996,6 +1049,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn code_reads_in_every_theme() {
+        let own = [("#FFFFFF", "#1A1A1A"), ("#2B2B2B", "#E0E0E0"), ("#808080", "#000000"), ("#FFF1CC", "#553300"), ("#103050", "#FFFFFF")];
+        for (bg, text) in THEMES.iter().map(|t| (t.2, t.3)).chain(own) {
+            let cfg = Config { bg_color: bg.into(), text_color: text.into(), ..Config::default() };
+            let fill = cfg.text().alpha(0.09);
+            let theme = cfg.syntax(fill);
+            for kind in [Syntax::Comment, Syntax::Keyword, Syntax::String, Syntax::Number, Syntax::Type, Syntax::Function, Syntax::Property, Syntax::Punctuation, Syntax::Operator, Syntax::Variable] {
+                let ratio = contrast(theme.color(kind), over(fill, cfg.bg()));
+                assert!(ratio >= 4.5, "{kind:?} on {bg}: {ratio}");
+            }
+            // On mid grey nothing but the text colour reads.
+            assert!(bg == "#808080" || theme.color(Syntax::Keyword) != theme.color(Syntax::String), "still told apart on {bg}");
+        }
+        assert_eq!(contrast(Color::WHITE, Color::BLACK).round(), 21.0);
+    }
+
+    #[test]
     fn colours_parse_as_css_writes_them() {
         assert_eq!(parse_color("#000"), Some(Color::BLACK));
         assert_eq!(parse_color("#FFFFFF"), Some(Color::WHITE));
@@ -1035,6 +1105,27 @@ mod tests {
         assert!(owns("Microsoft Teams", r"shell:AppsFolder\MSTeams_8wekyb3d8bbwe!MSTeams", &["ms-teams", "Chat | Microsoft Teams"]));
         assert!(owns("WINWORD.EXE", "WINWORD.EXE", &["WINWORD"]));
         assert!(!owns("Code", "code", &["Xcode", "How to code"]) && !owns("!", "!", &["", "?"]) && !owns("Code", "code", &[]));
+    }
+
+    #[test]
+    fn the_one_saved_city_carries_over_and_more_join_it() {
+        let cfg = |json: &str| serde_json::from_str::<Config>(json).unwrap().normalized();
+        let mut c = cfg(r#"{"location": "Paris, France "}"#);
+        assert_eq!((c.location.as_str(), c.locations.as_slice()), ("Paris, France", ["Paris, France".to_string()].as_slice()), "saved before there was a list");
+        c.add_location(" Tokyo ");
+        c.add_location("  ");
+        assert_eq!((c.location.as_str(), c.locations.len()), ("Tokyo", 2), "a new city shows at once");
+        c.add_location("paris, france");
+        assert_eq!((c.location.as_str(), c.locations.len()), ("Paris, France", 2), "a saved one is picked, not repeated");
+        c.remove_location("Tokyo");
+        assert_eq!(c.location, "Paris, France");
+        c.add_location("Oslo");
+        c.remove_location("Oslo");
+        assert_eq!(c.location, "Paris, France", "the first one left takes over");
+        c.remove_location("Paris, France");
+        assert!(c.location.is_empty() && c.locations.is_empty());
+        assert_eq!(cfg(r#"{"locations": ["Oslo"]}"#).location, "Oslo");
+        assert!(cfg("{}").locations.is_empty());
     }
 
     #[test]

@@ -1,11 +1,13 @@
 //! Notes: plain-text notes, each titled by its first line, saved as they are typed and synced
 //! with Nextcloud Notes when an account is set. Pinned notes list first; search filters the list.
 //! The editor previews Markdown live, as Obsidian does: styled, its markup hidden except on the line being edited.
+//! A code block fenced with its language (```` ```rust ````) shows in that language's syntax colours.
 //! `[[Name]]` links to a note or a task (`links.rs`); a click follows it.
 
 use std::ops::Range;
 
 use rune::{Color, El, Link, Span, TextEdit, Transition, Tx, col, el, icon, row, text, text_input};
+use rune_kit::syntax::{self, SyntaxTheme};
 
 use super::{Scrolls, empty, field, tool, undo_button};
 use crate::config::{Config, Item, Tab};
@@ -122,14 +124,41 @@ fn note_heading(note: &str) -> (&str, String) {
 
 /// How the editor paints Markdown: `spans` style it and hide its markup, `strikes` cross out ~~text~~,
 /// `tasks` are the `[ ]` checkboxes (their range, and whether ticked) a click toggles,
-/// and `links` the `[[Name]]` links (their range, and the name) a click follows.
+/// `links` the `[[Name]]` links (their range, and the name) a click follows,
+/// and `blocks` the fenced code blocks, for `code_colors`.
 #[derive(Debug, Default, PartialEq)]
-struct Preview { spans: Vec<Span>, strikes: Vec<Range<usize>>, tasks: Vec<(Range<usize>, bool)>, links: Vec<(Range<usize>, String)> }
+struct Preview { spans: Vec<Span>, strikes: Vec<Range<usize>>, tasks: Vec<(Range<usize>, bool)>, links: Vec<(Range<usize>, String)>, blocks: Vec<Block> }
+
+/// A fenced code block: the language its fence names, empty for none, and where its code is. That is
+/// one range, or one a line where each starts with something else (a quote's `>`, a list's indent).
+#[derive(Debug, Default, PartialEq)]
+struct Block { lang: String, code: Vec<Range<usize>> }
+
+/// The syntax colours of a block's code in `text`. A block that names no language, or one Rune has no
+/// lexer for, keeps the text colour. Rune caches each block's, so a key typed elsewhere costs nothing here.
+fn code_colors(text: &str, block: &Block, theme: &SyntaxTheme) -> Vec<Span> {
+    if !syntax::known(&block.lang) { return Vec::new() }
+    // Lexed as one text, so a comment or string over several quoted lines is one.
+    let code: String = block.code.iter().map(|r| &text[r.clone()]).collect();
+    let (mut spans, mut at, mut lines) = (Vec::new(), 0, block.code.iter().peekable());
+    for found in theme.spans(&syntax::highlight(Some(&block.lang), &code), 0) {
+        let (start, end) = (found.start as usize, found.end as usize);
+        while let Some(line) = lines.peek() {
+            let (a, b) = (start.max(at), end.min(at + line.len()));
+            if a < b { spans.push(Span { start: (line.start + a - at) as _, end: (line.start + b - at) as _, ..found }) }
+            // The rest of this line may hold the next colour.
+            if end <= at + line.len() { break }
+            at += line.len();
+            lines.next();
+        }
+    }
+    spans
+}
 
 /// Markdown in `text` styled in place. Its markup (`**`, `# `, `` ` ``, `[`…`](url)`) is hidden,
 /// except on the lines `reveal` (the selection, while editing) touches, which show their source.
 fn live_markdown(text: &str, reveal: Option<Range<usize>>, accent: Color, muted: Color, code_bg: Color) -> Preview {
-    use pulldown_cmark::{Event, HeadingLevel, Options, Parser, TagEnd};
+    use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
     let mut out = Preview::default();
     let mut hidden: Vec<Range<usize>> = Vec::new();
     // Each open element: its whole range and the range its children cover.
@@ -139,13 +168,23 @@ fn live_markdown(text: &str, reveal: Option<Range<usize>>, accent: Color, muted:
     let mut tables: Vec<Range<usize>> = Vec::new();
     // Code, where `[[` is only text.
     let mut code: Vec<Range<usize>> = Vec::new();
+    // The fenced block being read.
+    let mut block: Option<Block> = None;
     for (event, r) in Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES).into_offset_iter() {
         if !matches!(event, Event::End(_)) && let Some((_, start, end)) = open.last_mut() {
             start.get_or_insert(r.start);
             *end = (*end).max(r.end);
         }
         match event {
-            Event::Start(_) => open.push((r, None, 0)),
+            Event::Start(tag) => {
+                // Its language is the fence's first word: ```rust,ignore is Rust.
+                if let Tag::CodeBlock(CodeBlockKind::Fenced(info)) = tag { block = Some(Block { lang: info.split([' ', '\t', ',']).next().unwrap_or_default().into(), code: Vec::new() }) }
+                open.push((r, None, 0));
+            }
+            Event::Text(_) if let Some(b) = &mut block => match b.code.last_mut() {
+                Some(last) if last.end == r.start => last.end = r.end,
+                _ => b.code.push(r),
+            },
             Event::End(tag) => {
                 let Some((outer, start, end)) = open.pop() else { continue };
                 let inner = start.unwrap_or(outer.end)..end.max(start.unwrap_or(outer.end));
@@ -170,7 +209,15 @@ fn live_markdown(text: &str, reveal: Option<Range<usize>>, accent: Color, muted:
                     TagEnd::BlockQuote(_) => out.spans.push(Span::new(outer.start, outer.end).color(muted).italic()),
                     TagEnd::Item => out.spans.push(Span::new(outer.start, inner.start).color(accent)),
                     TagEnd::TableCell => cells.push(outer),
-                    TagEnd::CodeBlock => code.push(outer),
+                    TagEnd::CodeBlock => {
+                        if let Some(b) = block.take() {
+                            out.spans.push(Span::new(outer.start, outer.end).mono());
+                            // The fences themselves stay in sight, muted.
+                            out.spans.extend([outer.start..inner.start, inner.end..outer.end].into_iter().filter(|f| f.start < f.end).map(|f| Span::new(f.start, f.end).color(muted)));
+                            out.blocks.push(b);
+                        }
+                        code.push(outer);
+                    }
                     TagEnd::TableHead => out.spans.push(Span::new(outer.start, outer.end).bold()),
                     // Monospaced, so a table whose pipes line up in its source shows as columns.
                     TagEnd::Table => {
@@ -240,7 +287,12 @@ pub fn width(s: &Island) -> f32 {
     // Side padding, the 160 list, the gap, the card's padding, and room for its scrollbar.
     const CHROME: f32 = 2.0 * 16.0 + 160.0 + 12.0 + 2.0 * 14.0 + 8.0;
     let min = super::size(Tab::Notes).0;
-    let longest = s.notes.editor.text.lines().map(|l| crate::island::estimate_width(l, 14.0)).fold(0.0, f32::max);
+    let mut fenced = false;
+    let longest = s.notes.editor.text.lines().map(|l| {
+        if ["```", "~~~"].iter().any(|f| l.trim_start().starts_with(f)) { fenced = !fenced }
+        // A monospaced character is 0.6 of the font size wide.
+        if fenced { l.chars().count() as f32 * 0.6 * 14.0 } else { crate::island::estimate_width(l, 14.0) }
+    }).fold(0.0, f32::max);
     // The estimate runs short on bold, code, and markup, so leave 10% slack.
     (CHROME + 1.1 * longest).ceil().clamp(min, 760.0_f32.min(s.placement.max_w()).max(min))
 }
@@ -295,8 +347,12 @@ pub fn view(s: &Island) -> El {
     }
     let ed = &s.notes.editor;
     let preview = live_markdown(&ed.text, ed.focused.then(|| ed.anchor.min(ed.focus)..ed.anchor.max(ed.focus)), accent, muted, fg.alpha(0.1 * fg.a));
+    let theme = s.cfg.syntax(super::card(fg));
+    let mut spans = preview.spans;
+    // Last, so a quote around a block doesn't colour over it.
+    for block in &preview.blocks { spans.extend(code_colors(&ed.text, block, &theme)) }
     let editor = text_input(ed, s.cfg.font(14.0, 400.0).lh(20.0)).key("note-editor").label("Note").w_full()
-        .spans(preview.spans).strikes(preview.strikes.into_iter().map(|r| (r.start, r.end, None)))
+        .spans(spans).strikes(preview.strikes.into_iter().map(|r| (r.start, r.end, None)))
         .on_link(|s: &mut Island, id: &str, _: &mut Tx| match id.split_once(':') {
             Some(("box", at)) => if let Ok(at) = at.parse() { s.toggle_task(at) },
             Some(("link", name)) => s.follow_link(name),
@@ -328,7 +384,7 @@ pub fn view(s: &Island) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{live_markdown, note_heading};
+    use super::{code_colors, live_markdown, note_heading};
     use rune::Color;
     use crate::config::{Config, Store, Tab};
     use crate::island::Island;
@@ -341,6 +397,10 @@ mod tests {
         s.notes.editor = rune::TextEdit::new(&"word ".repeat(40));
         let wide = super::width(&s);
         assert!(wide > crate::tabs::size(Tab::Notes).0 && wide <= 760.0, "{wide}");
+        let line = "iii.lll(iii, lll, iii).lll(iii, lll, iii).lll(iii)";
+        let width = |s: &mut Island, text: String| { s.notes.editor = rune::TextEdit::new(&text); super::width(s) };
+        let (plain, code) = (width(&mut s, format!("```\n```\n{line}")), width(&mut s, format!("```\n{line}\n```")));
+        assert!(code > plain, "a monospaced line needs more room: {code} against {plain}");
     }
 
     #[test]
@@ -384,6 +444,37 @@ mod tests {
         assert_eq!(hidden(&p), ["`", "`", "[[", "]]"], "not the code's");
         let editing = live_markdown(note, Some(10..10), Color::WHITE, Color::WHITE, Color::WHITE);
         assert!(editing.links.is_empty() && hidden(&editing).is_empty(), "the edited line shows its source");
+    }
+
+    /// Each coloured piece of a note's code blocks, and its kind's colour from a theme that gives keywords,
+    /// strings, numbers and comments their own.
+    fn colored(note: &str) -> Vec<(&str, char)> {
+        use rune_kit::syntax::{Syntax, SyntaxTheme};
+        let mark = |n: u8| Color { r: n as f32, g: 0.0, b: 0.0, a: 1.0 };
+        let theme = [Syntax::Keyword, Syntax::String, Syntax::Number, Syntax::Comment].into_iter().zip(b"ksnc").fold(SyntaxTheme::neutral(true), |t, (kind, n)| t.with(kind, mark(*n)));
+        let p = live_markdown(note, None, Color::WHITE, Color::WHITE, Color::WHITE);
+        p.blocks.iter().flat_map(|b| code_colors(note, b, &theme)).filter_map(|s| Some((note[s.start as usize..s.end as usize].trim_end(), s.color.filter(|c| c.r > 1.0)?.r as u8 as char))).collect()
+    }
+
+    #[test]
+    fn a_fence_that_names_its_language_is_coloured() {
+        assert_eq!(colored("Größe 🎉\n```rust,ignore\nlet ü = \"ñ🎉\"; // größer\nlet n = 42;\n```\nlet it = 1"),
+            [("let", 'k'), ("\"ñ🎉\"", 's'), ("// größer", 'c'), ("let", 'k'), ("42", 'n')], "only inside the fence, on character boundaries");
+        assert_eq!(colored("~~~Python\nx = 1 # one\n~~~"), [("1", 'n'), ("# one", 'c')]);
+        for plain in ["```\nlet n = 42;\n```", "```text\nlet n = 42;\n```", "```klingon\nlet n = 42;\n```", "    let n = 42;", "`let n = 42`", "```rust", "```rust\n```"] { assert!(colored(plain).is_empty(), "{plain}") }
+    }
+
+    #[test]
+    fn a_quoted_block_is_coloured_as_one_code() {
+        assert_eq!(colored("> ```c\n> /* ä\n> b */ int x = 7;\n> ```").iter().map(|c| c.0).filter(|t| *t != "int").collect::<Vec<_>>(), ["/* ä", "b */", "7"], "a comment over two lines, without their >");
+        assert_eq!(colored("- ```rust\r\n  let a = 1;\r\n  let b = 2;\r\n  ```").iter().filter(|c| c.1 == 'n').map(|c| c.0).collect::<Vec<_>>(), ["1", "2"]);
+    }
+
+    #[test]
+    fn unfinished_code_is_safe_at_every_key() {
+        let note = "T\n> ```js\n> const s = `é${1}` /* ü\n```rust\nlet r = r#\"ß\n\"#; '\\u{1F389}' /* 🎉\n```\n```py\n\"\"\"ü\n";
+        for (end, _) in note.char_indices().chain([(note.len(), ' ')]) { colored(&note[..end]); }
+        assert_eq!(colored("```rust\nlet s = \"never closed")[0], ("let", 'k'), "coloured before the fence is closed");
     }
 
     #[test]
