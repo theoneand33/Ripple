@@ -383,14 +383,20 @@ fn island_spec() -> AppSpec<Island> {
             ("screen-text-qr", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::ScreenText;
-                s.screen_text.qr = Some("https://example.com/menu?table=4".into());
+                s.screen_text.qr = vec!["https://example.com/menu?table=4".into()];
                 s.screen_text.result = Some(Ok("Scan to see the menu".into()));
             }),
             ("screen-text-qr-only", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::ScreenText;
-                s.screen_text.qr = Some("WIFI:T:WPA;S:Cafe Guest;P:espresso;;".into());
+                s.screen_text.qr = vec!["WIFI:T:WPA;S:Cafe Guest;P:espresso;;".into()];
                 s.screen_text.result = Some(Ok(String::new()));
+            }),
+            ("screen-text-qr-many", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::ScreenText;
+                s.screen_text.qr = ["https://example.com/menu?table=4", "WIFI:T:WPA;S:Cafe Guest;P:espresso;;", "https://example.com/feedback"].map(Into::into).into();
+                s.screen_text.result = Some(Ok("Scan to see the menu\nFree Wi-Fi for guests".into()));
             }),
             ("screen-text-download", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText; s.screen_text.step = tabs::ScreenTextStep::Reading(true) }),
             ("pomodoro", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.left = 18.0 * 60.0 + 42.0; s.pomodoro.rounds = 2 }),
