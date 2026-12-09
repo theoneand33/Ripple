@@ -1726,6 +1726,18 @@ pub fn open_app(app: &str) {
     }
 }
 
+/// Opens a quick app, or brings its window forward when it has one open. Blocks; call it off the UI thread.
+pub fn open_quick_app(app: &QuickApp) {
+    if !(raisable(app) && crate::platform::raise_window(|classes| shows(app, classes))) { open_app(&app.launch) }
+}
+
+/// Arguments ask for something of their own, a page or a profile, so an entry with any always launches.
+fn raisable(app: &QuickApp) -> bool { classify(app.launch.trim()) == Target::App && !app.has_args() }
+
+/// Whether the window with these program or class names is the app's. Chrome gives a web app's
+/// window its own class too, but the first name is `crx_` and the app's id: that one isn't the browser.
+fn shows(app: &QuickApp, classes: &[String]) -> bool { !classes.iter().any(|c| c.starts_with("crx_")) && app.owns(classes) }
+
 #[derive(Debug, PartialEq, Eq)]
 enum Target { Url, Http, Https, App }
 
@@ -2042,6 +2054,20 @@ mod tests {
         assert_eq!(classify("python3.11"), Target::App);
         assert_eq!(classify("Spotify"), Target::App);
         assert_eq!(classify("Apple Music"), Target::App);
+    }
+
+    #[test]
+    fn a_quick_app_without_arguments_looks_for_its_open_window() {
+        let app = |name: &str, launch: &str| QuickApp { name: name.into(), launch: launch.into() };
+        assert!(raisable(&app("Firefox", "firefox")) && raisable(&app("Code", "\"/opt/my code/code\"")) && raisable(&app("Chrome", r"C:\Program Files\Google\Chrome\chrome.exe")));
+        assert!(!raisable(&app("Private", "firefox --private-window")) && !raisable(&app("Work", r"C:\Program Files\Code\Code.exe C:\work")), "arguments always launch");
+        assert!(!raisable(&app("Docs", "docs.google.com")) && !raisable(&app("Docs", "https://docs.google.com")), "links open as before");
+
+        let shows = |app: &QuickApp, classes: &[&str]| shows(app, &classes.iter().map(|c| c.to_string()).collect::<Vec<_>>());
+        let chrome = app("Google Chrome", "/usr/bin/google-chrome-stable");
+        assert!(shows(&chrome, &["google-chrome", "Google-chrome"]));
+        assert!(!shows(&chrome, &["crx_agimnkijcaahngcdmfeangaknmldooml", "Google-chrome"]), "a web app's window");
+        assert!(!shows(&chrome, &["Navigator", "firefox"]) && !shows(&chrome, &[]));
     }
 
     #[test]
