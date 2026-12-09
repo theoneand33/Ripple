@@ -1,10 +1,11 @@
 //! Screen Text: select part of the screen (`shot.rs`) and read the text in it (`ocr.rs`). The
 //! text is copied as soon as it is read. Each QR code in it (`qr.rs`) shows what it says, to copy
 //! or, for a web link, open. The screenshot shortcut takes a shot without reading it;
-//! either way the last shot can be copied or saved.
+//! either way the last shot can be marked up, copied or saved (`tabs/markup.rs`).
 
-use rune::{ClipboardContent, ClipboardImage, El, FileDialogOptions, FileDialogResult, Image, SurfaceFit, Tx, col, el, icon, row, text};
+use rune::{ClipboardImage, El, TextEdit, Tx, col, el, icon, row, text};
 
+use super::markup::{self, Shot};
 use super::{Scrolls, button, card, pill, tool};
 use crate::config::Tab;
 use crate::icons;
@@ -17,8 +18,10 @@ pub struct ScreenText {
     pub result: Option<Result<String, String>>,
     /// What each QR code in the part last read says.
     pub qr: Vec<String>,
-    /// The last screenshot, with its preview once loaded.
-    pub shot: Option<(ClipboardImage, Option<Image>)>,
+    /// The last screenshot. The text above is what was read in it, whatever is drawn on it since.
+    pub shot: Option<Shot>,
+    /// The label being typed on the shot.
+    pub label: TextEdit,
     /// What copying or saving the shot last did, or why it failed; it replaces "Copied".
     pub note: Option<Result<String, String>>,
 }
@@ -31,6 +34,11 @@ pub enum Step {
     Selecting,
     /// Reading the shot; `true` while the model first downloads.
     Reading(bool),
+}
+
+impl ScreenText {
+    /// A mark is being dragged on the shot.
+    pub fn held(&self) -> bool { self.shot.as_ref().is_some_and(Shot::held) }
 }
 
 impl Island {
@@ -62,7 +70,7 @@ impl Island {
             let (kept, reading) = (png.clone(), read.is_some());
             me.update(move |s, _| {
                 let preview = s.images.as_ref().map(|cache| cache.load(kept.clone()));
-                s.screen_text.shot = ClipboardImage::from_png(kept).map(|image| (image, preview));
+                s.screen_text.shot = ClipboardImage::from_png(kept).map(|image| Shot::new(image, preview));
                 s.screen_text.note = None;
                 s.screen_text.result = None;
                 s.screen_text.qr.clear();
@@ -93,28 +101,10 @@ impl Island {
     fn qr_open(&mut self, i: usize) {
         if let Some(url) = self.screen_text.qr.get(i).and_then(|says| crate::qr::link(says)) { crate::system::open_external(url) }
     }
-
-    fn screenshot_copy(&mut self, tx: &mut Tx) {
-        let Some((image, _)) = &self.screen_text.shot else { return };
-        tx.copy_rich(ClipboardContent::default().with_image(image.clone()));
-        self.screen_text.note = Some(Ok("Screenshot copied".into()));
-    }
-
-    fn screenshot_save(&mut self, tx: &mut Tx) {
-        let Some((image, _)) = &self.screen_text.shot else { return };
-        let png = image.png().to_vec();
-        let options = FileDialogOptions { title: "Save screenshot".into(), file_name: Some("Screenshot.png".into()), ..Default::default() }.filter("PNG image", &["png"]);
-        tx.save_file(options, move |s: &mut Island, picked: FileDialogResult, _| {
-            s.screen_text.note = match picked {
-                Ok(Some(path)) => Some(std::fs::write(&path, &png).map(|()| "Screenshot saved".into()).map_err(|e| format!("Couldn't save: {e}"))),
-                Ok(None) => return,
-                Err(e) => Some(Err(format!("Couldn't save: {e}"))),
-            };
-        });
-    }
 }
 
 pub fn view(s: &Island) -> El {
+    if let Some(shot) = markup::marking(s) { return markup::view(s, shot) }
     let fg = s.cfg.text();
     let muted = fg.alpha(0.55 * fg.a);
     let (message, body) = match &s.screen_text.result {
@@ -132,15 +122,14 @@ pub fn view(s: &Island) -> El {
     let found = matches!(&s.screen_text.result, Some(Ok(t)) if !t.is_empty());
     // A shot with no text read (the screenshot shortcut's) shows the shot itself; one being read shows progress.
     let preview = match (&s.screen_text.result, &s.screen_text.shot) {
-        (None, Some((image, pixels))) if !matches!(s.screen_text.step, Step::Reading(_)) => Some((image.size(), pixels.as_ref().filter(|p| p.is_ready() && p.error().is_none()))),
+        (None, Some(shot)) if !matches!(s.screen_text.step, Step::Reading(_)) => Some(shot),
         _ => None,
     };
     let mut shown = col().key("screen-text-body").w_full().grow(1.0).min_h(0.0).radius(s.cfg.radius(14.0)).fill(card(fg));
     shown = match preview {
-        Some(((w, h), pixels)) => {
-            let mut shot = el().key("screen-text-shot").role("img").label(format!("Screenshot, {w} × {h}")).w_full().h_full();
-            if let Some(p) = pixels { shot = shot.pixels_fit(p.pixels(), SurfaceFit::Fit) }
-            shown.px(10.0).py(10.0).child(shot)
+        Some(shot) => {
+            let (w, h) = shot.size();
+            shown.px(10.0).py(10.0).child(shot.picture(el().key("screen-text-shot").role("img").label(format!("Screenshot, {w} × {h}")).w_full().h_full()))
         }
         None => shown.child(col().key("screen-text-scroll").w_full().h_full().scrolls().scroll_edge_fade(12.0)
             .child(text(body).key("screen-text-result").font(s.cfg.font(14.0, if found { 500.0 } else { 400.0 }).lh(20.0))
@@ -162,7 +151,9 @@ pub fn view(s: &Island) -> El {
         .child(icon(&icons::SCAN_TEXT, 16.0).color(muted).a11y_hidden())
         .child(button(s, "screen-text-capture", label, idle).grow(1.0).on_press(Island::screen_text_capture));
     if s.screen_text.shot.is_some() {
+        // Not while it is read: the text is copied when that ends, blurred since or not.
         actions = actions
+            .child(tool(s, "markup-start", &icons::PENCIL, "Mark up screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).disabled(!idle).focusable(idle).opacity(if idle { 1.0 } else { 0.4 }).on_press(Island::markup_start))
             .child(tool(s, "screenshot-copy", &icons::COPY, "Copy screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).on_press_tx(Island::screenshot_copy))
             .child(tool(s, "screenshot-save", &icons::DOWNLOAD, "Save screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).on_press_tx(Island::screenshot_save));
     }
