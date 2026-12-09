@@ -317,6 +317,7 @@ fn island_spec() -> AppSpec<Island> {
                 s.mode = Mode::Large;
                 s.tab = Tab::Overview;
                 s.cfg.dashboard = [config::Widget::Clock, config::Widget::Panel(Tab::Controls)].map(config::Tile::new).into();
+                s.cfg.dashboard[1].h = 6;
                 s.controls.toggles = [Some(true), Some(true), Some(false), Some(false), Some(true), Some(false), Some(false)];
                 s.controls.brightness.built_in.displays = vec![brightness::Display::sample("Built-in display", 65)];
             }),
