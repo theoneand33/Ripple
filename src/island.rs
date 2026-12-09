@@ -416,13 +416,16 @@ pub struct Island {
     /// The pointer last moved over the open menu, or over the Island under its scrim.
     near_menu: bool,
     pub background: Option<Image>,
-    /// The Bluetooth devices connected.
+    /// The Bluetooth devices connected, those asleep since included.
     pub bluetooth: Vec<crate::bluetooth::Device>,
     bluetooth_low: crate::bluetooth::LowAlerts,
     /// The low battery alert's text: the device and its level.
     bluetooth_low_label: String,
-    /// The last Bluetooth poll found nothing connected; a disconnect needs two in a row.
-    bluetooth_missed: bool,
+    /// The last Bluetooth poll found nothing connected, among the devices that keep their link and
+    /// those that sleep; a disconnect needs two in a row.
+    bluetooth_missed: [bool; 2],
+    /// What the last Bluetooth alert says: connected, or disconnected.
+    bluetooth_joined: bool,
     /// The VPN's exit while one is up (`vpn::watch`).
     pub vpn: Option<crate::vpn::Exit>,
     pub camera: bool,
@@ -454,7 +457,7 @@ pub struct Island {
     /// Reminders waiting for the Island to show them.
     reminders: Reminders,
     /// The hour of rain or snow already alerted (Unix seconds).
-    rain_alerted: Option<i64>,
+    rain_alerted: std::collections::HashMap<String, i64>,
     /// Seconds until each break reminder (eye, hourly), counted only while no app is full screen.
     break_left: [Option<f64>; 2],
     /// The clock at the last count.
@@ -599,7 +602,8 @@ impl Island {
             bluetooth: Vec::new(),
             bluetooth_low: Default::default(),
             bluetooth_low_label: String::new(),
-            bluetooth_missed: false,
+            bluetooth_missed: [false; 2],
+            bluetooth_joined: false,
             vpn: None,
             camera: false,
             microphone: false,
@@ -618,7 +622,7 @@ impl Island {
             reminder_code: None,
             reminders: Reminders::default(),
             water_mark: None,
-            rain_alerted: None,
+            rain_alerted: Default::default(),
             break_left: [None; 2],
             break_tick: 0.0,
             capture_queue: Vec::new(),
@@ -841,7 +845,7 @@ impl Island {
         match alert {
             Alert::Charging | Alert::Battery => self.percent_label(),
             // It shows on connect and on disconnect.
-            Alert::Bluetooth => if self.bluetooth.is_empty() { "Disconnected" } else { "Connected" }.into(),
+            Alert::Bluetooth => if self.bluetooth_joined { "Connected" } else { "Disconnected" }.into(),
             Alert::BluetoothLow => self.bluetooth_low_label.clone(),
             // The country it exits from; the live activity after it shows the IP. Fits the alert's width.
             Alert::Vpn => match &self.vpn {
@@ -1348,11 +1352,7 @@ impl Island {
         }
         let size = self.screen().size;
         if old.display != self.cfg.display || Placement::of(&old, size) != Placement::of(&self.cfg, size) { self.place_window() }
-        if (old.location != self.cfg.location || old.weather_unit != self.cfg.weather_unit)
-            && let Some(kick) = &self.weather_kick
-        {
-            let _ = kick.send(());
-        }
+        if old.location != self.cfg.location { self.location_changed() } else if old.weather_unit != self.cfg.weather_unit { self.refresh_weather() }
         if old.bg_image != self.cfg.bg_image { self.load_background() }
         if old.hour12 != self.cfg.hour12 { self.set_clock() }
         if old.hide_from_capture != self.cfg.hide_from_capture && let Some(w) = self.passthrough.window() { platform::hide_from_capture(w, self.cfg.hide_from_capture) }
@@ -1373,6 +1373,20 @@ impl Island {
         if rune::is_headless() { return f(&mut self.cfg) }
         self.cfg = self.store.update(f);
         if let Some(settings) = &self.settings_app { settings.update(|s, _| s.refresh()) }
+    }
+
+    /// Another city's weather is asked for. The old one's goes at once, so nothing (the Overview,
+    /// the rain alert, the sun's themes) reads it as the new city's.
+    pub fn location_changed(&mut self) {
+        self.weather = Weather::default();
+        self.refresh_weather();
+    }
+
+    fn refresh_weather(&self) { if let Some(kick) = &self.weather_kick { let _ = kick.send(()); } }
+
+    /// Takes on `weather` fetched for `location`, unless another city was picked meanwhile. True when it changed.
+    fn set_weather(&mut self, location: &str, weather: Weather) -> bool {
+        self.cfg.location == location && self.weather != weather && { self.weather = weather; true }
     }
 
     fn load_background(&mut self) {
@@ -1503,8 +1517,8 @@ impl Island {
         // `rain_alerted` stays through a pause in the rain: `rain_due` lets only rain 3 hours away from it alert again.
         let Some((at, _)) = self.weather.precip else { return };
         if !self.cfg.rain_alerts || !self.may_remind() { return }
-        if !rain_due(at, crate::date::now_secs(), self.rain_alerted) { return }
-        self.rain_alerted = Some(at);
+        if !rain_due(at, crate::date::now_secs(), self.rain_alerted.get(&self.cfg.location).copied()) { return }
+        self.rain_alerted.insert(self.cfg.location.clone(), at);
         self.remind(self.precip_label(), now);
     }
 
@@ -1574,12 +1588,22 @@ impl Island {
     }
 
     /// The first device connecting and the last one leaving show an alert, and so does a device
-    /// whose battery runs low, in place of its "Connected".
-    pub fn set_bluetooth(&mut self, devices: Vec<crate::bluetooth::Device>, tx: &mut Tx) -> bool {
-        // A failed query reads as "nothing connected": one miss alone is not a disconnect.
-        let missed = std::mem::replace(&mut self.bluetooth_missed, devices.is_empty());
-        if devices.is_empty() && !missed { return false }
-        let turned = devices.is_empty() != self.bluetooth.is_empty();
+    /// whose battery runs low, in place of its "Connected". Devices that sleep count apart from the
+    /// rest, so a mouse on the desk doesn't hide a headset's alerts, and one asleep is still here.
+    pub fn set_bluetooth(&mut self, mut devices: Vec<crate::bluetooth::Device>, tx: &mut Tx) -> bool {
+        // Only one seen awake can have gone to sleep: a mouse in a drawer stays paired too.
+        devices.retain(|d| d.link != crate::bluetooth::Link::Asleep || self.bluetooth.iter().any(|b| b.address == d.address));
+        // The devices before, as they are known now: while a mouse is being paired, Windows doesn't say yet that it is one.
+        let before: Vec<_> = self.bluetooth.iter().map(|b| devices.iter().find(|d| d.address == b.address).unwrap_or(b).clone()).collect();
+        let mut turned = false;
+        // The steady ones last: when both change in one poll, the alert is theirs.
+        for sleeps in [true, false] {
+            let [was, is] = [&before, &devices].map(|list| list.iter().any(|d| d.sleeps() == sleeps));
+            let missed = std::mem::replace(&mut self.bluetooth_missed[usize::from(sleeps)], !is);
+            // A failed query reads as "nothing connected": one miss alone is not a disconnect.
+            if was && !is && !missed { devices.extend(before.iter().filter(|d| d.sleeps() == sleeps).cloned()) }
+            else if was != is { (turned, self.bluetooth_joined) = (true, is) }
+        }
         let changed = devices != self.bluetooth;
         self.bluetooth = devices;
         // Off forgets what was shown, so a device low when the alerts come back on alerts then.
@@ -2051,19 +2075,12 @@ impl Island {
         let (kick, kicked) = std::sync::mpsc::channel();
         self.weather_kick = Some(kick);
         let store = self.store.clone();
-        // The location the weather last came for.
-        let mut found = String::new();
         std::thread::spawn(move || loop {
             let cfg = store.get();
             // No location: clear the weather so no icon shows and no request is sent.
-            let w = if cfg.location.trim().is_empty() { Some(Weather::default()) } else { crate::net::weather(&cfg.location, cfg.weather_unit.id()) };
-            match w {
-                Some(w) => { found = cfg.location.clone(); me.update_if(move |s, _| s.weather != w && { s.weather = w; true }) }
-                // A new place not found: the sun times are the old place's, so the themes stop following them.
-                // A failed refresh for the same place keeps them.
-                None if cfg.location != found => me.update(|s, _| s.weather.sun = None),
-                None => {}
-            }
+            let w = if cfg.location.is_empty() { Some(Weather::default()) } else { crate::net::weather(&cfg.location, cfg.weather_unit.id()) };
+            // A failed refresh keeps the last weather, which is this city's: a new city starts with none.
+            if let Some(w) = w { me.update_if(move |s, _| s.set_weather(&cfg.location, w)) }
             if kicked.recv_timeout(std::time::Duration::from_secs(600)) == Err(std::sync::mpsc::RecvTimeoutError::Disconnected) { break }
         });
     }
@@ -2761,6 +2778,22 @@ mod tests {
     }
 
     #[test]
+    fn switching_city_drops_the_old_citys_weather_even_when_it_answers_late() {
+        let cfg = Config { location: "Paris".into(), locations: vec!["Paris".into(), "Tokyo".into()], ..Config::default() };
+        let mut s = Island::new(Store::memory(cfg), Vec::new());
+        let (kick, asked) = std::sync::mpsc::channel();
+        s.weather_kick = Some(kick);
+        let weather = |temp| Weather { temp: Some(temp), sun: Some((0, 1)), ..Weather::default() };
+        assert!(s.set_weather("Paris", weather(12)));
+        s.weather_pick("Paris");
+        assert!(s.weather == weather(12) && asked.try_recv().is_err(), "the city already shown");
+        s.weather_pick("Tokyo");
+        assert!(s.cfg.location == "Tokyo" && s.weather == Weather::default() && asked.try_recv().is_ok());
+        assert!(!s.set_weather("Paris", weather(13)) && s.weather == Weather::default(), "Paris answers after the switch");
+        assert!(s.set_weather("Tokyo", weather(9)) && s.weather == weather(9));
+    }
+
+    #[test]
     fn rain_alerts_come_once_within_the_hour_before() {
         assert!(!rain_due(10_000, 10_000 - 3601, None), "too early");
         assert!(rain_due(10_000, 10_000 - 3600, None));
@@ -3220,7 +3253,7 @@ mod tests {
     }
 
     fn headset(battery: Option<u8>) -> Vec<crate::bluetooth::Device> {
-        vec![crate::bluetooth::Device { address: "AA:BB:CC:DD:EE:FF".into(), name: "WH-1000XM4".into(), battery }]
+        vec![crate::bluetooth::Device { address: "AA:BB:CC:DD:EE:FF".into(), name: "WH-1000XM4".into(), battery, link: crate::bluetooth::Link::Steady }]
     }
 
     #[test]
@@ -3266,6 +3299,46 @@ mod tests {
         assert!(!s.set_bluetooth(Vec::new(), &mut tx));
         assert!(s.set_bluetooth(Vec::new(), &mut tx));
         assert_eq!((s.alert(), s.alert_label(Alert::Bluetooth).as_str()), (Some(Alert::Bluetooth), "Disconnected"));
+    }
+
+    #[test]
+    fn a_mouse_that_sleeps_and_wakes_shows_no_alert() {
+        use crate::bluetooth::{Device, Link};
+        let mouse = |link, battery| Device { address: "EB302F55D471".into(), name: "Mouse".into(), battery: Some(battery), link };
+        let mut s = island(Config::default());
+        let mut tx = Tx::default();
+        let mut now = 0.0;
+        // What one poll shows, the alert before it long gone.
+        let mut poll = |devices: Vec<Device>| {
+            now += 10.0;
+            s.poll(now, &mut tx);
+            s.set_bluetooth(devices, &mut tx);
+            s.alert().map(|a| s.alert_label(a))
+        };
+        let shown = |label: &str| Some(label.to_string());
+        assert_eq!(poll(vec![mouse(Link::Asleep, 60)]), None, "paired, but not used yet");
+        assert_eq!(poll(vec![mouse(Link::Steady, 60)]), shown("Connected"), "being paired");
+        for _ in 0..3 { assert_eq!(poll(vec![mouse(Link::Awake, 60)]), None, "known as a mouse since") }
+        assert_eq!(poll(vec![mouse(Link::Awake, 18)]), shown("Mouse 18%"));
+        for _ in 0..3 {
+            for link in [Link::Asleep, Link::Asleep, Link::Asleep, Link::Awake] { assert_eq!(poll(vec![mouse(link, 18)]), None, "{link:?}") }
+        }
+        // A headset comes and goes beside it, whether the mouse is asleep or awake.
+        for link in [Link::Asleep, Link::Awake] {
+            assert_eq!(poll([headset(None), vec![mouse(link, 18)]].concat()), shown("Connected"), "{link:?}");
+            assert_eq!(poll(vec![mouse(link, 18)]), None, "one miss");
+            assert_eq!(poll(vec![mouse(link, 18)]), shown("Disconnected"), "{link:?}");
+        }
+        // Unpaired, or Bluetooth turned off, then back.
+        assert_eq!(poll(Vec::new()), None, "one miss");
+        assert_eq!(poll(Vec::new()), shown("Disconnected"));
+        assert_eq!(poll(vec![mouse(Link::Asleep, 18)]), None, "paired again, still asleep");
+        assert_eq!(poll(vec![mouse(Link::Awake, 18)]), shown("Connected"), "and its 18% was already shown");
+        // Both change in one poll: the alert is the headset's.
+        assert_eq!(poll(Vec::new()), None, "one miss");
+        assert_eq!(poll(headset(None)), shown("Connected"), "as the mouse leaves");
+        assert_eq!(poll(Vec::new()), None, "one miss");
+        assert_eq!(poll(vec![mouse(Link::Awake, 18)]), shown("Disconnected"), "as the mouse connects");
     }
 
     #[test]
