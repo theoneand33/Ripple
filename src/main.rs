@@ -47,6 +47,7 @@ mod system;
 mod t3;
 mod task;
 mod tabs;
+mod track;
 mod url;
 mod vpn;
 #[cfg(test)]
@@ -588,6 +589,12 @@ fn island_spec() -> AppSpec<Island> {
                 s.cfg.shelf = ["/home/me/Report final.pdf", "/home/me/Photos", "/home/me/notes.txt"].map(Into::into).into();
                 s.shelf.sync.unsynced = vec!["/home/me/Photos".into()];
             }),
+            ("shelf-tracked", |s| {
+                s.mode = Mode::Large; s.tab = Tab::Shelf;
+                (s.cfg.nextcloud.url, s.cfg.nextcloud.user) = ("https://cloud.example".into(), "me".into());
+                s.cfg.shelf = ["/home/me/Downloads/Boarding pass.pdf", "/home/me/Report final.pdf"].map(Into::into).into();
+                s.cfg.shelf_tracked = vec!["/home/me/Downloads/Boarding pass.pdf".into()];
+            }),
             ("shelf-menu", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Shelf;
@@ -816,6 +823,12 @@ fn settings_spec() -> AppSpec<Settings> {
             ("panel-pomodoro", |s| s.page = Page::Tab(Tab::Pomodoro)),
             ("panel-pomodoro-long-break", |s| { s.page = Page::Tab(Tab::Pomodoro); s.cfg.pomodoro_long_break = 15 }),
             ("panel-limits", |s| s.page = Page::Tab(Tab::Limits)),
+            ("panel-shelf", |s| s.page = Page::Tab(Tab::Shelf)),
+            ("panel-shelf-folders", |s| {
+                s.page = Page::Tab(Tab::Shelf);
+                s.cfg.shelf_folders = ["/home/me/Downloads", "/run/media/me/Camera/DCIM/100CANON"].map(Into::into).into();
+                s.away = vec!["/run/media/me/Camera/DCIM/100CANON".into()];
+            }),
             ("panel-tasks", |s| s.page = Page::Tab(Tab::Tasks)),
         ],
         ..AppSpec::new("Ripple Settings", (720.0, 720.0), || unreachable!("state comes from WindowSpec::state"), settings::view)

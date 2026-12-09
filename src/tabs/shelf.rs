@@ -1,7 +1,8 @@
 //! Shelf: files dropped on the Island, kept until they are dragged out or removed. A right-click
 //! on a file opens its menu: open, show in folder, rename, convert, compress to .zip, extract a
 //! .zip. A press selects a file (Shift or Ctrl/⌘ adds to the selection) to put in a new folder
-//! or convert together.
+//! or convert together. Files new in a tracked folder join by themselves; only what the user does
+//! to one here touches it.
 
 use std::fs::File;
 use std::io;
@@ -16,11 +17,15 @@ use crate::convert::{self, Format};
 use crate::icons;
 use crate::island::{Island, Mode};
 use crate::system;
+use crate::track::{Report, Tracker};
 
 /// The `open_select` name while a file's menu is open: its menu hangs outside the Island.
 const MENU: &str = "shelf";
 /// The same, while the menu's Convert To submenu is open too.
 pub const CONVERT: &str = "shelf-convert";
+/// The most files from tracked folders the Shelf keeps: it is one row of tiles, and nobody clears
+/// what came by itself. The oldest leave the Shelf, never their folder.
+pub const TRACKED: usize = 100;
 
 #[derive(Default)]
 pub struct Shelf {
@@ -43,6 +48,55 @@ pub struct Shelf {
     pub jobs: usize,
     /// The files selected, in the order picked; some may have left the Shelf since (`selection`).
     pub selected: Vec<PathBuf>,
+    pub tracker: Tracker,
+    /// Tracked folders that can't be read now: unplugged, deleted, or not allowed.
+    pub away: Vec<PathBuf>,
+}
+
+impl Island {
+    /// Tracks the folders chosen in Settings, or none while the Shelf is hidden.
+    pub fn shelf_track(&mut self) {
+        let Some(me) = self.me.clone() else { return };
+        let on = !self.cfg.hidden_tabs.contains(&Tab::Shelf);
+        let folders: &[PathBuf] = if on { &self.cfg.shelf_folders } else { &[] };
+        self.shelf.tracker.set(folders, move |r| me.update(move |s, _| s.shelf_found(r)));
+        self.shelf.away.retain(|f| folders.contains(f));
+        self.tell_away();
+    }
+
+    /// Settings says which folders can't be read.
+    fn tell_away(&self) {
+        if let Some(settings) = &self.settings_app { let away = self.shelf.away.clone(); settings.update(move |s, _| s.away = away) }
+    }
+
+    /// Puts what a tracked folder's look found on the Shelf, newest first. Nothing syncs: these
+    /// files stay off Nextcloud.
+    pub fn shelf_found(&mut self, report: Report) {
+        // Untracked, or the Shelf hidden, while it looked.
+        if !self.cfg.shelf_folders.contains(&report.folder) || self.cfg.hidden_tabs.contains(&Tab::Shelf) { return }
+        self.shelf.away.retain(|f| *f != report.folder);
+        if !report.readable { self.shelf.away.push(report.folder) }
+        self.tell_away();
+        let undo = match &self.undo { Some(Undo::Shelf(files)) => files.clone(), _ => Vec::new() };
+        // A renamed file takes its old name's place, if it is still here because it was tracked.
+        let found: Vec<_> = report.found.into_iter().filter(|f| !self.cfg.shelf.contains(&f.path)
+            && f.was.as_ref().is_none_or(|was| self.cfg.shelf.contains(was) && self.cfg.shelf_tracked.contains(was))).collect();
+        if found.is_empty() { return }
+        // A job's result is tracked if its source was, even one that left the Shelf meanwhile.
+        let idle = self.shelf.jobs == 0;
+        self.save(|c| {
+            for f in found {
+                match f.was.and_then(|was| c.shelf.iter().position(|p| *p == was)) {
+                    Some(i) => c.shelf[i] = f.path.clone(),
+                    None => c.shelf.insert(0, f.path.clone()),
+                }
+                if !c.shelf_tracked.contains(&f.path) { c.shelf_tracked.push(f.path) }
+            }
+            if idle { c.shelf_tracked.retain(|f| c.shelf.contains(f) || undo.contains(f)) }
+            let mut kept = 0;
+            c.shelf.retain(|f| !c.shelf_tracked.contains(f) || { kept += 1; kept <= TRACKED });
+        });
+    }
 }
 
 /// The selected files still on the Shelf, in the Shelf's order.
@@ -80,7 +134,7 @@ fn new_folder(s: &mut Island, files: Vec<PathBuf>) {
     if s.shelf.sync.running { s.shelf.status = "Wait for the Nextcloud sync to finish".into(); return }
     s.shelf.selected.clear();
     let moved = files.clone();
-    job(s, "Making the folder…", files, move || group(&moved));
+    job(s, "Making the folder…", files, true, move || group(&moved));
 }
 
 fn close_menu(s: &mut Island) {
@@ -89,9 +143,9 @@ fn close_menu(s: &mut Island) {
 }
 
 /// Puts `new` where the first of `old` is on the Shelf and takes the rest of `old` off, or puts
-/// `new` on top when none of `old` is there.
-fn shelve(s: &mut Island, old: &[PathBuf], new: PathBuf) {
-    s.shelf_put(&[new.clone()], |shelf| {
+/// `new` on top when none of `old` is there. `from` are the Shelf files `new` was made from.
+fn shelve(s: &mut Island, from: &[PathBuf], old: &[PathBuf], new: PathBuf) {
+    s.shelf_put(&[new.clone()], from, |shelf| {
         shelf.retain(|f| *f != new);
         let at = shelf.iter().position(|f| old.contains(f)).unwrap_or(0);
         shelf.retain(|f| !old.contains(f));
@@ -99,16 +153,16 @@ fn shelve(s: &mut Island, old: &[PathBuf], new: PathBuf) {
     });
 }
 
-/// Runs a blocking file job off the UI thread; its result takes the place of `replaces` on the
-/// Shelf, or goes on top.
-fn job(s: &mut Island, busy: &str, replaces: Vec<PathBuf>, work: impl FnOnce() -> io::Result<PathBuf> + Send + 'static) {
+/// Runs a blocking file job off the UI thread on the Shelf files `from`; its result takes their
+/// place on the Shelf when it `replaces` them, or goes on top.
+fn job(s: &mut Island, busy: &str, from: Vec<PathBuf>, replaces: bool, work: impl FnOnce() -> io::Result<PathBuf> + Send + 'static) {
     let Some(me) = s.me.clone() else { return };
     s.shelf.status = busy.into();
     s.shelf.jobs += 1;
     me.spawn(work, move |s, out| {
         s.shelf.jobs -= 1;
         match out {
-            Ok(path) => { s.shelf.status.clear(); shelve(s, &replaces, path) }
+            Ok(path) => { s.shelf.status.clear(); shelve(s, &from, if replaces { &from } else { &[] }, path) }
             Err(e) => s.shelf.status = e.to_string(),
         }
     });
@@ -120,27 +174,31 @@ fn convert_files(s: &mut Island, files: Vec<PathBuf>, format: &'static Format) {
     s.shelf.failed.clear();
     if let [file] = files.as_slice() {
         let file = file.clone();
-        return job(s, "Converting…", Vec::new(), move || convert_to(&file, format));
+        return job(s, "Converting…", files, false, move || convert_to(&file, format));
     }
     let Some(me) = s.me.clone() else { return };
     s.shelf.status = format!("Converting {} files…", files.len());
     s.shelf.jobs += 1;
-    me.spawn(move || convert_each(&files, format), |s, (made, failed)| {
+    let tracker = s.shelf.tracker.clone();
+    me.spawn(move || convert_each(&files, format, &tracker), |s, (made, failed)| {
         s.shelf.jobs -= 1;
         s.shelf.status.clear();
         s.shelf.failed.extend(failed);
-        if !made.is_empty() {
-            s.shelf_put(&made, |shelf| { shelf.retain(|f| !made.contains(f)); shelf.splice(0..0, made.iter().cloned()); });
-        }
+        shelve_made(s, made);
     });
 }
 
-/// The files made, and the name of each that failed with why.
-fn convert_each(files: &[PathBuf], format: &Format) -> (Vec<PathBuf>, Vec<(String, String)>) {
+/// Puts each file made on top of the Shelf in this order. Each with its own source: only those made
+/// from a tracked file are tracked too.
+fn shelve_made(s: &mut Island, made: Vec<(PathBuf, PathBuf)>) { for (from, new) in made.into_iter().rev() { shelve(s, &[from], &[], new) } }
+
+/// Each file's source and the file made, and the name of each that failed with why. `tracker` hears
+/// of each one at once: in a tracked folder, it would find the first as new before the last is made.
+fn convert_each(files: &[PathBuf], format: &Format, tracker: &Tracker) -> (Vec<(PathBuf, PathBuf)>, Vec<(String, String)>) {
     let (mut made, mut failed) = (Vec::new(), Vec::new());
     for file in files {
         match convert_to(file, format) {
-            Ok(out) => made.push(out),
+            Ok(out) => { tracker.taken(std::slice::from_ref(&out)); made.push((file.clone(), out)) }
             Err(e) => failed.push((file_name(file), e.to_string())),
         }
     }
@@ -158,7 +216,7 @@ fn paste(_: &mut Island, tx: &mut Tx) {
             None if !content.text().is_empty() => ("Pasted text", ".txt", content.text().as_bytes().to_vec()),
             None => { s.shelf.status = "The clipboard is empty".into(); return }
         };
-        job(s, "Pasting…", Vec::new(), move || save_new(&dir, stem, ext, &bytes));
+        job(s, "Pasting…", Vec::new(), false, move || save_new(&dir, stem, ext, &bytes));
     });
 }
 
@@ -184,7 +242,7 @@ fn finish_rename(s: &mut Island, _: &mut Tx) {
     let Some(path) = s.shelf.renaming.take() else { return };
     match rename(&path, s.shelf.name.text.trim()) {
         Ok(new) if new == path => {}
-        Ok(new) => { s.shelf.status.clear(); shelve(s, &[path], new) }
+        Ok(new) => { s.shelf.status.clear(); let old = [path]; shelve(s, &old, &old, new) }
         Err(e) => s.shelf.status = e.to_string(),
     }
 }
@@ -367,9 +425,9 @@ fn menu(s: &Island, path: &Path, tile: El, layer: &mut Vec<El>) -> El {
         let show = |s: &mut Island, open: bool| if matches!(s.open_select, Some(MENU | CONVERT)) { s.open_select = Some(if open { CONVERT } else { MENU }) };
         m = m.item(MenuItem::new(if several { "Convert Selection To" } else { "Convert To" }).submenu(formats, s.open_select == Some(CONVERT)).on_submenu(show).on_select(move |s: &mut Island| show(s, true)));
     }
-    m = m.item(MenuItem::new("Compress").on_select_tx(act(|s, p, _| job(s, "Compressing…", Vec::new(), move || compress(&p)))));
+    m = m.item(MenuItem::new("Compress").on_select_tx(act(|s, p, _| job(s, "Compressing…", vec![p.clone()], false, move || compress(&p)))));
     if is_zip(path) {
-        m = m.item(MenuItem::new("Extract Here").on_select_tx(act(|s, p, _| job(s, "Extracting…", Vec::new(), move || extract(&p)))));
+        m = m.item(MenuItem::new("Extract Here").on_select_tx(act(|s, p, _| job(s, "Extracting…", vec![p.clone()], false, move || extract(&p)))));
     }
     let label = if several { "New Folder with Selection" } else { "New Folder with File" };
     m = m.item(MenuItem::new(label).on_select_tx(act(|s, p, _| {
@@ -389,9 +447,11 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
     let mut header = row().key("shelf-header").w_full().h(28.0).gap(8.0).center_y()
         .child(text("Shelf").font(s.cfg.font(17.0, 700.0)).color(fg))
         .child(icon(&icons::INBOX, 16.0).color(muted).a11y_hidden());
-    // Shelf files the last sync left off Nextcloud: each tile says so, and this says why.
-    let unsynced = |f: &PathBuf| s.cfg.nextcloud.enabled() && s.shelf.sync.unsynced.contains(f);
-    let why = if s.cfg.shelf.iter().any(unsynced) { "Folders and missing files don't sync" } else { "" };
+    // Shelf files kept off Nextcloud: each tile says so, and this says why.
+    let tracked = |f: &PathBuf| s.cfg.nextcloud.enabled() && s.cfg.shelf_tracked.contains(f);
+    let left = |f: &PathBuf| s.cfg.nextcloud.enabled() && s.shelf.sync.unsynced.contains(f);
+    let unsynced = |f: &PathBuf| tracked(f) || left(f);
+    let why = if s.cfg.shelf.iter().any(left) { "Folders and missing files don't sync" } else if s.cfg.shelf.iter().any(tracked) { "Files from tracked folders don't sync" } else { "" };
     let status = if s.shelf.status.is_empty() { s.shelf.sync.error.as_deref().unwrap_or(why) } else { &s.shelf.status };
     if !status.is_empty() {
         header = header.child(text(status).font(s.cfg.font(12.0, 400.0)).color(muted).shrink().min_w(0.0).max_lines(1));
@@ -539,6 +599,64 @@ mod tests {
     }
 
     #[test]
+    fn tracked_files_join_once_stay_off_nextcloud_and_follow_a_rename() {
+        use crate::config::{Config, Store};
+        use crate::track::Found;
+        let dir = PathBuf::from("/dl");
+        let at = |n: &str| PathBuf::from(format!("/dl/{n}"));
+        let mut s = Island::new(Store::memory(Config { shelf: vec![at("mine")], shelf_folders: vec![dir.clone()], ..Config::default() }), Vec::new());
+        let report = |found: &[(&str, Option<&str>)]| Report { folder: dir.clone(), readable: true, found: found.iter().map(|(p, was)| Found { path: at(p), was: was.map(at) }).collect() };
+        s.shelf_found(report(&[("a", None), ("b", None), ("mine", None)]));
+        assert_eq!(s.cfg.shelf, [at("b"), at("a"), at("mine")], "newest first; one already there stays put");
+        assert_eq!(s.cfg.shelf_tracked, [at("a"), at("b")], "and stays the user's");
+
+        s.shelf_found(report(&[("a2", Some("a")), ("old2", Some("old")), ("mine2", Some("mine"))]));
+        assert_eq!(s.cfg.shelf, [at("b"), at("a2"), at("mine")], "only a tracked file on the Shelf is followed to its new name");
+
+        // What Ripple makes from a tracked file would carry its contents to Nextcloud.
+        shelve(&mut s, &[at("a2")], &[], at("a2.zip"));
+        shelve(&mut s, &[at("b")], &[at("b")], at("b2"));
+        shelve(&mut s, &[at("mine")], &[], at("mine.zip"));
+        assert_eq!(s.cfg.shelf, [at("mine.zip"), at("a2.zip"), at("b2"), at("a2"), at("mine")]);
+        let tracked = |s: &Island| s.cfg.shelf.iter().filter(|f| s.cfg.shelf_tracked.contains(f)).cloned().collect::<Vec<_>>();
+        assert_eq!(tracked(&s), [at("a2.zip"), at("b2"), at("a2")]);
+        assert_eq!(s.shelf_syncs(), [at("mine.zip"), at("mine")]);
+
+        // Converted together, each copy follows its own source.
+        let mut both = Island::new(Store::memory(s.cfg.clone()), Vec::new());
+        shelve_made(&mut both, vec![(at("a2"), at("a2.png")), (at("mine"), at("mine.png"))]);
+        assert_eq!(both.cfg.shelf[..2], [at("a2.png"), at("mine.png")]);
+        assert_eq!(both.shelf_syncs(), [at("mine.png"), at("mine.zip"), at("mine")]);
+
+        // Cleared and undone, they are still tracked files; dropped by hand, the file is the user's.
+        let gone = std::mem::take(&mut s.cfg.shelf);
+        s.undo = Some(Undo::Shelf(gone));
+        s.shelf_found(report(&[("c", None)]));
+        s.undo();
+        assert_eq!(tracked(&s), [at("c"), at("a2.zip"), at("b2"), at("a2")]);
+        s.cfg.shelf.retain(|f| *f != at("c"));
+        s.drop_files(&[at("c"), at("a2")], &mut Tx::default());
+        assert_eq!(tracked(&s), [at("a2"), at("a2.zip"), at("b2")], "one already there keeps its mark: a drag that came back is no drop by hand");
+
+        // Taken off while it converts, with another file found meanwhile: the copy still counts as tracked.
+        s.shelf.jobs = 1;
+        s.cfg.shelf.retain(|f| *f != at("b2"));
+        s.shelf_found(report(&[("d", None)]));
+        shelve(&mut s, &[at("b2")], &[], at("b2.mp3"));
+        s.shelf.jobs = 0;
+        assert!(!s.shelf_syncs().contains(&at("b2.mp3")));
+
+        let many: Vec<String> = (0..TRACKED + 5).map(|i| format!("n{i}")).collect();
+        s.shelf_found(report(&many.iter().map(|n| (n.as_str(), None)).collect::<Vec<_>>()));
+        assert_eq!((tracked(&s).len(), s.cfg.shelf[0].clone()), (TRACKED, at(&format!("n{}", TRACKED + 4))));
+        assert!([at("mine"), at("c"), at("mine.zip")].iter().all(|f| s.cfg.shelf.contains(f)), "the user's own files never leave for them");
+
+        s.cfg.shelf_folders.clear();
+        s.shelf_found(report(&[("late", None)]));
+        assert!(!s.cfg.shelf.contains(&at("late")), "untracked while it looked");
+    }
+
+    #[test]
     fn a_move_to_another_drive_copies_then_deletes() {
         let dir = std::env::temp_dir().join(format!("ripple-shelf-move-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -588,9 +706,34 @@ mod tests {
 
         // One bad file among good ones is named, and the ones after it are still converted.
         std::fs::copy(&src, dir.join("last.png")).unwrap();
-        let (made, failed) = convert_each(&[src, dir.join("bad.png"), dir.join("last.png")], jpeg);
-        assert_eq!(made, [dir.join("My.photo 3.jpg"), dir.join("last.jpg")]);
+        let (made, failed) = convert_each(&[src.clone(), dir.join("bad.png"), dir.join("last.png")], jpeg, &Tracker::default());
+        assert_eq!(made, [(src, dir.join("My.photo 3.jpg")), (dir.join("last.png"), dir.join("last.jpg"))]);
         assert!(matches!(failed.as_slice(), [(name, why)] if name == "bad.png" && !why.is_empty()), "{failed:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_batch_converted_in_a_tracked_folder_is_not_found_as_new() {
+        let dir = std::env::temp_dir().join(format!("ripple-batch-tracked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("photo.png");
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/icons/icon.png"), &src).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tracker = Tracker::default();
+        tracker.set(std::slice::from_ref(&dir), move |r: Report| { let _ = tx.send(r.found); });
+        // New files are written until the watcher finds one: it has had its first look by then.
+        let found = |name: &str| -> Vec<PathBuf> {
+            (0..40).find_map(|i| { std::fs::write(dir.join(format!("{name}{i}")), "x").unwrap(); rx.recv_timeout(std::time::Duration::from_millis(500)).ok() }).unwrap().into_iter().map(|f| f.path).collect()
+        };
+        found("before");
+        let jpeg = convert::targets(&src).find(|f| f.label == "JPEG").unwrap();
+        let (made, _) = convert_each(std::slice::from_ref(&src), jpeg, &tracker);
+        // Settled for longer than what is written after it.
+        let mut after = Vec::new();
+        while !after.iter().any(|f: &PathBuf| f.file_name().is_some_and(|n| n.to_string_lossy().starts_with("after"))) { after.extend(found("after")) }
+        assert!(!after.contains(&made[0].1), "{after:?}");
+        tracker.set(&[], |_: Report| {});
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

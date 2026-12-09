@@ -48,7 +48,7 @@ pub use habits::Habits;
 pub use limits::Limits;
 pub use markup::{Shot, size as markup_size};
 pub use notes::{Notes, width as notes_width};
-pub use shelf::{CONVERT as SHELF_CONVERT, Shelf};
+pub use shelf::{CONVERT as SHELF_CONVERT, Shelf, TRACKED as SHELF_TRACKED};
 pub use pomodoro::{Clock, Lengths as PomodoroLengths, Phase as PomodoroPhase, Pomodoro, bubble as pomodoro_bubble, live as pomodoro_live};
 pub use search::Finder;
 pub use stocks::Stocks;
@@ -256,6 +256,7 @@ pub fn reloaded(s: &mut Island, old: &Config) {
         (s.stocks.portfolio, s.stocks.generation, s.stocks.reload_in) = (None, s.stocks.generation + 1, Some(2));
     }
     s.pomodoro.set_lengths(PomodoroLengths::of(&s.cfg));
+    if old.shelf_folders != s.cfg.shelf_folders || old.hidden_tabs != s.cfg.hidden_tabs { s.shelf_track() }
     if old.github_user != s.cfg.github_user || old.leetcode_user != s.cfg.leetcode_user { s.contributions.reload_in = Some(2) }
 }
 
