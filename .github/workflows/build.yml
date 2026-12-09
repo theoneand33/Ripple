@@ -135,6 +135,9 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           Compress-Archive -Path target/${{ matrix.target }}/release/ripple.exe -DestinationPath "out/Ripple-${{ matrix.os-label }}-v${{ steps.pkg.outputs.version }}.zip"
+          # Inno Setup comes with the runner image.
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=${{ steps.pkg.outputs.version }}" "/DExe=target\${{ matrix.target }}\release\ripple.exe" /Oout "/FRipple-${{ matrix.os-label }}-Setup-v${{ steps.pkg.outputs.version }}" assets\windows-setup.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
 
       - name: Package (Linux AppImage and tarball)
         if: matrix.platform == 'linux'
@@ -185,6 +188,33 @@ jobs:
           if ($p.HasExited) { throw "Ripple exited with code $($p.ExitCode)" }
           Stop-Process $p
 
+      # Install, start from the Start menu, update while it runs, then uninstall while it runs.
+      - name: Smoke run (Windows setup)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-Item out/Ripple-*-Setup-*.exe).FullName
+          $app = "$env:LOCALAPPDATA\Programs\Ripple"
+          $shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Ripple.lnk"
+          function Invoke-Silently($exe) {
+            $p = Start-Process $exe '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER' -PassThru
+            if (-not $p.WaitForExit(120000)) { throw "$exe did not finish" }
+            if ($p.ExitCode -ne 0) { throw "$exe exited with code $($p.ExitCode)" }
+          }
+          function Start-FromMenu {
+            Start-Process $shortcut
+            Start-Sleep 5
+            if (-not (Get-Process ripple -ErrorAction SilentlyContinue | Where-Object Path -eq "$app\ripple.exe")) { throw "The Start menu shortcut did not start Ripple" }
+          }
+          Invoke-Silently $setup
+          Start-FromMenu
+          Invoke-Silently $setup
+          Start-FromMenu
+          Invoke-Silently "$app\unins000.exe"
+          # The uninstaller finishes from a copy of itself, so its files can outlast it briefly.
+          for ($i = 0; $i -lt 30 -and ((Test-Path $app) -or (Test-Path $shortcut)); $i++) { Start-Sleep 1 }
+          if ((Test-Path $app) -or (Test-Path $shortcut)) { throw "Uninstalling left files behind" }
+
       - name: Smoke run (Linux)
         if: matrix.platform == 'linux'
         run: |
@@ -203,6 +233,7 @@ jobs:
           path: |
             out/*.dmg
             out/*.zip
+            out/*.exe
             out/*.tar.gz
             out/*.AppImage
           if-no-files-found: error

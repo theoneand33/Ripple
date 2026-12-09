@@ -333,27 +333,34 @@ pub fn focused_names() -> Vec<String> {
     { crate::mac::frontmost_names() }
 }
 
+/// A process's exe, where it lets itself be asked.
+#[cfg(windows)]
+pub fn exe_path(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    // SAFETY: a sized buffer with its length; a process we may not open only makes the calls fail.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() { return None }
+        let (mut buf, mut len) = ([0u16; 1024], 1024u32);
+        let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(process);
+        read.then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
 /// The window's exe name without `.exe`, and its title.
 #[cfg(windows)]
 pub fn window_names(hwnd: isize) -> Vec<String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND};
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows_sys::Win32::Foundation::HWND;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowTextW, GetWindowThreadProcessId};
     let hwnd = hwnd as HWND;
     let mut names = Vec::new();
-    // SAFETY: sized buffers with their lengths; a stale window or a process we may not open only makes the calls fail.
+    // SAFETY: a sized buffer with its length; a stale window only makes the calls fail.
     unsafe {
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd, &mut pid);
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if !process.is_null() {
-            let (mut buf, mut len) = ([0u16; 1024], 1024u32);
-            if QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0 {
-                let path = String::from_utf16_lossy(&buf[..len as usize]);
-                if let Some(stem) = std::path::Path::new(&path).file_stem() { names.push(stem.to_string_lossy().into_owned()) }
-            }
-            CloseHandle(process);
-        }
+        names.extend(exe_path(pid).and_then(|p| Some(std::path::Path::new(&p).file_stem()?.to_string_lossy().into_owned())));
         let mut title = [0u16; 512];
         let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
         if n > 0 { names.push(String::from_utf16_lossy(&title[..n as usize])) }
