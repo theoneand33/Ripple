@@ -12,10 +12,16 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/settings.rs` | The Settings window. Each change saves at once |
 | `src/config.rs` | Every user setting (one JSON value in `prefs.json`), the `Tab` list, themes, AI providers |
 | `src/system.rs` | OS queries: now playing, battery, camera, mic, launching apps |
+| `src/audio.rs` | Each app's volume and the output device, per OS |
 | `src/bluetooth.rs` | Bluetooth devices connected now, their battery levels, and when a low one alerts |
-| `src/net.rs` | Weather, the AI assistant stream, images by URL |
+| `src/brightness.rs` | The brightness of each display that can be set: built-in panels, and external monitors over DDC |
+| `src/desktop.rs` | The desktop's dark theme, Night Light and Do Not Disturb, per OS and desktop |
+| `src/net.rs` | Weather, the AI provider's chat completions stream, images by URL |
+| `src/ai.rs` | One streamed answer from the AI provider set in Settings, for the AI Assistant and Translate |
 | `src/stocks.rs` | Stock quotes (Yahoo Finance) and the Sure portfolio |
+| `src/transfer.rs` | Phone transfer: the HTTP server for one transfer with a phone on the local network, and what it refuses. `tabs/phone.rs` starts, shows and ends it |
 | `src/convert.rs` | File conversion for the Shelf: images in Rust, audio and video through `ffmpeg` |
+| `src/track.rs` | Tracked folders: finds files new in a folder once they are fully written, one thread per folder. Read-only |
 | `src/downloads.rs` | Download progress from each OS, shown as a live activity |
 | `src/vpn.rs` | VPN tunnels up now, and the exit IP and country (the user's lookup URL, else ipinfo.io), shown as an alert and a live activity |
 | `src/games.rs` | Match found: known games asking for attention (Windows shell hook, X11/XWayland), League's ready check |
@@ -29,13 +35,19 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/limits.rs` | AI Limits: each coding agent's saved sign-in and plan usage |
 | `src/plugins.rs` | Lua plugins: the plugins folder, `ui.*` nodes, `--test-plugin` |
 | `src/t3.rs` | T3 Code client (HTTP, `/ws` RPC, `/mcp` sign-in) |
+| `src/screentime.rs` | Screen Time's counting and its own file: seconds per app per day, from readings of the app in front |
+| `src/presence.rs` | Whether someone is at the computer: idle time and the lock, per OS |
 | `src/shot.rs` | Screen capture: the part of the screen the user selects, as a PNG, per OS |
+| `src/markup.rs` | Marks drawn into a screenshot's pixels: arrows, boxes, labels, and blurs that keep nothing of what they cover. `tabs/markup.rs` is the tools |
 | `src/ocr.rs` | Text in an image: PP-OCRv6 models, downloaded on first use and run in pure Rust |
 | `src/portal.rs` | xdg-desktop-portal's Screenshot interface (Linux), which `pick.rs` and `shot.rs` share |
 | `src/profiles.rs` | Settings profiles: the settings one holds, switching, and the times of day they start |
 | `src/pick.rs` | Screen sampling: the colour of a clicked pixel, per OS |
-| `src/qr.rs` | QR codes in a captured image, and which of them are web links |
+| `src/paste.rs` | Pastes clipboard contents into the window used before the Island: the paste keys per OS, when the app has read each one, and when to stop |
+| `src/qr.rs` | QR codes: those in a captured image and which of them are web links, and drawing one from a text |
+| `src/rainmap.rs` | Weather's rain map: RainViewer's radar over OpenStreetMap tiles, as pictures around a place, and the tile cache |
 | `src/platform.rs` | Displays, click-through around the Island (X11 input shape), focus hand-back |
+| `src/reserve.rs` | Space kept free at the display's top, so maximized windows stay below the Island: an X11 strut, a Windows app bar |
 | `src/mac.rs` | macOS pieces Rune lacks: the notch window frame, screen-capture sharing, the frontmost app, file drags, download progress |
 | `src/calc.rs` | Calculator sums, unit and currency conversions, and the exchange rates they use |
 | `src/date.rs` | Calendar date maths and the wall clock |
@@ -47,6 +59,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/paths.rs` | The app folder, `~` expansion, atomic file writes |
 | `src/url.rs` | Percent-encoding and a URL's origin |
 | `src/command.rs` | Splits a launch string into argv without a shell |
+| `src/hotkeys.rs` | Global hotkeys: which chord does what, registering and releasing them, and why one is refused |
 | `src/icons.rs` | Lucide icons as Rune icon bodies |
 | `src/testserver.rs` | Local HTTP/WebSocket server for tests |
 

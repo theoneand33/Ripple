@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use crate::command::tokenize_args;
 use crate::config::QuickApp;
+use crate::desktop::{self, Switch};
 
 /// `WAYLAND_DISPLAY` as Ripple was started with it; set only in a Wayland session.
 static WAYLAND_DISPLAY: OnceLock<OsString> = OnceLock::new();
@@ -83,7 +84,7 @@ fn spawn(mut cmd: Command) {
 
 /// Text inside a PowerShell single-quoted string: PowerShell ends one at any of these quotes.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-fn ps_quote(text: &str) -> String {
+pub(crate) fn ps_quote(text: &str) -> String {
     text.chars().flat_map(|c| match c {
         '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => vec![c, c],
         c => vec![c],
@@ -841,7 +842,7 @@ pub fn watch_levels(on: impl Fn(Option<u8>, Option<u8>)) {
     }
     // One process for good: starting one per poll costs too much CPU at this rate.
     #[cfg(windows)]
-    let (program, args, from_stderr) = ("powershell", vec!["-NoProfile".to_string(), "-EncodedCommand".into(), ps_encode(&format!("{WINDOWS_AUDIO}{WINDOWS_LEVELS}"))], false);
+    let (program, args, from_stderr) = ("powershell", vec!["-NoProfile".to_string(), "-EncodedCommand".into(), ps_encode(&windows_levels(std::process::id()))], false);
     // AppleScript's `log` writes to stderr. Brightness is read beside each volume line.
     #[cfg(target_os = "macos")]
     let (program, args, from_stderr) = ("osascript", MAC_LEVELS.iter().flat_map(|line| ["-e".to_string(), line.to_string()]).collect::<Vec<_>>(), true);
@@ -993,18 +994,22 @@ public static class RippleAudio {
 '@ }
 "#;
 
-/// Prints "volume brightness" ten times a second, after `WINDOWS_AUDIO`; -1 for one it can't read.
+/// Prints "volume brightness" ten times a second until the process `ripple` quits; -1 for one it can't read.
+#[cfg(windows)]
+fn windows_levels(ripple: u32) -> String {
+    format!("$ripple = [Diagnostics.Process]::GetProcessById({ripple})\n{WINDOWS_AUDIO}{WINDOWS_LEVELS}")
+}
+
 #[cfg(windows)]
 const WINDOWS_LEVELS: &str = r#"
-while ($true) {
+do {
   $v = try { [RippleAudio]::Level() } catch { -1 }
   # WMI is slow: brightness every third pass; -1 keeps the last level.
   $i++
   $b = if ($i % 3) { -1 } else { try { [int](Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction Stop | Select-Object -First 1).CurrentBrightness } catch { -1 } }
-  # Ripple closed the pipe: quit rather than poll on as an orphan.
-  try { [Console]::Out.WriteLine("$v $b"); [Console]::Out.Flush() } catch { exit }
-  Start-Sleep -Milliseconds 100
-}
+  [Console]::Out.WriteLine("$v $b"); [Console]::Out.Flush()
+  # .NET hides a write to a closed pipe, so only Ripple's process tells when it quit.
+} while ($ripple -and -not $ripple.WaitForExit(100))
 "#;
 
 /// "volume brightness" from `WINDOWS_LEVELS`, or "volume" from `MAC_LEVELS`; anything outside 0-100 is None.
@@ -1050,10 +1055,13 @@ fn brightness() -> Option<u8> {
 
 /// A setting the Controls tab switches on and off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Toggle { Wifi, Bluetooth, Mute, KeepAwake }
+pub enum Toggle { Wifi, Bluetooth, Mute, KeepAwake, Desktop(Switch) }
 
 impl Toggle {
-    pub const ALL: [Toggle; 4] = [Toggle::Wifi, Toggle::Bluetooth, Toggle::Mute, Toggle::KeepAwake];
+    pub const ALL: [Toggle; 7] = [Toggle::Wifi, Toggle::Bluetooth, Toggle::Mute, Toggle::KeepAwake, Toggle::Desktop(Switch::Dark), Toggle::Desktop(Switch::NightLight), Toggle::Desktop(Switch::Quiet)];
+
+    /// Its place in `ALL`.
+    pub fn index(self) -> usize { Toggle::ALL.iter().position(|t| *t == self).expect("ALL holds every toggle") }
 }
 
 /// The Wi-Fi adapter's device name (`en0` on most Macs, another with extra adapters).
@@ -1081,6 +1089,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
             Toggle::Bluetooth => output("bluetoothctl", &["show"]).filter(|o| o.contains("Powered:")).map(|o| o.contains("Powered: yes")),
             Toggle::Mute => sink().map(|(_, muted)| muted),
             Toggle::KeepAwake => keep_awake(),
+            Toggle::Desktop(s) => desktop::read(s),
         }
     }
     #[cfg(target_os = "macos")]
@@ -1091,6 +1100,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
             Toggle::Bluetooth => output("blueutil", &["-p"]).map(|o| o == "1"),
             Toggle::Mute => output("osascript", &["-e", "output muted of (get volume settings)"]).map(|o| o == "true"),
             Toggle::KeepAwake => keep_awake(),
+            Toggle::Desktop(s) => desktop::read(s),
         }
     }
     #[cfg(windows)]
@@ -1099,6 +1109,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
             Toggle::Wifi | Toggle::Bluetooth => powershell_radios(&format!("{WINDOWS_RADIOS}(@($radios | Where-Object {{ \"$($_.Kind)\" -eq '{}' }}) | Select-Object -First 1).State", radio_kind(t))),
             Toggle::Mute => powershell(&format!("{WINDOWS_AUDIO}[RippleAudio]::Muted()")),
             Toggle::KeepAwake => return keep_awake(),
+            Toggle::Desktop(s) => return desktop::read(s),
         };
         match out.as_str() { "On" | "True" => Some(true), "Off" | "False" => Some(false), _ => None }
     }
@@ -1114,6 +1125,7 @@ pub fn set_toggle(t: Toggle, on: bool) {
             Toggle::Bluetooth => { output("bluetoothctl", &["power", word]); }
             Toggle::Mute => if output("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", bit]).is_none() { output("pactl", &["set-sink-mute", "@DEFAULT_SINK@", bit]); },
             Toggle::KeepAwake => set_keep_awake(on),
+            Toggle::Desktop(s) => desktop::set(s, on),
         }
     }
     #[cfg(target_os = "macos")]
@@ -1123,6 +1135,7 @@ pub fn set_toggle(t: Toggle, on: bool) {
             Toggle::Bluetooth => { output("blueutil", &["-p", if on { "1" } else { "0" }]); }
             Toggle::Mute => { output("osascript", &["-e", &format!("set volume output muted {on}")]); }
             Toggle::KeepAwake => set_keep_awake(on),
+            Toggle::Desktop(s) => desktop::set(s, on),
         }
     }
     #[cfg(windows)]
@@ -1131,6 +1144,7 @@ pub fn set_toggle(t: Toggle, on: bool) {
             Toggle::Wifi | Toggle::Bluetooth => powershell_radios(&format!("{WINDOWS_RADIOS}foreach ($r in @($radios | Where-Object {{ \"$($_.Kind)\" -eq '{}' }})) {{ Await ($r.SetStateAsync('{}')) ([Windows.Devices.Radios.RadioAccessStatus]) | Out-Null }}", radio_kind(t), if on { "On" } else { "Off" })),
             Toggle::Mute => powershell(&format!("{WINDOWS_AUDIO}[RippleAudio]::Mute(${on})")),
             Toggle::KeepAwake => return set_keep_awake(on),
+            Toggle::Desktop(s) => return desktop::set(s, on),
         };
     }
 }
@@ -1188,6 +1202,13 @@ fn powershell_radios(script: &str) -> String {
 
 #[cfg(windows)]
 fn radio_kind(t: Toggle) -> &'static str { if t == Toggle::Wifi { "WiFi" } else { "Bluetooth" } }
+
+/// Brightness gets a process of its own, so a slider never waits on another poller.
+#[cfg(windows)]
+pub(crate) fn powershell_brightness(script: &str) -> String {
+    static SERVER: PsSlot = std::sync::Mutex::new(None);
+    powershell_in(&SERVER, script)
+}
 
 /// `$radios`: the PC's Wi-Fi and Bluetooth radios, through WinRT, which switches them without admin rights.
 #[cfg(windows)]
@@ -1441,6 +1462,50 @@ fn physical_nics() -> impl Fn(&str) -> bool {
         }
     }
     move |name| aliases.iter().any(|a| a == name)
+}
+
+/// This computer's address on the local network: a private IPv4 one of its Wi-Fi or Ethernet, the
+/// one that leads to the internet if it has several. Not a VPN's, a container's or a virtual switch's.
+pub fn lan_address() -> Option<std::net::Ipv4Addr> {
+    let nets = sysinfo::Networks::new_with_refreshed_list();
+    let physical = physical_nics();
+    let cards: Vec<(String, bool, Vec<std::net::Ipv4Addr>)> = nets.list().iter().map(|(name, n)| {
+        (name.clone(), physical(name), n.ip_networks().iter().filter_map(|n| match n.addr { std::net::IpAddr::V4(a) => Some(a), _ => None }).collect())
+    }).collect();
+    // Connecting a UDP socket only picks a route: nothing is sent to this documentation address.
+    let route = std::net::UdpSocket::bind(("0.0.0.0", 0)).and_then(|s| { s.connect(("192.0.2.1", 9))?; s.local_addr() }).ok();
+    local_address(&cards, route.and_then(|r| match r.ip() { std::net::IpAddr::V4(a) => Some(a), _ => None }))
+}
+
+/// `lan_address` from each card's name, whether it is physical, and its addresses.
+fn local_address(cards: &[(String, bool, Vec<std::net::Ipv4Addr>)], route: Option<std::net::Ipv4Addr>) -> Option<std::net::Ipv4Addr> {
+    let mut real: Vec<std::net::Ipv4Addr> = cards.iter().filter(|c| c.1).flat_map(|c| c.2.iter().copied()).filter(|a| a.is_private()).collect();
+    real.sort();
+    route.filter(|r| real.contains(r)).or(real.first().copied())
+        // A computer whose card is in a bridge (for virtual machines) has its address on the bridge.
+        .or(route.filter(|r| r.is_private() && cards.iter().any(|(name, _, v4)| v4.contains(r) && !crate::vpn::is_tunnel(name, v4))))
+}
+
+/// Bytes free for this user on the disk that holds `dir`; None when it can't tell.
+pub fn free_space(dir: &std::path::Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let path = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(dir.as_os_str())).ok()?;
+        // SAFETY: `path` is a C string and `stat` is written only by the call, read only if it succeeds.
+        unsafe {
+            let mut stat: libc::statvfs = std::mem::zeroed();
+            #[allow(clippy::unnecessary_cast)] // narrower on macOS
+            (libc::statvfs(path.as_ptr(), &mut stat) == 0).then(|| (stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+        }
+    }
+    #[cfg(windows)]
+    {
+        let path: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(dir.as_os_str()).chain([0]).collect();
+        let mut free = 0;
+        // SAFETY: `path` ends in a nul and outlives the call; the two counts not asked for may be null.
+        let ok = unsafe { windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(path.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+        (ok != 0).then_some(free)
+    }
 }
 
 /// Keeps the previous sample: CPU load and network rates are deltas between two.
@@ -1936,6 +2001,27 @@ mod tests {
     }
 
     #[test]
+    fn the_lan_address_is_a_real_cards_private_one() {
+        let ip = |s: &str| s.parse::<std::net::Ipv4Addr>().unwrap();
+        let card = |name: &str, real: bool, a: &[&str]| (name.to_string(), real, a.iter().map(|a| ip(a)).collect::<Vec<_>>());
+        let (docker, vpn) = (card("docker0", false, &["172.17.0.1"]), card("wg0", false, &["10.2.0.2"]));
+        let (wifi, wired) = (card("wlan0", true, &["192.168.1.9"]), card("eth0", true, &["192.168.1.7"]));
+        let all = [docker.clone(), vpn.clone(), wifi, wired];
+        assert_eq!(local_address(&all, Some(ip("192.168.1.9"))), Some(ip("192.168.1.9")), "the one in use");
+        assert_eq!(local_address(&all, Some(ip("10.2.0.2"))), Some(ip("192.168.1.7")), "a VPN takes the route, not the phone");
+        assert_eq!(local_address(&all, None), Some(ip("192.168.1.7")), "no internet");
+        assert_eq!(local_address(&[docker.clone(), vpn], Some(ip("10.2.0.2"))), None);
+        assert_eq!(local_address(&[docker.clone(), card("eth0", true, &["203.0.113.5", "169.254.1.1"])], Some(ip("203.0.113.5"))), None, "a public address is not the local network");
+        assert_eq!(local_address(&[docker, card("eth0", true, &[]), card("br0", false, &["192.168.1.7"])], Some(ip("192.168.1.7"))), Some(ip("192.168.1.7")), "its card is in a bridge");
+    }
+
+    #[test]
+    fn free_space_is_known_for_a_folder_and_not_for_a_missing_one() {
+        assert!(free_space(&std::env::temp_dir()).is_some_and(|f| f > 0));
+        assert_eq!(free_space(std::path::Path::new("/no/such/folder")), None);
+    }
+
+    #[test]
     fn top_adds_up_processes_by_name_and_keeps_the_largest() {
         let procs = [("a", 1.0), ("b", 5.0), ("a", 4.5), ("c", 0.5), ("d", 2.0)].map(|(n, v)| (n.to_string(), v));
         assert_eq!(top(procs.into_iter(), 2), [("a".to_string(), 5.5), ("b".to_string(), 5.0)]);
@@ -1948,6 +2034,26 @@ mod tests {
         assert_eq!(powershell("$a = 'é'\nreturn @($a, 'b')"), "é\nb");
         assert_eq!(powershell("throw 'x'"), "");
         assert_eq!(powershell("@(1).Count -gt 0"), "True");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_levels_script_quits_when_ripple_does() {
+        use std::io::BufRead;
+        let mut ripple = command("powershell").args(["-NoProfile", "-Command", "Start-Sleep 120"]).stdin(Stdio::null()).spawn().unwrap();
+        let mut levels = command("powershell").args(["-NoProfile", "-EncodedCommand", &ps_encode(&windows_levels(ripple.id()))])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut lines = std::io::BufReader::new(levels.stdout.take().unwrap()).lines();
+        let read = lines.by_ref().take(3).map_while(Result::ok).count();
+        ripple.kill().unwrap();
+        ripple.wait().unwrap();
+        drop(lines);
+        let quit = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            levels.try_wait().unwrap().is_some()
+        });
+        let _ = levels.kill();
+        assert_eq!((read, quit), (3, true), "it runs on while Ripple does, then quits");
     }
 
     #[test]

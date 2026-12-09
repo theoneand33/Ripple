@@ -47,7 +47,7 @@ kept! {
     // Appearance.
     theme, auto_theme, day_theme, night_theme, bg_color, text_color, bg_image, island_border, glass,
     island_scale, compact_opacity, large_opacity, position_mode, island_x, island_y,
-    notch_mode, notch_auto_size, notch_mini, overlap_panels, hide_inactive, hide_from_capture,
+    notch_mode, notch_auto_size, notch_mini, overlap_panels, reserve_space, hide_inactive, hide_from_capture,
     // When it rests, opens and hides.
     standby, large_standby, show_info_idle, close_on_leave, safe_zone, fullscreen, hide_apps,
     // Quiet hours.

@@ -7,8 +7,8 @@ use std::sync::mpsc::Sender;
 
 use rune::time::LocalTime;
 use rune::{
-    AppHandle, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, GesturePhase, El, Image, ImageCache, Key, KeyEvent, Live, LoopSpec, OverlayHandle, OverlayInput, OverlayPlacement,
-    Phase, Shadow, Shortcut, ShortcutError, ShortcutId, Spring, SurfaceFit, SystemMaterial, Transition, Tx, Vec2, Waker, WheelEvent, WindowHandle, col, el, icon, row, text,
+    Align, AppHandle, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, ExclusiveZone, GesturePhase, El, Image, ImageCache, Key, KeyEvent, Live, LoopSpec, OverlayHandle, OverlayInput, OverlayPlacement,
+    Phase, ScreenEdge, Shadow, Shortcut, ShortcutId, Spring, SurfaceFit, SystemMaterial, Transition, Tx, Vec2, Waker, WheelEvent, WindowHandle, col, el, icon, row, text,
 };
 
 use crate::config::{Config, FullscreenRule, Position, Store, Tab};
@@ -18,6 +18,7 @@ use crate::system::{self, MediaCommand, Track};
 use crate::tabs::{self, accent};
 use crate::icons;
 use crate::reminders::{Reminder, Reminders, Source};
+use crate::reserve::{Band, Reserved};
 
 /// The Island's smallest window, in points: the largest Island at its hover scale, its tab dock, plus their shadows.
 /// The window spans the display's width when that's wider, so a widened Overview grows to it.
@@ -133,6 +134,8 @@ impl Alert {
 /// A live activity shown in a bubble beside the compact Island.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bubble {
+    /// A phone transfer is open, and with it a port.
+    Phone,
     Pomodoro,
     Download,
     /// A Discord voice call.
@@ -151,7 +154,7 @@ pub enum Bubble {
 impl Bubble {
     /// The tab a press opens, when the activity has one.
     fn tab(self) -> Option<Tab> {
-        match self { Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(Tab::Discord), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
+        match self { Bubble::Phone => Some(Tab::Shelf), Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(Tab::Discord), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
     }
 }
 
@@ -174,7 +177,7 @@ impl Host {
         match self { Host::Window(h) => h.update(f), Host::Overlay(h, ..) => h.update(f) }
     }
 
-    fn update_if(&self, f: impl FnOnce(&mut Island, &mut Tx) -> bool + Send + 'static) {
+    pub fn update_if(&self, f: impl FnOnce(&mut Island, &mut Tx) -> bool + Send + 'static) {
         match self { Host::Window(h) => h.update_if(f), Host::Overlay(h, ..) => h.update_if(f) }
     }
 
@@ -226,66 +229,6 @@ impl Host {
     /// Shows the Island and gives it keyboard focus, with Wayland's token for a shortcut press.
     fn take_focus(&self, token: Option<String>) {
         match self { Host::Window(h) => h.activate(token.unwrap_or_default()), Host::Overlay(..) => { self.show(); self.allow_keys() } }
-    }
-
-    /// Makes `next` the system-wide shortcut for `which`: registered before the old one goes,
-    /// so a refused chord keeps the old.
-    pub fn set_hotkey(&self, which: Hotkey, next: Option<Shortcut>) -> Result<(), ShortcutError> {
-        let id = next.map(|k| self.register_hotkey(which, k)).transpose()?;
-        let me = self.clone();
-        self.update(move |s, _| if let Some(old) = std::mem::replace(which.slot(s), id) { me.unregister_hotkey(old) });
-        Ok(())
-    }
-
-    fn register_hotkey(&self, which: Hotkey, shortcut: Shortcut) -> Result<ShortcutId, ShortcutError> {
-        match self {
-            Host::Window(h) => h.register_shortcut(shortcut, move |s, tx| {
-                let token = tx.activation_token().map(str::to_string);
-                which.press(s, token, tx)
-            }),
-            Host::Overlay(h, app, _) => {
-                let h = h.clone();
-                app.register_shortcut(shortcut, move |_, tx| {
-                    let token = tx.activation_token().map(str::to_string);
-                    h.update(move |s, tx| which.press(s, token, tx));
-                })
-            }
-        }
-    }
-
-    fn unregister_hotkey(&self, id: ShortcutId) {
-        let done = match self { Host::Window(h) => h.unregister_shortcut(id), Host::Overlay(_, app, _) => app.unregister_shortcut(id) };
-        if let Err(e) = done { eprintln!("Ripple: {e}") }
-    }
-}
-
-/// A system-wide shortcut the user can set.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Hotkey {
-    /// Opens Large Mode, or closes it again.
-    Large,
-    /// Takes a screenshot and opens Screen Text on it.
-    Screenshot,
-}
-
-impl Hotkey {
-    pub const ALL: [Hotkey; 2] = [Hotkey::Large, Hotkey::Screenshot];
-
-    /// Its chord in the settings, as Rune spells it; empty is off.
-    pub fn chord(self, cfg: &Config) -> &str {
-        match self { Hotkey::Large => &cfg.hotkey, Hotkey::Screenshot => &cfg.screenshot_hotkey }
-    }
-
-    pub fn chord_mut(self, cfg: &mut Config) -> &mut String {
-        match self { Hotkey::Large => &mut cfg.hotkey, Hotkey::Screenshot => &mut cfg.screenshot_hotkey }
-    }
-
-    fn slot(self, s: &mut Island) -> &mut Option<ShortcutId> {
-        match self { Hotkey::Large => &mut s.hotkey, Hotkey::Screenshot => &mut s.screenshot_hotkey }
-    }
-
-    fn press(self, s: &mut Island, token: Option<String>, tx: &mut Tx) {
-        match self { Hotkey::Large => s.hotkey_with(token, tx), Hotkey::Screenshot => s.screenshot() }
     }
 }
 
@@ -344,6 +287,13 @@ impl Placement {
     /// taskbar or Dock, which would cover it.
     pub fn at_top(&self) -> bool { self.top && self.window.1 == 0.0 }
 
+    /// The points at the display's top that would keep other windows off the Island: down to the
+    /// compact Island's bottom, however large it rests or opens. None for one at the bottom or
+    /// placed low, where that would cost half the display (a small display's window meets its top anyway).
+    pub fn space(&self, cfg: &Config) -> Option<f32> {
+        (self.at_top() && self.y <= PAD).then(|| (self.y + cfg.compact_h()) * self.zoom)
+    }
+
     /// The tallest the Island gets with its dock and shadow still on the display.
     pub fn max_h(&self) -> f32 {
         (if self.top { self.visible_h - self.y } else { self.y }) - DOCK.0 - DOCK.1 - 8.0
@@ -374,7 +324,7 @@ pub struct Island {
     /// The pointer is over the Island or its dock.
     pub hovered: bool,
     /// Large was opened on purpose (a click, Cmd+number, the Shelf), not resting there.
-    large_by_hand: bool,
+    pub(crate) large_by_hand: bool,
     /// Over the Island, over the dock, over a bubble, over the edge strip (`edge_strip`), over the safe zones (`safe_zones`).
     over: [bool; 6],
     /// The pointer left both; the next poll lets the Island rest.
@@ -416,13 +366,16 @@ pub struct Island {
     /// The pointer last moved over the open menu, or over the Island under its scrim.
     near_menu: bool,
     pub background: Option<Image>,
-    /// The Bluetooth devices connected.
+    /// The Bluetooth devices connected, those asleep since included.
     pub bluetooth: Vec<crate::bluetooth::Device>,
     bluetooth_low: crate::bluetooth::LowAlerts,
     /// The low battery alert's text: the device and its level.
     bluetooth_low_label: String,
-    /// The last Bluetooth poll found nothing connected; a disconnect needs two in a row.
-    bluetooth_missed: bool,
+    /// The last Bluetooth poll found nothing connected, among the devices that keep their link and
+    /// those that sleep; a disconnect needs two in a row.
+    bluetooth_missed: [bool; 2],
+    /// What the last Bluetooth alert says: connected, or disconnected.
+    bluetooth_joined: bool,
     /// The VPN's exit while one is up (`vpn::watch`).
     pub vpn: Option<crate::vpn::Exit>,
     pub camera: bool,
@@ -454,7 +407,7 @@ pub struct Island {
     /// Reminders waiting for the Island to show them.
     reminders: Reminders,
     /// The hour of rain or snow already alerted (Unix seconds).
-    rain_alerted: Option<i64>,
+    rain_alerted: std::collections::HashMap<String, i64>,
     /// Seconds until each break reminder (eye, hourly), counted only while no app is full screen.
     break_left: [Option<f64>; 2],
     /// The clock at the last count.
@@ -494,10 +447,16 @@ pub struct Island {
     pub stocks: tabs::Stocks,
     pub contributions: tabs::Contributions,
     pub clocks: tabs::Clocks,
+    pub rain: tabs::RainMap,
     pub discord: tabs::Discord,
+    pub screen_time: tabs::ScreenTime,
+    /// Wakes the watcher of the app in front, which sleeps while nothing needs it.
+    front_kick: Option<std::sync::mpsc::Sender<()>>,
     pub controls: tabs::Controls,
     pub colors: tabs::Colors,
     pub screen_text: tabs::ScreenText,
+    pub translate: tabs::Translate,
+    pub prompter: tabs::Teleprompter,
     pub agents: tabs::Agents,
     pub t3: tabs::T3,
     pub plugins: crate::plugins::Plugins,
@@ -505,21 +464,20 @@ pub struct Island {
 
     pub me: Option<Host>,
     pub settings: Option<WindowHandle>,
-    /// The Settings window's state, told when the saved hotkey could not be registered.
+    /// The Settings window's state, told when a saved hotkey could not be registered.
     pub settings_app: Option<AppHandle<crate::settings::Settings>>,
     pub images: Option<ImageCache>,
     pub screens: Vec<Screen>,
     pub placement: Placement,
     passthrough: Passthrough,
+    reserved: Reserved,
     /// The Island's window has keyboard focus.
     focused: bool,
     /// The window that had focus when the pointer reached the Island; it gets focus back on close.
     prior: Option<platform::WindowId>,
     weather_kick: Option<Sender<()>>,
-    /// The registered shortcut that opens Large Mode.
-    pub hotkey: Option<ShortcutId>,
-    /// The registered shortcut that takes a screenshot.
-    pub screenshot_hotkey: Option<ShortcutId>,
+    /// The system-wide shortcuts registered now (`crate::hotkeys`).
+    pub hotkeys: Vec<(Shortcut, ShortcutId)>,
     wheel: f32,
     wheel_reset: f64,
     /// This wheel gesture already changed tab; the rest of it, momentum included, is ignored.
@@ -542,6 +500,9 @@ pub struct Island {
     next_second: f64,
     intro_at: Option<f64>,
 }
+
+/// Whether a setting needs to know which app is in front.
+fn needs_front(cfg: &Config) -> bool { cfg.screen_time || !cfg.hide_apps.is_empty() }
 
 /// The first of `tabs` whose name, or one of its words, starts with `typed` (lower case).
 fn tab_named(tabs: &[Tab], typed: &str) -> Option<Tab> {
@@ -599,7 +560,8 @@ impl Island {
             bluetooth: Vec::new(),
             bluetooth_low: Default::default(),
             bluetooth_low_label: String::new(),
-            bluetooth_missed: false,
+            bluetooth_missed: [false; 2],
+            bluetooth_joined: false,
             vpn: None,
             camera: false,
             microphone: false,
@@ -618,7 +580,7 @@ impl Island {
             reminder_code: None,
             reminders: Reminders::default(),
             water_mark: None,
-            rain_alerted: None,
+            rain_alerted: Default::default(),
             break_left: [None; 2],
             break_tick: 0.0,
             capture_queue: Vec::new(),
@@ -645,10 +607,15 @@ impl Island {
             stocks: tabs::Stocks::default(),
             contributions: tabs::Contributions::default(),
             clocks: tabs::Clocks::default(),
+            rain: tabs::RainMap::default(),
             discord: tabs::Discord::default(),
+            screen_time: tabs::ScreenTime::new(store.dir().as_deref()),
+            front_kick: None,
             controls: tabs::Controls::default(),
             colors: tabs::Colors::default(),
             screen_text: tabs::ScreenText::default(),
+            translate: tabs::Translate::default(),
+            prompter: tabs::Teleprompter::new(&cfg),
             agents: tabs::Agents::default(),
             t3: tabs::T3::new(store.dir().as_deref()),
             plugins: crate::plugins::Plugins::new(store.dir().as_deref()),
@@ -660,11 +627,11 @@ impl Island {
             placement: Placement::of(&cfg, (1920.0, 1080.0)),
             screens,
             passthrough: Passthrough::default(),
+            reserved: Reserved::default(),
             focused: false,
             prior: None,
             weather_kick: None,
-            hotkey: None,
-            screenshot_hotkey: None,
+            hotkeys: Vec::new(),
             wheel: 0.0,
             wheel_reset: 0.0,
             wheel_spent: false,
@@ -705,9 +672,44 @@ impl Island {
         self.placement = Placement::of(&self.cfg, screen.size);
         if let Some(me) = &self.me {
             let [x, y, width, height] = self.placement.frame();
-            me.place(screen.target, OverlayPlacement::Rect { x, y, width, height });
-            match me { Host::Window(_) => self.passthrough.resize((width, height)), Host::Overlay(h, ..) => h.resize((width, height)) }
+            match me {
+                Host::Window(_) => { me.place(screen.target, OverlayPlacement::Rect { x, y, width, height }); self.passthrough.resize((width, height)) }
+                Host::Overlay(h, ..) => {
+                    let (placement, zone, span) = self.layer();
+                    h.set_exclusive_zone(zone);
+                    h.set_span_edge(span);
+                    me.place(screen.target, placement);
+                    h.resize((width, height));
+                }
+            }
         }
+    }
+
+    /// The layer surface's placement, how it treats the space panels reserve, and whether it spans
+    /// its edge (Wayland layer-shell). To reserve space itself it must be anchored along the whole
+    /// top edge, and can't ignore panels: compositors place this layer first, so a panel there moves below it.
+    pub fn layer(&self) -> (OverlayPlacement, ExclusiveZone, bool) {
+        if let Some(space) = self.placement.space(&self.cfg).filter(|_| self.cfg.reserve_space) {
+            return (OverlayPlacement::Edge { edge: ScreenEdge::Top, margin: 0.0, align: Align::Start, inset: 0.0 }, ExclusiveZone::Reserve(space.ceil() as u32), true);
+        }
+        let [x, y, width, height] = self.placement.frame();
+        (OverlayPlacement::Rect { x, y, width, height }, if self.cfg.overlap_panels { ExclusiveZone::Ignore } else { ExclusiveZone::Auto }, false)
+    }
+
+    /// Keeps the space the settings ask for free while the Island is shown, hiding itself or not:
+    /// windows that resized each time it came and went would be worse. The tray's Hide releases it.
+    pub fn reserve_space(&mut self) {
+        let Some(me @ Host::Window(_)) = &self.me else { return };
+        let space = self.placement.space(&self.cfg).filter(|_| self.cfg.reserve_space && me.is_visible() && crate::reserve::possible(Some(me)));
+        self.reserved.set(space.and_then(|points| Band::on(&self.screen(), &self.screens, points)));
+    }
+
+    /// Before the app quits: saves what was typed last and the Screen Time since the last save, and
+    /// frees the space kept for the Island.
+    pub fn quitting(&mut self) {
+        self.store.flush();
+        if self.cfg.screen_time { self.screen_time.log.finish() }
+        self.reserved = Reserved::default();
     }
 
     // --- What it shows ---
@@ -717,7 +719,7 @@ impl Island {
     /// The compact view shows the track: while it plays, and for 3 seconds after a pause.
     fn shows_track(&self) -> bool { !self.put_away() && (self.playing() || self.paused_until.is_some()) }
 
-    /// Resting while an app the user hides it for has focus: no track or live activity brings it out.
+    /// Resting while an app the user hides it for has focus: no track or live activity brings it out, bar a phone transfer.
     fn put_away(&self) -> bool { self.hide_app && self.mode == Mode::Still }
 
     /// Hide when inactive, unless the focused app's rule says otherwise.
@@ -736,10 +738,12 @@ impl Island {
     /// The live activities besides a track, first first: the glance shows the first of the
     /// track and these, and bubbles beside it the rest.
     fn activities(&self) -> Vec<Bubble> {
-        if self.put_away() { return Vec::new() }
+        // An open port shows whatever else is put away.
+        let phone = tabs::phone_live(self).map(|_| Bubble::Phone);
+        if self.put_away() { return phone.into_iter().collect() }
         // Plugins tick only while their tab is visible (not hidden), so their activities show only then.
         let plugins = if self.visible_tabs().contains(&Tab::Plugins) { self.plugins.list.len() } else { 0 };
-        [
+        phone.into_iter().chain([
             (self.pomodoro.active(), Bubble::Pomodoro),
             (self.download.is_some(), Bubble::Download),
             (tabs::discord_live(self).is_some(), Bubble::Call),
@@ -748,12 +752,13 @@ impl Island {
         ].into_iter()
             .chain((0..plugins).map(|i| (tabs::plugin_live(self, i).is_some(), Bubble::Plugin(i))))
             .chain([(self.cfg.vpn_alerts && self.vpn.is_some(), Bubble::Vpn), (self.caps_lock, Bubble::CapsLock)])
-            .filter_map(|(on, kind)| on.then_some(kind)).collect()
+            .filter_map(|(on, kind)| on.then_some(kind))).collect()
     }
 
     /// The label of the live activity the glance shows beside the time; Caps Lock shows as an alert instead.
     fn live(&self) -> Option<String> {
         match self.activities().first()? {
+            Bubble::Phone => tabs::phone_live(self).map(|l| l.label),
             Bubble::Pomodoro => Some(self.pomodoro.live_label()),
             Bubble::Download => self.download.map(|d| d.label()),
             Bubble::Call => tabs::discord_live(self).map(|l| l.label),
@@ -841,7 +846,7 @@ impl Island {
         match alert {
             Alert::Charging | Alert::Battery => self.percent_label(),
             // It shows on connect and on disconnect.
-            Alert::Bluetooth => if self.bluetooth.is_empty() { "Disconnected" } else { "Connected" }.into(),
+            Alert::Bluetooth => if self.bluetooth_joined { "Connected" } else { "Disconnected" }.into(),
             Alert::BluetoothLow => self.bluetooth_low_label.clone(),
             // The country it exits from; the live activity after it shows the IP. Fits the alert's width.
             Alert::Vpn => match &self.vpn {
@@ -901,7 +906,7 @@ impl Island {
         let notch = self.clears_notch();
         let alerting = self.alert().is_some();
         let track = self.shows_track();
-        let large = tabs::size(self.tab);
+        let large = tabs::markup_size(self).unwrap_or(tabs::size(self.tab));
         let mut w = match self.mode {
             Mode::Large if self.tab == Tab::Overview => tabs::overview_width(self),
             Mode::Large if self.tab == Tab::Notes => tabs::notes_width(self),
@@ -918,8 +923,10 @@ impl Island {
         let h = match self.mode {
             // The Overview fits its tiles.
             Mode::Large if self.tab == Tab::Overview => ((self.notch_inset() - LARGE_EDGE).max(0.0) + 2.0 * LARGE_EDGE + tabs::overview_height(self)).min(self.placement.max_h().max(large.1)),
+            // Controls grows with its sliders, and scrolls past what the display holds.
+            Mode::Large if self.tab == Tab::Controls => ((self.notch_inset() - LARGE_EDGE).max(0.0) + tabs::controls_height(self)).min(self.placement.max_h().max(large.1)),
             Mode::Large => (self.notch_inset() - LARGE_EDGE).max(0.0) + large.1,
-            _ => if self.cfg.notch_mode { 34.0 } else { 40.0 }, // Mini notch keeps the notch height
+            _ => self.cfg.compact_h(),
         };
         (w, h)
     }
@@ -997,8 +1004,9 @@ impl Island {
         self.parts().into_iter().map(|p| p.grow(m, m)).collect()
     }
 
-    /// A press in the safe zone is a press beside the Island: it closes, as leaving would.
-    fn press_beside(&mut self, tx: &mut Tx) {
+    /// The Island rests and hands focus back: the pointer left or pressed beside it in the safe
+    /// zone, or something is to be pasted.
+    pub(crate) fn close(&mut self, tx: &mut Tx) {
         tx.blur();
         self.set_mode(Mode::Still);
         self.give_focus_back();
@@ -1080,8 +1088,10 @@ impl Island {
     fn leave(&mut self, tx: &mut Tx) -> bool {
         if self.hovered { return false }
         // Kept open by choice: Large waits for a click or the shortcut. A colour pick takes the
-        // pointer away on purpose; `pick_ended` gives it time to come back.
-        if self.mode == Mode::Large && (!self.cfg.close_on_leave || self.colors.picking) {
+        // pointer away on purpose, and a mark drawn on a screenshot may run past the Island's edge;
+        // `pick_ended` and `linger` then give it time to come back. So does a playing
+        // teleprompter, until its script ends.
+        if self.mode == Mode::Large && (!self.cfg.close_on_leave || self.colors.picking || self.screen_text.held() || self.prompting()) {
             self.close_at = None;
             return std::mem::take(&mut self.left);
         }
@@ -1095,11 +1105,7 @@ impl Island {
         if !left && !self.close_at.is_some_and(|t| now >= t) { return false }
         self.close_at = None;
         // An open select's menu is modal: the Island under it hears no hover, so it stays open until the menu closes.
-        if self.open_select.is_none() {
-            tx.blur();
-            self.set_mode(Mode::Still);
-            self.give_focus_back();
-        }
+        if self.open_select.is_none() { self.close(tx) }
         true
     }
 
@@ -1118,9 +1124,18 @@ impl Island {
         self.close_unless_reached(tx);
     }
 
-    /// A colour pick ended with the pointer wherever the user clicked: the picker shows the
-    /// colour, and closes as usual unless the pointer comes back to it.
+    /// A colour pick or a teleprompter's script ended with the pointer anywhere: the tab stays a
+    /// moment, and closes as usual unless the pointer comes back to it.
     pub(crate) fn pick_ended(&mut self, tx: &mut Tx) {
+        if self.mode == Mode::Large && self.cfg.close_on_leave { self.close_unless_reached(tx) }
+    }
+
+    /// The pointer is off the Island through no wish to leave: a drag that held it open let go
+    /// outside, or the Island shrank. Rune may report the pointer gone only after this, so the
+    /// wait covers a leave still to come.
+    pub(crate) fn linger(&mut self, tx: &mut Tx) {
+        let at = tx.clock() + 3.0;
+        self.linger_until = Some(self.linger_until.map_or(at, |t| t.max(at)));
         if self.mode == Mode::Large && self.cfg.close_on_leave { self.close_unless_reached(tx) }
     }
 
@@ -1142,7 +1157,7 @@ impl Island {
 
     /// The system-wide shortcut: opens Large Mode with keyboard focus (`token` is Wayland's for
     /// the press), or closes it again.
-    fn hotkey_with(&mut self, token: Option<String>, tx: &mut Tx) {
+    pub fn hotkey_with(&mut self, token: Option<String>, tx: &mut Tx) {
         tx.blur();
         // Resting in Large (Large standby) is not open: the hotkey opens it by hand and takes focus.
         if self.large_open() {
@@ -1168,6 +1183,18 @@ impl Island {
         then(self)
     }
 
+    /// The window that had focus last before the Island.
+    pub(crate) fn prior(&self) -> Option<platform::WindowId> { self.prior }
+
+    /// Follows focus from window to window while the Island is open without it: `prior` is else
+    /// as old as the pointer's arrival. Ripple's own window leaves it as it is, since a click
+    /// focuses the Island a moment before it hears of it.
+    pub(crate) fn follow_prior(&mut self) {
+        if self.focused || !matches!(self.me, Some(Host::Window(_))) { return }
+        let now = platform::focused_window();
+        if now != self.prior && !now.is_some_and(crate::paste::ours) { self.prior = now }
+    }
+
     /// Hands keyboard focus back to the window that had it before the Island took it.
     fn give_focus_back(&mut self) {
         if !self.focused { return }
@@ -1180,7 +1207,7 @@ impl Island {
 
     pub fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
         self.focused = focused;
-        if focused || self.hovered { return }
+        if focused || self.hovered || self.prompting() { return }
         tx.blur();
         self.set_mode(Mode::Still);
     }
@@ -1253,7 +1280,7 @@ impl Island {
 
     /// Dropped files go on top of the Shelf; one already there moves up.
     pub fn drop_files(&mut self, files: &[std::path::PathBuf], _: &mut Tx) {
-        self.shelf_put(files, |shelf| {
+        self.shelf_put(files, &[], |shelf| {
             shelf.retain(|f| !files.contains(f));
             shelf.splice(0..0, files.iter().cloned());
         });
@@ -1263,6 +1290,8 @@ impl Island {
     }
 
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        if self.mode == Mode::Large && self.markup_key(ev, tx) { return true }
+        if self.prompter_key(ev, tx) { return true }
         match ev.key {
             Key::Right => self.move_tab(1),
             Key::Left => self.move_tab(-1),
@@ -1341,18 +1370,19 @@ impl Island {
     /// Picks up settings another window changed.
     pub fn reload(&mut self) {
         let old = std::mem::replace(&mut self.cfg, self.store.get());
+        // No more readings come once no app is chosen, so the last one ends here.
+        if self.cfg.hide_apps.is_empty() { self.hide_app = false }
+        self.watch_front();
         // A Large kept open after the pointer left (`close_on_leave` off) stays through a settings change.
-        if self.mode != Mode::Large || (!self.hovered && self.cfg.close_on_leave) { self.set_mode(Mode::Still) }
+        if self.mode != Mode::Large || (!self.hovered && self.cfg.close_on_leave && !self.prompting()) { self.set_mode(Mode::Still) }
         if !self.visible_tabs().contains(&self.tab) {
             self.set_tab(self.first_tab());
         }
         let size = self.screen().size;
-        if old.display != self.cfg.display || Placement::of(&old, size) != Placement::of(&self.cfg, size) { self.place_window() }
-        if (old.location != self.cfg.location || old.weather_unit != self.cfg.weather_unit)
-            && let Some(kick) = &self.weather_kick
-        {
-            let _ = kick.send(());
-        }
+        // What `layer` reads besides the placement.
+        let zones = |c: &Config| (c.overlap_panels, c.reserve_space, c.notch_mode);
+        if old.display != self.cfg.display || zones(&old) != zones(&self.cfg) || Placement::of(&old, size) != Placement::of(&self.cfg, size) { self.place_window() }
+        if old.location != self.cfg.location { self.location_changed() } else if old.weather_unit != self.cfg.weather_unit { self.refresh_weather() }
         if old.bg_image != self.cfg.bg_image { self.load_background() }
         if old.hour12 != self.cfg.hour12 { self.set_clock() }
         if old.hide_from_capture != self.cfg.hide_from_capture && let Some(w) = self.passthrough.window() { platform::hide_from_capture(w, self.cfg.hide_from_capture) }
@@ -1361,8 +1391,13 @@ impl Island {
             let on = self.cfg.auto_launch;
             std::thread::spawn(move || system::set_auto_launch(on));
         }
-        if old.overlap_panels != self.cfg.overlap_panels && let Some(Host::Overlay(h, ..)) = &self.me { h.set_exclusive_zone(self.cfg.exclusive_zone()) }
+        self.release_hotkeys();
         tabs::reloaded(self, &old);
+    }
+
+    /// Wakes the watcher of the app in front when a setting needs it.
+    pub fn watch_front(&self) {
+        if needs_front(&self.cfg) && let Some(kick) = &self.front_kick { let _ = kick.send(()); }
     }
 
     /// Changes the settings from the Island itself (tasks, the T3 choices); an open Settings
@@ -1373,6 +1408,20 @@ impl Island {
         if rune::is_headless() { return f(&mut self.cfg) }
         self.cfg = self.store.update(f);
         if let Some(settings) = &self.settings_app { settings.update(|s, _| s.refresh()) }
+    }
+
+    /// Another city's weather is asked for. The old one's goes at once, so nothing (the Overview,
+    /// the rain alert, the sun's themes) reads it as the new city's.
+    pub fn location_changed(&mut self) {
+        self.weather = Weather::default();
+        self.refresh_weather();
+    }
+
+    fn refresh_weather(&self) { if let Some(kick) = &self.weather_kick { let _ = kick.send(()); } }
+
+    /// Takes on `weather` fetched for `location`, unless another city was picked meanwhile. True when it changed.
+    fn set_weather(&mut self, location: &str, weather: Weather) -> bool {
+        self.cfg.location == location && self.weather != weather && { self.weather = weather; true }
     }
 
     /// Once a second: a profile's set time came. An Island in use isn't changed under the user: it waits until that closes.
@@ -1513,8 +1562,8 @@ impl Island {
         // `rain_alerted` stays through a pause in the rain: `rain_due` lets only rain 3 hours away from it alert again.
         let Some((at, _)) = self.weather.precip else { return };
         if !self.cfg.rain_alerts || !self.may_remind() { return }
-        if !rain_due(at, crate::date::now_secs(), self.rain_alerted) { return }
-        self.rain_alerted = Some(at);
+        if !rain_due(at, crate::date::now_secs(), self.rain_alerted.get(&self.cfg.location).copied()) { return }
+        self.rain_alerted.insert(self.cfg.location.clone(), at);
         self.remind(self.precip_label(), now);
     }
 
@@ -1566,16 +1615,20 @@ impl Island {
         self.offer(Reminder { source: Source::Script, id: format!("{}-{n}", crate::date::now_ms()), title, link: None, code })
     }
 
+    /// An alert shows on the compact Island, except over a playing teleprompter: a call turning
+    /// the camera on mustn't take the script away.
+    fn alert_mode(&mut self) { if !self.prompting() { self.set_mode(Mode::Quick) } }
+
     fn set_battery(&mut self, battery: Option<(u8, bool)>, tx: &mut Tx) -> bool {
         let (percent, charging) = battery.map_or((None, false), |(p, c)| (Some(p), c));
         if (percent, charging) == (self.percent, self.charging) { return false }
         let now = tx.clock();
         if charging && !self.charging && self.cfg.battery_alerts {
-            self.set_mode(Mode::Quick);
+            self.alert_mode();
             self.show_alert(Alert::Charging, now + 1.5, &[]);
         }
         if percent != self.percent && percent.is_some_and(|p| [20, 15, 10, 5, 3].contains(&p)) && self.cfg.battery_alerts {
-            self.set_mode(Mode::Quick);
+            self.alert_mode();
             self.show_alert(Alert::Battery, now + 3.0, &[]);
         }
         (self.percent, self.charging) = (percent, charging);
@@ -1584,12 +1637,22 @@ impl Island {
     }
 
     /// The first device connecting and the last one leaving show an alert, and so does a device
-    /// whose battery runs low, in place of its "Connected".
-    pub fn set_bluetooth(&mut self, devices: Vec<crate::bluetooth::Device>, tx: &mut Tx) -> bool {
-        // A failed query reads as "nothing connected": one miss alone is not a disconnect.
-        let missed = std::mem::replace(&mut self.bluetooth_missed, devices.is_empty());
-        if devices.is_empty() && !missed { return false }
-        let turned = devices.is_empty() != self.bluetooth.is_empty();
+    /// whose battery runs low, in place of its "Connected". Devices that sleep count apart from the
+    /// rest, so a mouse on the desk doesn't hide a headset's alerts, and one asleep is still here.
+    pub fn set_bluetooth(&mut self, mut devices: Vec<crate::bluetooth::Device>, tx: &mut Tx) -> bool {
+        // Only one seen awake can have gone to sleep: a mouse in a drawer stays paired too.
+        devices.retain(|d| d.link != crate::bluetooth::Link::Asleep || self.bluetooth.iter().any(|b| b.address == d.address));
+        // The devices before, as they are known now: while a mouse is being paired, Windows doesn't say yet that it is one.
+        let before: Vec<_> = self.bluetooth.iter().map(|b| devices.iter().find(|d| d.address == b.address).unwrap_or(b).clone()).collect();
+        let mut turned = false;
+        // The steady ones last: when both change in one poll, the alert is theirs.
+        for sleeps in [true, false] {
+            let [was, is] = [&before, &devices].map(|list| list.iter().any(|d| d.sleeps() == sleeps));
+            let missed = std::mem::replace(&mut self.bluetooth_missed[usize::from(sleeps)], !is);
+            // A failed query reads as "nothing connected": one miss alone is not a disconnect.
+            if was && !is && !missed { devices.extend(before.iter().filter(|d| d.sleeps() == sleeps).cloned()) }
+            else if was != is { (turned, self.bluetooth_joined) = (true, is) }
+        }
         let changed = devices != self.bluetooth;
         self.bluetooth = devices;
         // Off forgets what was shown, so a device low when the alerts come back on alerts then.
@@ -1599,7 +1662,7 @@ impl Island {
             self.bluetooth_low_label = format!("{} {battery}%", tabs::clip(&d.name, 13));
             Alert::BluetoothLow
         } else if turned { Alert::Bluetooth } else { return changed };
-        self.set_mode(Mode::Quick);
+        self.alert_mode();
         self.show_alert(alert, tx.clock() + 3.0, &[Alert::Bluetooth, Alert::BluetoothLow]);
         self.schedule(tx);
         true
@@ -1611,7 +1674,7 @@ impl Island {
         if exit == self.vpn { return false }
         self.vpn = exit;
         if !self.cfg.vpn_alerts { return false }
-        self.set_mode(Mode::Quick);
+        self.alert_mode();
         let alert = if self.vpn.is_some() { Alert::Vpn } else { Alert::VpnOff };
         self.show_alert(alert, tx.clock() + 3.0, &[Alert::Vpn, Alert::VpnOff]);
         self.schedule(tx);
@@ -1730,7 +1793,7 @@ impl Island {
 
     fn next_capture(&mut self, tx: &mut Tx) {
         if self.capturing() || self.capture_queue.is_empty() { return }
-        self.set_mode(Mode::Quick);
+        self.alert_mode();
         let alert = self.capture_queue.remove(0);
         self.show_alert(alert, tx.clock() + 3.0, &[]);
         self.schedule(tx);
@@ -1933,6 +1996,7 @@ impl Island {
         let (wx, wy) = self.placement.window;
         let shapes: Vec<Rounded> = shapes.into_iter().map(|s| s.scaled(k)).collect();
         self.passthrough.sync(&shapes, (wx * k, wy * k), &screen, tx);
+        self.reserve_space();
         changed
     }
 
@@ -1954,20 +2018,13 @@ impl Island {
         // Starting in Large: the tab showing loads now, as it would on opening.
         self.entered_tab();
         self.load_background();
+        self.shelf_track();
         // Their tabs stay hidden until found.
         if self.cfg.t3_devices.is_empty() && !self.cfg.t3_detected { self.t3_detect() }
         // Unless entering the tab just did: two renewals at once would spend one refresh token twice.
         if !tabs::shows(self, Tab::Limits) { self.limits_load() }
         if self.cfg.auto_launch { std::thread::spawn(|| system::set_auto_launch(true)); }
-        for which in Hotkey::ALL {
-            let chord = which.chord(&self.cfg).trim();
-            if chord.is_empty() { continue }
-            if let Err(e) = chord.parse().and_then(|k| me.set_hotkey(which, Some(k))) {
-                eprintln!("Ripple: the shortcut {chord} is off: {e}");
-                // Settings shows it unset, so recording it again retries; the saved chord stays for the next launch.
-                if let Some(settings) = &self.settings_app { settings.update(move |s, _| *s.recorder(which) = rune_kit::ShortcutRecorderState::new(None)) }
-            }
-        }
+        me.hold_hotkeys(crate::hotkeys::Hotkey::wanted(&self.cfg));
 
         fn every(ms: u64, f: impl Fn() + Send + 'static) {
             std::thread::spawn(move || loop {
@@ -1990,12 +2047,26 @@ impl Island {
         // No rule and no break reminders, no query: the default pays nothing.
         every(1000, move || { let f = { let c = store.get(); (c.fullscreen != FullscreenRule::NoChange || c.eye_breaks || c.hourly_breaks || c.quiet_fullscreen) && platform::fullscreen() }; h.update_if(move |s, _| s.set_fullscreen(f)); });
         let (h, store) = (me.clone(), self.store.clone());
-        // No chosen apps, no query.
-        every(1000, move || {
-            let apps = store.get().hide_apps;
-            let on = !apps.is_empty() && { let names = platform::focused_names(); apps.iter().any(|a| a.owns(&names)) };
-            // A poll's commit lands at once otherwise: the Island would snap away and back.
-            h.update_if(move |s, tx| s.set_hide_app(on) && { tx.animated(); true });
+        let (kick, kicked) = std::sync::mpsc::channel();
+        self.front_kick = Some(kick);
+        // One watcher of the app in front for Hide for apps and Screen Time, asleep while both are off.
+        std::thread::spawn(move || {
+            use std::sync::mpsc::RecvTimeoutError::Disconnected;
+            let mut presence = crate::presence::Watch::default();
+            loop {
+                let cfg = store.get();
+                if !needs_front(&cfg) { if kicked.recv().is_err() { return } else { continue } }
+                let front = platform::front();
+                let on = matches!(&front, Ok(Some(f)) if cfg.hide_apps.iter().any(|a| a.owns(&f.names)));
+                let reading = cfg.screen_time.then(|| crate::screentime::Reading::now(front.map(|f| f.map(|f| f.program)).and_then(|f| Ok((f, presence.read()?)))));
+                h.update_if(move |s, tx| {
+                    // A poll's commit lands at once otherwise: the Island would snap away and back.
+                    // The list may have emptied since, and no later reading would undo this one.
+                    let hid = s.set_hide_app(on && !s.cfg.hide_apps.is_empty()) && { tx.animated(); true };
+                    reading.is_some_and(|r| s.screen_time_reading(r)) | hid
+                });
+                if kicked.recv_timeout(std::time::Duration::from_secs(1)) == Err(Disconnected) { return }
+            }
         });
         let h = me.clone();
         every(250, move || { let on = system::caps_lock().unwrap_or(false); h.update_if(move |s, _| s.set_caps_lock(on)); });
@@ -2062,19 +2133,12 @@ impl Island {
         let (kick, kicked) = std::sync::mpsc::channel();
         self.weather_kick = Some(kick);
         let store = self.store.clone();
-        // The location the weather last came for.
-        let mut found = String::new();
         std::thread::spawn(move || loop {
             let cfg = store.get();
             // No location: clear the weather so no icon shows and no request is sent.
-            let w = if cfg.location.trim().is_empty() { Some(Weather::default()) } else { crate::net::weather(&cfg.location, cfg.weather_unit.id()) };
-            match w {
-                Some(w) => { found = cfg.location.clone(); me.update_if(move |s, _| s.weather != w && { s.weather = w; true }) }
-                // A new place not found: the sun times are the old place's, so the themes stop following them.
-                // A failed refresh for the same place keeps them.
-                None if cfg.location != found => me.update(|s, _| s.weather.sun = None),
-                None => {}
-            }
+            let w = if cfg.location.is_empty() { Some(Weather::default()) } else { crate::net::weather(&cfg.location, cfg.weather_unit.id()) };
+            // A failed refresh keeps the last weather, which is this city's: a new city starts with none.
+            if let Some(w) = w { me.update_if(move |s, _| s.set_weather(&cfg.location, w)) }
             if kicked.recv_timeout(std::time::Duration::from_secs(600)) == Err(std::sync::mpsc::RecvTimeoutError::Disconnected) { break }
         });
     }
@@ -2213,7 +2277,7 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     // Behind everything, so the Island, its dock and bubbles still take their own presses.
     for (i, Rounded { rect: [x, y, w, h], .. }) in s.safe_zones().into_iter().enumerate() {
         canvas = canvas.child(el().key(format!("safe-zone-{i}")).hit().absolute(x, y).size(w, h).a11y_hidden()
-            .on_press_tx(Island::press_beside)
+            .on_press_tx(Island::close)
             .on_hover_change(move |s: &mut Island, hovered, tx| s.set_over(4 + i, hovered, tx)));
     }
     // Windows lets the window take a held drag near the Island (platform::DROP_NEAR); this catches it there, behind the Island.
@@ -2270,6 +2334,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
     let cfg = &s.cfg;
     let fg = cfg.text();
     let (key, content) = match kind {
+        Bubble::Phone => ("bubble-phone".into(), tabs::phone_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Pomodoro => ("bubble-pomodoro".to_string(), tabs::pomodoro_bubble(&s.pomodoro, h * 0.6)),
         Bubble::Download => ("bubble-download".into(), s.download.map_or_else(el, |d| download_ring(s, d, h * 0.6))),
         Bubble::Call => ("bubble-call".into(), tabs::discord_live(s).map_or_else(el, |l| l.bubble(h))),
@@ -2281,6 +2346,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
     };
     let enter = Transition::blur_replace();
     let bubble = el().key(key).role("button").label(match kind {
+        Bubble::Phone => "Phone transfer open: open the Shelf".into(),
         Bubble::Pomodoro => "Pomodoro: open its tab".to_string(),
         Bubble::Download => "Downloading: open Ripple".into(),
         Bubble::Call => "Discord call: open its tab".into(),
@@ -2388,6 +2454,7 @@ fn glance(s: &Island, fg: Color) -> El {
         Some(alert) => text(s.alert_label(alert)).key("label").font(style).color(color),
         // The first live activity takes the right side; the rest take bubbles.
         None if let Some(kind) = s.activities().first().filter(|k| **k != Bubble::CapsLock) => match kind {
+            Bubble::Phone => tabs::phone_live(s).map_or_else(el, |l| l.view(style.features("'tnum' 1"))),
             Bubble::Pomodoro => tabs::pomodoro_live(&s.pomodoro, style),
             Bubble::Download => s.download.map_or_else(el, |d| row().key("download").gap(6.0).center_y()
                 .child(download_ring(s, d, 18.0))
@@ -2772,6 +2839,22 @@ mod tests {
     }
 
     #[test]
+    fn switching_city_drops_the_old_citys_weather_even_when_it_answers_late() {
+        let cfg = Config { location: "Paris".into(), locations: vec!["Paris".into(), "Tokyo".into()], ..Config::default() };
+        let mut s = Island::new(Store::memory(cfg), Vec::new());
+        let (kick, asked) = std::sync::mpsc::channel();
+        s.weather_kick = Some(kick);
+        let weather = |temp| Weather { temp: Some(temp), sun: Some((0, 1)), ..Weather::default() };
+        assert!(s.set_weather("Paris", weather(12)));
+        s.weather_pick("Paris");
+        assert!(s.weather == weather(12) && asked.try_recv().is_err(), "the city already shown");
+        s.weather_pick("Tokyo");
+        assert!(s.cfg.location == "Tokyo" && s.weather == Weather::default() && asked.try_recv().is_ok());
+        assert!(!s.set_weather("Paris", weather(13)) && s.weather == Weather::default(), "Paris answers after the switch");
+        assert!(s.set_weather("Tokyo", weather(9)) && s.weather == weather(9));
+    }
+
+    #[test]
     fn a_scheduled_profile_waits_for_an_open_island_to_close() {
         let mut cfg = Config { standby: true, ..Config::default() };
         cfg.add_profile("Day", 0);
@@ -2962,6 +3045,29 @@ mod tests {
     }
 
     #[test]
+    fn only_an_island_at_the_top_has_windows_kept_below_it() {
+        let space = |cfg: Config, display| Placement::of(&cfg, display).space(&cfg);
+        let at = |position_mode| space(Config { position_mode, ..Config::default() }, (1920.0, 1080.0));
+        assert_eq!([at(Position::TopCenter), at(Position::TopLeft), at(Position::TopRight)], [Some(60.0), Some(55.0), Some(55.0)]);
+        assert_eq!([at(Position::BottomCenter), at(Position::BottomLeft), at(Position::BottomRight)], [None; 3]);
+        assert_eq!(space(Config { notch_mode: true, ..Config::default() }, (1920.0, 1080.0)), Some(34.0));
+        let free = |island_y, display| space(Config { position_mode: Position::Free, island_y, ..Config::default() }, display);
+        assert_eq!(free(10.0, (1920.0, 1080.0)), Some(50.0));
+        assert_eq!([free(400.0, (1920.0, 1080.0)), free(400.0, (1024.0, 600.0))], [None; 2], "low, even where the window fills the display");
+        let large = Config { island_scale: 150.0, position_mode: Position::TopCenter, ..Config::default() };
+        assert_eq!(space(large.clone(), (2560.0, 1440.0)), Some(60.0 * large.zoom()), "as large as the Island is drawn");
+    }
+
+    #[test]
+    fn a_layer_reserves_space_only_along_the_whole_top_edge() {
+        let layer = |cfg| Island::new(Store::memory(cfg), vec![]).layer();
+        let on = Config { reserve_space: true, overlap_panels: true, position_mode: Position::TopCenter, ..Config::default() };
+        assert!(matches!(layer(on.clone()), (OverlayPlacement::Edge { edge: ScreenEdge::Top, .. }, ExclusiveZone::Reserve(60), true)));
+        assert!(matches!(layer(Config { position_mode: Position::BottomCenter, ..on.clone() }), (OverlayPlacement::Rect { .. }, ExclusiveZone::Ignore, false)), "back to the panels setting");
+        assert!(matches!(layer(Config { reserve_space: false, overlap_panels: false, ..on }), (OverlayPlacement::Rect { .. }, ExclusiveZone::Auto, false)));
+    }
+
+    #[test]
     fn the_window_stays_on_the_display_and_the_island_keeps_its_place() {
         let display = (1920.0, 1080.0);
         let at = |mode: Position| {
@@ -3049,10 +3155,28 @@ mod tests {
         s.poll(20.0, tx);
         assert!(s.hidden());
         s.set_hide_app(false);
+        // An open port always shows, alone.
+        s.set_hide_app(true);
+        let status = crate::transfer::Status { client: None, done: 0, progress: None, left: std::time::Duration::from_secs(65), end: None };
+        s.shelf.phone = tabs::PhoneOpen::new(None, "http://192.168.1.7/x", 1, 0, status);
+        assert!(!s.hidden() && !s.shows_track() && s.activities() == [Bubble::Phone] && s.live().as_deref() == Some("1:05"));
+        s.shelf.phone = tabs::Phone::Closed;
+        s.set_hide_app(false);
         // Opened by hand, Large stays.
         s.set_mode(Mode::Large);
         s.set_hide_app(true);
         assert_eq!(s.mode, Mode::Large);
+    }
+
+    #[test]
+    fn removing_the_last_app_to_hide_for_brings_the_island_back() {
+        let mut s = island(Config { hide_apps: vec![crate::config::QuickApp { name: "Zoom".into(), launch: "zoom".into() }], ..Config::default() });
+        s.set_hide_app(true);
+        s.reload();
+        assert!(s.hidden(), "another setting changed");
+        s.store.update(|c| c.hide_apps.clear());
+        s.reload();
+        assert!(!s.hidden(), "no reading follows to say so");
     }
 
     #[test]
@@ -3139,7 +3263,7 @@ mod tests {
         s.hover(true, &mut Tx::default());
         s.set_over(4, true, &mut Tx::default());
         s.hover(false, &mut Tx::default());
-        s.press_beside(&mut Tx::default());
+        s.close(&mut Tx::default());
         s.poll(2.0, &mut Tx::default());
         assert!(s.mode == Mode::Still && !s.hovered);
         // Set to 0, there is none.
@@ -3184,6 +3308,28 @@ mod tests {
         assert_eq!((s.mode, s.close_at), (Mode::Large, Some(3.0)), "the picked colour shows, then closes if left alone");
         s.hover(true, &mut Tx::default());
         assert_eq!(s.close_at, None, "coming back keeps it open");
+    }
+
+    #[test]
+    fn playing_holds_large_open_until_the_script_ends() {
+        let mut s = island(Config { prompter_text: "one two three".into(), prompter_speed: 60, standby: false, ..Config::default() });
+        let tx = &mut Tx::default();
+        s.hover(true, tx);
+        s.toggle(tx);
+        s.set_tab(Tab::Teleprompter);
+        s.prompter_toggle(tx);
+        s.hover(false, tx);
+        s.poll(1.0, tx);
+        assert_eq!(s.mode, Mode::Large, "the pointer left");
+        s.window_focus(false, tx);
+        s.reload();
+        s.set_capture(Some(true), None, tx);
+        s.poll(2.0, tx);
+        assert_eq!(s.mode, Mode::Large, "another window took focus, settings changed, the camera came on");
+        s.poll(3.1, tx);
+        assert_eq!((s.prompting(), s.prompter.at, s.mode), (false, 1.0, Mode::Large));
+        // Tx::default()'s clock stays at 0, so a close 3s later reads as 3.
+        assert_eq!(s.close_at, Some(3.0), "then it closes if left alone");
     }
 
     #[test]
@@ -3259,7 +3405,7 @@ mod tests {
     }
 
     fn headset(battery: Option<u8>) -> Vec<crate::bluetooth::Device> {
-        vec![crate::bluetooth::Device { address: "AA:BB:CC:DD:EE:FF".into(), name: "WH-1000XM4".into(), battery }]
+        vec![crate::bluetooth::Device { address: "AA:BB:CC:DD:EE:FF".into(), name: "WH-1000XM4".into(), battery, link: crate::bluetooth::Link::Steady }]
     }
 
     #[test]
@@ -3305,6 +3451,46 @@ mod tests {
         assert!(!s.set_bluetooth(Vec::new(), &mut tx));
         assert!(s.set_bluetooth(Vec::new(), &mut tx));
         assert_eq!((s.alert(), s.alert_label(Alert::Bluetooth).as_str()), (Some(Alert::Bluetooth), "Disconnected"));
+    }
+
+    #[test]
+    fn a_mouse_that_sleeps_and_wakes_shows_no_alert() {
+        use crate::bluetooth::{Device, Link};
+        let mouse = |link, battery| Device { address: "EB302F55D471".into(), name: "Mouse".into(), battery: Some(battery), link };
+        let mut s = island(Config::default());
+        let mut tx = Tx::default();
+        let mut now = 0.0;
+        // What one poll shows, the alert before it long gone.
+        let mut poll = |devices: Vec<Device>| {
+            now += 10.0;
+            s.poll(now, &mut tx);
+            s.set_bluetooth(devices, &mut tx);
+            s.alert().map(|a| s.alert_label(a))
+        };
+        let shown = |label: &str| Some(label.to_string());
+        assert_eq!(poll(vec![mouse(Link::Asleep, 60)]), None, "paired, but not used yet");
+        assert_eq!(poll(vec![mouse(Link::Steady, 60)]), shown("Connected"), "being paired");
+        for _ in 0..3 { assert_eq!(poll(vec![mouse(Link::Awake, 60)]), None, "known as a mouse since") }
+        assert_eq!(poll(vec![mouse(Link::Awake, 18)]), shown("Mouse 18%"));
+        for _ in 0..3 {
+            for link in [Link::Asleep, Link::Asleep, Link::Asleep, Link::Awake] { assert_eq!(poll(vec![mouse(link, 18)]), None, "{link:?}") }
+        }
+        // A headset comes and goes beside it, whether the mouse is asleep or awake.
+        for link in [Link::Asleep, Link::Awake] {
+            assert_eq!(poll([headset(None), vec![mouse(link, 18)]].concat()), shown("Connected"), "{link:?}");
+            assert_eq!(poll(vec![mouse(link, 18)]), None, "one miss");
+            assert_eq!(poll(vec![mouse(link, 18)]), shown("Disconnected"), "{link:?}");
+        }
+        // Unpaired, or Bluetooth turned off, then back.
+        assert_eq!(poll(Vec::new()), None, "one miss");
+        assert_eq!(poll(Vec::new()), shown("Disconnected"));
+        assert_eq!(poll(vec![mouse(Link::Asleep, 18)]), None, "paired again, still asleep");
+        assert_eq!(poll(vec![mouse(Link::Awake, 18)]), shown("Connected"), "and its 18% was already shown");
+        // Both change in one poll: the alert is the headset's.
+        assert_eq!(poll(Vec::new()), None, "one miss");
+        assert_eq!(poll(headset(None)), shown("Connected"), "as the mouse leaves");
+        assert_eq!(poll(Vec::new()), None, "one miss");
+        assert_eq!(poll(vec![mouse(Link::Awake, 18)]), shown("Disconnected"), "as the mouse connects");
     }
 
     #[test]

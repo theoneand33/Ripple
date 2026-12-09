@@ -3,6 +3,7 @@
 
 mod agents;
 mod assistant;
+mod brightness;
 mod calculator;
 mod calendar;
 mod clipboard;
@@ -12,19 +13,26 @@ mod controls;
 mod colors;
 mod habits;
 mod limits;
+mod markup;
+mod mixer;
 mod monitor;
 mod notes;
 mod overview;
+mod phone;
 mod plugins;
 mod pomodoro;
 mod screentext;
+mod screentime;
 mod search;
 mod shelf;
+mod slider;
 mod stocks;
 mod stremflix;
 mod sync;
 mod t3;
 mod tasks;
+mod translate;
+mod teleprompter;
 mod weather;
 mod workflows;
 
@@ -37,20 +45,27 @@ pub use plugins::live as plugin_live;
 pub use overview::{Contributions, Dashboard, height as overview_height, width as overview_width};
 pub use clocks::Clocks;
 pub use discord::{Discord, live as discord_live, widget as discord_widget};
-pub use controls::Controls;
+pub use controls::{Controls, height as controls_height};
 pub use colors::Colors;
 pub use screentext::{ScreenText, Step as ScreenTextStep};
+pub use screentime::ScreenTime;
 pub use habits::Habits;
 pub use limits::Limits;
+pub use markup::{Shot, size as markup_size};
 pub use notes::{Notes, width as notes_width};
-pub use shelf::{CONVERT as SHELF_CONVERT, Shelf};
-pub use pomodoro::{Clock, Lengths as PomodoroLengths, Pomodoro, bubble as pomodoro_bubble, live as pomodoro_live};
+pub use shelf::{CONVERT as SHELF_CONVERT, Shelf, TRACKED as SHELF_TRACKED};
+pub use phone::{Open as PhoneOpen, Phone, live as phone_live};
+pub use pomodoro::{Clock, Lengths as PomodoroLengths, Phase as PomodoroPhase, Pomodoro, bubble as pomodoro_bubble, live as pomodoro_live};
 pub use search::Finder;
 pub use stocks::Stocks;
 pub use stremflix::Stremflix;
 pub use sync::{SyncState, Syncs};
 pub use t3::T3;
+pub use workflows::open_quick_app;
 pub use tasks::{TaskDraft, Tasks, start_edit};
+pub use translate::{Translate, Translation};
+pub use weather::RainMap;
+pub use teleprompter::Teleprompter;
 
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, el, icon, row, text, text_input};
 
@@ -83,12 +98,15 @@ fn panel(s: &Island, tab: Tab, layer: &mut Vec<El>) -> El {
         Tab::Pomodoro => pomodoro::view(s),
         Tab::Calculator => calculator::view(s),
         Tab::Habits => habits::view(s),
+        Tab::ScreenTime => screentime::view(s),
         Tab::Stocks => stocks::view(s),
         Tab::Clocks => clocks::view(s),
         Tab::Discord => discord::view(s),
-        Tab::Controls => controls::view(s),
+        Tab::Controls => controls::view(s, layer),
         Tab::Colors => colors::view(s),
         Tab::ScreenText => screentext::view(s),
+        Tab::Translate => translate::view(s, layer),
+        Tab::Teleprompter => teleprompter::view(s, layer),
     }
 }
 
@@ -103,6 +121,7 @@ pub const fn size(tab: Tab) -> (f32, f32) {
         Tab::T3 | Tab::Plugins | Tab::Calculator => (420.0, 290.0),
         Tab::Tasks | Tab::Agents => (480.0, 320.0),
         Tab::Habits => (520.0, 290.0),
+        Tab::ScreenTime => (480.0, 300.0),
         Tab::Pomodoro => (440.0, 236.0),
         Tab::Calendar => (560.0, 280.0),
         Tab::Overview => (560.0, 320.0),
@@ -111,9 +130,11 @@ pub const fn size(tab: Tab) -> (f32, f32) {
         Tab::Clipboard => (420.0, 290.0),
         Tab::Weather => (420.0, 280.0),
         Tab::Clocks => (480.0, 300.0),
-        Tab::Controls => (440.0, 230.0),
+        Tab::Controls => (500.0, 282.0),
         Tab::Colors => (520.0, 240.0),
         Tab::ScreenText => (480.0, 290.0),
+        Tab::Translate => (560.0, 300.0),
+        Tab::Teleprompter => (520.0, 250.0),
     }
 }
 
@@ -139,12 +160,15 @@ pub fn icon_of(tab: Tab) -> &'static rune::Icon {
         Tab::Pomodoro => &icons::TIMER,
         Tab::Calculator => &icons::CALCULATOR,
         Tab::Habits => &icons::FLAME,
+        Tab::ScreenTime => &icons::HOURGLASS,
         Tab::Stocks => &icons::TRENDING_UP,
         Tab::Clocks => &icons::CLOCK,
         Tab::Discord => &icons::HEADPHONES,
         Tab::Controls => &icons::POWER,
         Tab::Colors => &icons::PIPETTE,
         Tab::ScreenText => &icons::SCAN_TEXT,
+        Tab::Translate => &icons::LANGUAGES,
+        Tab::Teleprompter => &icons::SCROLL_TEXT,
     }
 }
 
@@ -205,6 +229,8 @@ fn load(s: &mut Island, tab: Tab) {
         Tab::Calculator => s.rates_load(),
         Tab::Stocks => s.stocks_load(),
         Tab::Clocks => s.clocks_load(),
+        Tab::ScreenTime => s.screen_time_load(),
+        Tab::Weather => s.rain.close(),
         Tab::Controls => s.controls_load(),
         Tab::Notes => s.nextcloud_sync(Kind::Notes),
         Tab::Tasks => tasks::entered(s),
@@ -226,19 +252,23 @@ pub fn each_second(s: &mut Island, now: f64) -> bool {
     let agents = s.agents_poll(now);
     if waited(&mut s.stocks.reload_in) && shows(s, Tab::Stocks) { s.stocks_load() }
     if waited(&mut s.contributions.reload_in) && shows_widget(s, Widget::Contributions) { s.contributions_load() }
+    if shows(s, Tab::Controls) { s.brightness_load() }
+    if shows(s, Tab::Controls) { s.mixer_load() }
+    s.rain_tick();
     let clocks = s.pomodoro.tick_all(crate::date::wall());
     if s.chime_due() && !rune::is_headless() { std::thread::spawn(crate::sound::play_chime); }
-    clocks | plugins | agents
+    let phone = s.phone_tick();
+    clocks | plugins | agents | phone | s.prompter_tick(now)
 }
 
 /// Before every frame, from `Island::poll`.
 pub fn poll(s: &mut Island, now: f64, tx: &mut Tx) -> bool {
     if shows(s, Tab::Search) { s.search_poll() }
-    plugins::poll(s, tx) | s.clipboard_poll(now, tx) | tasks::tick_due(s, now, tx)
+    plugins::poll(s, tx) | s.prompter_poll(now, tx) | s.clipboard_poll(now, tx) | tasks::tick_due(s, now, tx) | s.rain_poll(now)
 }
 
 /// The next time a tab needs a poll.
-pub fn deadline(s: &Island) -> Option<f64> { [s.clipboard.copied.map(|c| c.1), tasks::tick_deadline(s)].into_iter().flatten().reduce(f64::min) }
+pub fn deadline(s: &Island) -> Option<f64> { [s.clipboard.copied.map(|c| c.1), tasks::tick_deadline(s), s.rain.next_at, s.prompter_end()].into_iter().flatten().reduce(f64::min) }
 
 /// Picks up a settings change another window made, for the tab showing.
 pub fn reloaded(s: &mut Island, old: &Config) {
@@ -248,6 +278,11 @@ pub fn reloaded(s: &mut Island, old: &Config) {
         (s.stocks.portfolio, s.stocks.generation, s.stocks.reload_in) = (None, s.stocks.generation + 1, Some(2));
     }
     s.pomodoro.set_lengths(PomodoroLengths::of(&s.cfg));
+    if old.shelf_folders != s.cfg.shelf_folders || old.hidden_tabs != s.cfg.hidden_tabs { s.shelf_track() }
+    // A hidden Shelf has nowhere to show or end an open transfer.
+    if s.cfg.hidden_tabs.contains(&Tab::Shelf) { s.phone_close() }
+    if old.screen_time && !s.cfg.screen_time { s.screen_time.log.finish() }
+    s.prompter_reloaded();
     if old.github_user != s.cfg.github_user || old.leetcode_user != s.cfg.leetcode_user { s.contributions.reload_in = Some(2) }
 }
 
@@ -261,10 +296,12 @@ impl Island {
     }
 }
 
-/// What a delete took: a note or an event and where it sat, or the cleared Shelf.
+/// What a delete took: a note or an event and where it sat, the cleared Shelf, or the
+/// teleprompter script a note replaced.
 pub enum Undo {
     Item(Kind, usize, Item),
     Shelf(Vec<std::path::PathBuf>),
+    Script(String),
 }
 
 impl Undo {
@@ -275,6 +312,7 @@ impl Undo {
             Undo::Item(Kind::Tasks, ..) => Tab::Tasks,
             Undo::Item(Kind::Events, ..) => Tab::Calendar,
             Undo::Shelf(_) => Tab::Shelf,
+            Undo::Script(_) => Tab::Teleprompter,
         }
     }
 }
@@ -293,6 +331,8 @@ impl Island {
                 self.save(|c| { let back: Vec<_> = files.into_iter().filter(|f| !c.shelf.contains(f)).collect(); c.shelf.extend(back) });
                 self.nextcloud_shelf_sync();
             }
+            // Swapped, so undoing again brings back the note's copy and what was typed in it.
+            Some(Undo::Script(script)) => self.undo = Some(Undo::Script(self.prompter_replace(script))),
             None => {}
         }
     }

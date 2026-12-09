@@ -152,6 +152,28 @@ pub fn frontmost_names() -> Vec<String> {
     })
 }
 
+/// The screen is locked, or another user's session has it; None when macOS doesn't say.
+pub fn screen_locked() -> Option<bool> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" { fn CGSessionCopyCurrentDictionary() -> *mut AnyObject; }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" { fn CFRelease(object: *const c_void); }
+    // SAFETY: a CFDictionary, toll-free bridged to NSDictionary and released as the Copy rule says,
+    // whose values for these keys are CFBooleans. The pool drains the key strings.
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let session = CGSessionCopyCurrentDictionary();
+        if session.is_null() { return None }
+        let flag = |key: &str| -> Option<bool> {
+            let v: *mut AnyObject = msg_send![session, objectForKey: ns_string(key)];
+            (!v.is_null()).then(|| { let on: objc2::runtime::Bool = msg_send![v, boolValue]; on.as_bool() })
+        };
+        // The first key is there only while locked.
+        let locked = flag("CGSSessionScreenIsLocked") == Some(true) || flag("kCGSSessionOnConsoleKey") == Some(false);
+        CFRelease(session as *const c_void);
+        Some(locked)
+    })
+}
+
 /// The frontmost app has a window covering a whole display at the normal level: a full screen
 /// Space (a zoomed window leaves the menu bar showing, so it doesn't count).
 pub fn frontmost_fullscreen() -> bool {
@@ -262,31 +284,47 @@ pub fn watch_progress(dir: &std::path::Path, put: impl Fn(Vec<crate::downloads::
 
 // --- Display brightness ---
 
-/// The first active display's brightness that reads, as a percent: the built-in panel, or an
-/// Apple display. DisplayServices is private, so it's loaded at run time; None where it's missing.
-pub fn brightness() -> Option<u8> {
+/// DisplayServices' `name`. The framework is private, so it's loaded at run time; None where it or the function is missing.
+fn display_services(name: &std::ffi::CStr) -> Option<*mut c_void> {
+    static LIB: OnceLock<usize> = OnceLock::new();
+    // SAFETY: dlopen and dlsym with NUL-terminated names; the library stays loaded for good.
+    unsafe {
+        let lib = *LIB.get_or_init(|| libc::dlopen(c"/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices".as_ptr(), libc::RTLD_LAZY) as usize);
+        if lib == 0 { return None }
+        Some(libc::dlsym(lib as *mut c_void, name.as_ptr())).filter(|f| !f.is_null())
+    }
+}
+
+/// Each active display whose brightness reads (the built-in panel, or an Apple display): its id,
+/// whether it is built in, and its level from 0 to 1.
+pub fn display_levels() -> Vec<(u32, bool, f32)> {
     type Get = unsafe extern "C" fn(display: u32, brightness: *mut f32) -> i32;
     #[link(name = "CoreGraphics", kind = "framework")]
-    unsafe extern "C" { fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32; }
-    static GET: OnceLock<usize> = OnceLock::new();
-    let get = *GET.get_or_init(|| {
-        let path = c"/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices";
-        // SAFETY: dlopen and dlsym with NUL-terminated names; the library stays loaded for good.
-        unsafe {
-            let lib = libc::dlopen(path.as_ptr(), libc::RTLD_LAZY);
-            if lib.is_null() { 0 } else { libc::dlsym(lib, c"DisplayServicesGetBrightness".as_ptr()) as usize }
-        }
-    });
-    if get == 0 { return None }
-    // SAFETY: a non-null address of DisplayServicesGetBrightness, which has this signature.
+    unsafe extern "C" {
+        fn CGGetActiveDisplayList(max: u32, displays: *mut u32, count: *mut u32) -> i32;
+        fn CGDisplayIsBuiltin(display: u32) -> u32;
+    }
+    let Some(get) = display_services(c"DisplayServicesGetBrightness") else { return Vec::new() };
+    // SAFETY: the address of DisplayServicesGetBrightness, which has this signature.
     let get: Get = unsafe { std::mem::transmute(get) };
     let mut ids = [0u32; 16];
     let mut count = 0;
     // SAFETY: `ids` holds 16 entries and `count` receives how many were filled.
-    if unsafe { CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut count) } != 0 { return None }
-    ids[..count as usize].iter().find_map(|&d| {
+    if unsafe { CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut count) } != 0 { return Vec::new() }
+    ids[..count as usize].iter().filter_map(|&d| {
         let mut level = 0f32;
         // SAFETY: a display id from the list and a place for the 0-1 level; 0 means it was read.
-        (unsafe { get(d, &mut level) } == 0).then(|| (level * 100.0).round().clamp(0.0, 100.0) as u8)
-    })
+        unsafe { (get(d, &mut level) == 0).then(|| (d, CGDisplayIsBuiltin(d) != 0, level.clamp(0.0, 1.0))) }
+    }).collect()
 }
+
+/// Sets a display from `display_levels` to a level from 0 to 1.
+pub fn set_display_level(display: u32, level: f32) {
+    type Set = unsafe extern "C" fn(display: u32, brightness: f32) -> i32;
+    let Some(set) = display_services(c"DisplayServicesSetBrightness") else { return };
+    // SAFETY: the address of DisplayServicesSetBrightness, which has this signature; a display gone since only makes it fail.
+    unsafe { std::mem::transmute::<*mut c_void, Set>(set)(display, level); }
+}
+
+/// The first display's brightness that reads, as a percent.
+pub fn brightness() -> Option<u8> { display_levels().first().map(|d| (d.2 * 100.0).round() as u8) }
