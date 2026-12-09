@@ -55,6 +55,7 @@ libc = "0.2"
 # Audio: an app's name from its exe (src/audio.rs).
 # Desktop: the dark theme's registry values (src/desktop.rs).
 # Paste: the paste shortcut, and whether an app runs as administrator (src/paste.rs).
+# Screen Time: whether the session is locked or idle (src/presence.rs).
 windows-sys = { version = "0.61", features = ["Win32_Devices_Display", "Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Media_Audio", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Storage_FileSystem", "Win32_Security", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 # System: the microphone's capture sessions and the output's peak meter (WASAPI) and the drop target that hears desktop drags (OLE, src/system.rs).
 # Audio: each app's volume and the default output (WASAPI, src/audio.rs).
@@ -70,7 +71,8 @@ block2 = "0.6"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The Island's input shape (clicks outside it reach the windows underneath), desktop drag starts, and the paste shortcut (src/paste.rs).
-x11rb = { version = "0.13", features = ["shape", "xfixes", "xtest"] }
+# Screen Time: how long the computer has been idle (src/presence.rs).
+x11rb = { version = "0.13", features = ["screensaver", "shape", "xfixes", "xtest"] }
 # Whether the compositor has layer-shell, which the Island needs to run natively on Wayland.
 wayland-client = "0.31"
 # The portal's screen colour sampler (src/pick.rs); already in the tree for AccessKit.

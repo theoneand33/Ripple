@@ -38,9 +38,11 @@ mod platform;
 mod plugins;
 #[cfg(target_os = "linux")]
 mod portal;
+mod presence;
 mod qr;
 mod recur;
 mod reminders;
+mod screentime;
 mod settings;
 mod shot;
 mod sound;
@@ -91,7 +93,7 @@ fn tray_pick(island: &Host, id: &str) {
         "toggle" => if island.is_visible() { island.hide() } else { island.show() },
         "settings" => island.update(|s, _| if let Some(w) = &s.settings { w.open() }),
         // Saves a note typed in the last 2 s first; on the UI thread, so the save lands before the quit.
-        _ => { let h = island.clone(); island.update(move |s, _| { s.phone_quit(); s.store.flush(); h.quit() }) }
+        _ => { let h = island.clone(); island.update(move |s, _| { s.phone_quit(); s.flush(); h.quit() }) }
     }
 }
 
@@ -317,6 +319,13 @@ fn island_spec() -> AppSpec<Island> {
                     config::Habit { name: "No sugar".into(), done: Vec::new() },
                 ];
             }),
+            ("screen-time-off", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenTime }),
+            ("screen-time-off-kept", |s| { screen_time_scene(s); s.cfg.screen_time = false }),
+            ("screen-time-empty", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenTime; s.cfg.screen_time = true }),
+            ("screen-time", screen_time_scene),
+            ("screen-time-week", |s| { screen_time_scene(s); (s.screen_time.week, s.screen_time.armed) = (true, true) }),
+            ("screen-time-unreadable", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenTime; s.cfg.screen_time = true; s.screen_time.log.problem = Some(SCREEN_TIME_PROBLEM) }),
+            ("screen-time-stopped", |s| { screen_time_scene(s); s.screen_time.log.problem = Some(SCREEN_TIME_PROBLEM) }),
             ("t3", |s| { s.mode = Mode::Large; s.tab = Tab::T3 }),
             ("stocks", |s| {
                 s.mode = Mode::Large;
@@ -854,6 +863,20 @@ fn phone(files: usize, skipped: usize, client: Option<&str>, done: usize, progre
 /// A scene's Bluetooth device.
 fn bluetooth_device(name: &str, battery: Option<u8>) -> bluetooth::Device { bluetooth::Device { address: name.into(), name: name.into(), battery, link: bluetooth::Link::Steady } }
 
+/// A scene's reason for counting nothing: the longest one.
+const SCREEN_TIME_PROBLEM: &str = "This Wayland desktop doesn't tell Ripple which app is in front. It works on X11, and on GNOME with the Window Calls extension.";
+
+/// A scene: Screen Time with a few apps today and more yesterday.
+fn screen_time_scene(s: &mut Island) {
+    s.mode = Mode::Large;
+    s.tab = Tab::ScreenTime;
+    s.cfg.screen_time = true;
+    s.finder.apps = Some([("Visual Studio Code", "/usr/bin/code"), ("Firefox", "firefox")].map(|(name, launch)| config::QuickApp { name: name.into(), launch: launch.into() }).into());
+    let today = date::days_from_civil(s.today.0, s.today.1, s.today.2);
+    for (program, minutes) in [("code", 164), ("Code", 12), ("firefox", 96), ("org.gnome.Nautilus", 17), ("An app with a remarkably long name", 9), ("", 3), ("mpv", 0)] { s.screen_time.log.put(today, program, minutes * 60 + 20) }
+    for (program, minutes) in [("firefox", 1260), ("gimp", 75)] { s.screen_time.log.put(today - 1, program, minutes * 60) }
+}
+
 /// A scene's VPN exit.
 fn vpn_exit() -> vpn::Exit { vpn::Exit { ip: "185.65.135.1".into(), country: "Sweden".into(), code: "SE".into() } }
 
@@ -1047,7 +1070,7 @@ fn main() {
         if wayland { return overlay_island(screens, store) }
         // The Island only takes focus when clicked, never on launch (macOS and Windows).
         // Saves a note typed since the last per-second save: macOS Quit and logout, Windows logoff and shutdown.
-        let mut app = App::new(island_spec()).keep_running().open_inactive().on_focus(Island::window_focus).on_quit(|s, _| s.store.flush());
+        let mut app = App::new(island_spec()).keep_running().open_inactive().on_focus(Island::window_focus).on_quit(|s, _| s.flush());
         let island = Host::Window(app.handle());
 
         let settings_state = Settings::new(store.clone(), Some(island.clone()), &screens);

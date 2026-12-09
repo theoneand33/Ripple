@@ -152,6 +152,28 @@ pub fn frontmost_names() -> Vec<String> {
     })
 }
 
+/// The screen is locked, or another user's session has it; None when macOS doesn't say.
+pub fn screen_locked() -> Option<bool> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" { fn CGSessionCopyCurrentDictionary() -> *mut AnyObject; }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" { fn CFRelease(object: *const c_void); }
+    // SAFETY: a CFDictionary, toll-free bridged to NSDictionary and released as the Copy rule says,
+    // whose values for these keys are CFBooleans. The pool drains the key strings.
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let session = CGSessionCopyCurrentDictionary();
+        if session.is_null() { return None }
+        let flag = |key: &str| -> Option<bool> {
+            let v: *mut AnyObject = msg_send![session, objectForKey: ns_string(key)];
+            (!v.is_null()).then(|| { let on: objc2::runtime::Bool = msg_send![v, boolValue]; on.as_bool() })
+        };
+        // The first key is there only while locked.
+        let locked = flag("CGSSessionScreenIsLocked") == Some(true) || flag("kCGSSessionOnConsoleKey") == Some(false);
+        CFRelease(session as *const c_void);
+        Some(locked)
+    })
+}
+
 /// The frontmost app has a window covering a whole display at the normal level: a full screen
 /// Space (a zoomed window leaves the menu bar showing, so it doesn't count).
 pub fn frontmost_fullscreen() -> bool {

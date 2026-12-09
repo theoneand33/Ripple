@@ -33,6 +33,7 @@ icons! {
         CALCULATOR = Calculator,
         COFFEE = Coffee,
         FLAME = Flame,
+        HOURGLASS = Hourglass,
         PENCIL = Pencil,
         MAXIMIZE = Maximize2,
         TRENDING_UP = TrendingUp,
