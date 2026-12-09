@@ -63,7 +63,7 @@ You can reorder and hide tabs in Settings.
 
 ### Alerts
 
-Ripple alerts you when a charger connects or the battery runs low, when a Bluetooth device connects, disconnects or runs low (20%, 10% and 5%), and when an app starts using your camera or microphone.
+Ripple alerts you when a charger connects or the battery runs low, when a Bluetooth device connects, disconnects or runs low (20%, 10% and 5%), and when an app starts using your camera or microphone. On Windows, a Bluetooth LE mouse or keyboard that goes to sleep stays connected for these alerts, so switching one off shows none.
 
 VPN alerts (off by default; Settings → Features) show when a VPN connects, changes exit or drops. While it is up, the compact Island shows its exit country and IP. Ripple looks those up on [ipinfo.io](https://ipinfo.io), or on a service whose URL you set; ipinfo.io also steps in when yours fails.
 
