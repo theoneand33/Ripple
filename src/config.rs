@@ -220,9 +220,10 @@ pub struct Provider {
     pub key_hint: &'static str,
 }
 
-pub const PROVIDERS: [Provider; 4] = [
+pub const PROVIDERS: [Provider; 5] = [
     Provider { id: "groq", label: "Groq", url: "https://api.groq.com/openai/v1", model: "llama-3.3-70b-versatile", key_hint: "gsk_..." },
     Provider { id: "openrouter", label: "OpenRouter", url: "https://openrouter.ai/api/v1", model: "meta-llama/llama-3.3-70b-instruct", key_hint: "sk-or-..." },
+    Provider { id: "gemini", label: "Google Gemini", url: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-4-hydrogen", key_hint: "From Google AI Studio" },
     Provider { id: "ollama", label: "Ollama", url: "http://localhost:11434/v1", model: "llama3.2", key_hint: "" },
     Provider { id: "lmstudio", label: "LM Studio", url: "http://localhost:1234/v1", model: "local-model", key_hint: "" },
 ];
@@ -1346,6 +1347,9 @@ mod tests {
         let cfg = Config { ai_provider: "ollama".into(), ..Config::default() };
         assert_eq!(cfg.ai_url(), "http://localhost:11434/v1");
         assert!(cfg.provider().key_hint.is_empty(), "Ollama takes no key");
+        let gemini = Config { ai_provider: "gemini".into(), ..Config::default() }.normalized();
+        assert_eq!(gemini.ai_url(), "https://generativelanguage.googleapis.com/v1beta/openai", "Google's OpenAI-compatible base");
+        assert!(!gemini.provider().key_hint.is_empty(), "Gemini takes a key");
         assert_eq!(Config { ai_url: " http://gpu-box:11434/v1/ ".into(), ..cfg }.ai_url(), "http://gpu-box:11434/v1");
     }
 

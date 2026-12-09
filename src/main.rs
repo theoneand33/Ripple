@@ -977,6 +977,7 @@ fn settings_spec() -> AppSpec<Settings> {
             }),
             ("panel-ai", |s| s.page = Page::Tab(Tab::Assistant)),
             ("panel-translate", |s| s.page = Page::Tab(Tab::Translate)),
+            ("panel-ai-gemini", |s| { s.page = Page::Tab(Tab::Assistant); s.cfg.ai_provider = "gemini".into(); s.ai_model.replace_text(s.cfg.provider().model) }),
             ("panel-pomodoro", |s| s.page = Page::Tab(Tab::Pomodoro)),
             ("panel-pomodoro-long-break", |s| { s.page = Page::Tab(Tab::Pomodoro); s.cfg.pomodoro_long_break = 15 }),
             ("panel-limits", |s| s.page = Page::Tab(Tab::Limits)),
