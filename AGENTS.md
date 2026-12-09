@@ -41,6 +41,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/markup.rs` | Marks drawn into a screenshot's pixels: arrows, boxes, labels, and blurs that keep nothing of what they cover. `tabs/markup.rs` is the tools |
 | `src/ocr.rs` | Text in an image: PP-OCRv6 models, downloaded on first use and run in pure Rust |
 | `src/portal.rs` | xdg-desktop-portal's Screenshot interface (Linux), which `pick.rs` and `shot.rs` share |
+| `src/profiles.rs` | Settings profiles: the settings one holds, switching, and the times of day they start |
 | `src/pick.rs` | Screen sampling: the colour of a clicked pixel, per OS |
 | `src/paste.rs` | Pastes clipboard contents into the window used before the Island: the paste keys per OS, when the app has read each one, and when to stop |
 | `src/qr.rs` | QR codes: those in a captured image and which of them are web links, and drawing one from a text |

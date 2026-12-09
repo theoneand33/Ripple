@@ -39,6 +39,7 @@ mod plugins;
 #[cfg(target_os = "linux")]
 mod portal;
 mod presence;
+mod profiles;
 mod qr;
 mod rainmap;
 mod recur;
@@ -954,6 +955,11 @@ fn settings_spec() -> AppSpec<Settings> {
                 s.installed = vec![app("Google Chrome", "/usr/bin/google-chrome"), app("Chromium", "/usr/bin/chromium")];
                 s.hide_app.edit.replace_text("chrom");
             }),
+            ("profiles", |s| {
+                for (name, at) in [("Work", Some(540)), ("Evening", Some(1110)), ("Presenting", None)] { s.cfg.add_profile(name, 0); s.cfg.set_profile_at(name, at, 0) }
+                s.cfg.pick_profile("Work", 0);
+            }),
+            ("profiles-appearance", |s| { s.cfg.add_profile("Work", 0); s.page = Page::Appearance }),
             ("search", |s| s.query.replace_text("alert")),
             ("panel-stocks", |s| s.page = Page::Tab(Tab::Stocks)),
             ("panel-discord", |s| s.page = Page::Tab(Tab::Discord)),

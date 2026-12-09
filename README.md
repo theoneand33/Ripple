@@ -88,6 +88,8 @@ Once a day Ripple checks GitHub for a newer release and shows an alert when ther
 
 Settings open in their own window from the gear button on the Island. Changes apply to the Island right away. The search box at the top lists only the settings whose names match. Settings → General exports every setting to a file and imports one back; an import that isn't a whole Ripple settings file changes nothing. The file holds your API keys and passwords, so keep it private.
 
+Settings → General → Profiles keeps several sets of settings under names, like Work and Evening. Each profile has its own tabs and their order, Overview tiles, appearance, standby, hiding and quiet hours, and a change you make goes into the one in use. Everything else is shared, so switching never touches notes, tasks, files, history, accounts or API keys. Switch by hand, or give a profile a start time: it runs until the next profile's start, past midnight too, and the first one listed wins when two start together. A switch by hand lasts until the next start. An open Island changes once it closes, and a start missed while Ripple was closed or the computer slept is followed as soon as it runs again.
+
 ## Quick start
 
 ### Installation
