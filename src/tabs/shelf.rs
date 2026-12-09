@@ -1,6 +1,7 @@
 //! Shelf: files dropped on the Island, kept until they are dragged out or removed. A right-click
 //! on a file opens its menu: open, show in folder, rename, convert, compress to .zip, extract a
-//! .zip. A press selects a file (Shift or Ctrl/⌘ adds to the selection) to put in a new folder.
+//! .zip. A press selects a file (Shift or Ctrl/⌘ adds to the selection) to put in a new folder
+//! or convert together.
 
 use std::fs::File;
 use std::io;
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use rune::{DragItem, DragOutcome, El, Key, KeyEvent, Mods, PointerPress, TextEdit, Transition, Tx, col, el, icon, row, text, text_input};
 use rune_kit::{MenuEntry, MenuItem, context_menu};
 
-use super::{Undo, accent, tool, undo_button};
+use super::{Scrolls, Undo, accent, tool, undo_button};
 use crate::config::Tab;
 use crate::convert::{self, Format};
 use crate::icons;
@@ -30,6 +31,8 @@ pub struct Shelf {
     pub name: TextEdit,
     /// The last action's error, or the work in progress.
     status: String,
+    /// The files the last conversion of several left out: each one's name, and why.
+    pub failed: Vec<(String, String)>,
     pub sync: super::SyncState,
     /// A file drag is over the Island.
     pub dropping: bool,
@@ -45,6 +48,12 @@ pub struct Shelf {
 /// The selected files still on the Shelf, in the Shelf's order.
 fn selection(s: &Island) -> Vec<PathBuf> {
     s.cfg.shelf.iter().filter(|f| s.shelf.selected.contains(f)).cloned().collect()
+}
+
+/// What a file's menu acts on: the selection when the file is in it, else the file alone.
+fn chosen(s: &Island, path: &Path) -> Vec<PathBuf> {
+    let selected = selection(s);
+    if selected.iter().any(|f| f == path) { selected } else { vec![path.to_path_buf()] }
 }
 
 /// A press selects the file alone, or clears it when it is all that is selected; with Shift or
@@ -103,6 +112,39 @@ fn job(s: &mut Island, busy: &str, replaces: Vec<PathBuf>, work: impl FnOnce() -
             Err(e) => s.shelf.status = e.to_string(),
         }
     });
+}
+
+/// Converts each file in turn off the UI thread. The new ones go on top of the Shelf together; a
+/// failure is listed and the rest go on.
+fn convert_files(s: &mut Island, files: Vec<PathBuf>, format: &'static Format) {
+    s.shelf.failed.clear();
+    if let [file] = files.as_slice() {
+        let file = file.clone();
+        return job(s, "Converting…", Vec::new(), move || convert_to(&file, format));
+    }
+    let Some(me) = s.me.clone() else { return };
+    s.shelf.status = format!("Converting {} files…", files.len());
+    s.shelf.jobs += 1;
+    me.spawn(move || convert_each(&files, format), |s, (made, failed)| {
+        s.shelf.jobs -= 1;
+        s.shelf.status.clear();
+        s.shelf.failed.extend(failed);
+        if !made.is_empty() {
+            s.shelf_put(&made, |shelf| { shelf.retain(|f| !made.contains(f)); shelf.splice(0..0, made.iter().cloned()); });
+        }
+    });
+}
+
+/// The files made, and the name of each that failed with why.
+fn convert_each(files: &[PathBuf], format: &Format) -> (Vec<PathBuf>, Vec<(String, String)>) {
+    let (mut made, mut failed) = (Vec::new(), Vec::new());
+    for file in files {
+        match convert_to(file, format) {
+            Ok(out) => made.push(out),
+            Err(e) => failed.push((file_name(file), e.to_string())),
+        }
+    }
+    (made, failed)
 }
 
 /// Puts the clipboard on the Shelf: copied files as they are, an image or a text as a new file
@@ -313,29 +355,26 @@ fn menu(s: &Island, path: &Path, tile: El, layer: &mut Vec<El>) -> El {
         .item(MenuItem::new(if cfg!(target_os = "macos") { "Show in Finder" } else { "Show in Folder" }).on_select_tx(act(|_, p, _| system::reveal(&p))))
         .separator()
         .item(MenuItem::new("Rename…").on_select_tx(act(start_rename)));
-    let formats: Vec<MenuEntry> = convert::targets(path).map(|f| {
-        let path = path.to_path_buf();
-        MenuEntry::item(MenuItem::new(f.label).on_select(move |s: &mut Island| {
-            close_menu(s);
-            let path = path.clone();
-            job(s, "Converting…", Vec::new(), move || convert_to(&path, f));
-        }))
+    // The selection when this file is in it, else this file alone.
+    let files = chosen(s, path);
+    let several = files.len() > 1;
+    let formats: Vec<MenuEntry> = convert::common_targets(&files).into_iter().map(|f| {
+        let files = files.clone();
+        MenuEntry::item(MenuItem::new(f.label).on_select(move |s: &mut Island| { close_menu(s); convert_files(s, files.clone(), f) }))
     }).collect();
     if !formats.is_empty() {
         // Rune may report the submenu after the menu has closed, which must not open it again.
         let show = |s: &mut Island, open: bool| if matches!(s.open_select, Some(MENU | CONVERT)) { s.open_select = Some(if open { CONVERT } else { MENU }) };
-        m = m.item(MenuItem::new("Convert To").submenu(formats, s.open_select == Some(CONVERT)).on_submenu(show).on_select(move |s: &mut Island| show(s, true)));
+        m = m.item(MenuItem::new(if several { "Convert Selection To" } else { "Convert To" }).submenu(formats, s.open_select == Some(CONVERT)).on_submenu(show).on_select(move |s: &mut Island| show(s, true)));
     }
     m = m.item(MenuItem::new("Compress").on_select_tx(act(|s, p, _| job(s, "Compressing…", Vec::new(), move || compress(&p)))));
     if is_zip(path) {
         m = m.item(MenuItem::new("Extract Here").on_select_tx(act(|s, p, _| job(s, "Extracting…", Vec::new(), move || extract(&p)))));
     }
-    // The selection when this file is in it, else this file alone.
-    let selected = selection(s);
-    let label = if selected.len() > 1 && selected.iter().any(|f| f == path) { "New Folder with Selection" } else { "New Folder with File" };
+    let label = if several { "New Folder with Selection" } else { "New Folder with File" };
     m = m.item(MenuItem::new(label).on_select_tx(act(|s, p, _| {
-        let selected = selection(s);
-        new_folder(s, if selected.contains(&p) { selected } else { vec![p] })
+        let files = chosen(s, &p);
+        new_folder(s, files)
     })));
     m.item(MenuItem::new("Copy Path").on_select_tx(act(|_, p, tx| tx.copy(p.display().to_string()))))
         .separator()
@@ -430,7 +469,19 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
         let tile = if local { tile.child(text("Not synced").font(s.cfg.font(10.0, 500.0)).color(muted).a11y_hidden()) } else { tile };
         files = files.child(menu(s, path, tile, layer));
     }
-    root.child(el().key("shelf-scroll").w_full().grow(1.0).min_h(0.0).scroll_x().child(files))
+    let root = root.child(el().key("shelf-scroll").w_full().grow(1.0).min_h(0.0).scroll_x().child(files));
+    if s.shelf.failed.is_empty() { root } else { root.child(failures(s)) }
+}
+
+/// The files a conversion of several left out, and why; a long list scrolls.
+fn failures(s: &Island) -> El {
+    let mut list = col().key("shelf-failed-list").w_full();
+    for (i, (name, why)) in s.shelf.failed.iter().enumerate() {
+        list = list.child(text(format!("Couldn't convert {name}: {why}")).key(format!("failed-{i}")).font(s.cfg.font(12.0, 500.0).lh(16.0)).color(accent::red()).w_full().wrap_anywhere());
+    }
+    row().key("shelf-failed").role("alert").w_full().gap(8.0).items_start()
+        .child(el().key("shelf-failed-scroll").grow(1.0).min_w(0.0).max_h(48.0).scrolls().child(list))
+        .child(tool(s, "shelf-failed-close", &icons::X, "Dismiss").on_press(|s: &mut Island| s.shelf.failed.clear()))
 }
 
 #[cfg(test)]
@@ -534,7 +585,31 @@ mod tests {
         std::fs::write(dir.join("bad.png"), "not an image").unwrap();
         assert!(convert_to(&dir.join("bad.png"), jpeg).is_err());
         assert!(!dir.join("bad.jpg").exists(), "a failed conversion leaves nothing");
+
+        // One bad file among good ones is named, and the ones after it are still converted.
+        std::fs::copy(&src, dir.join("last.png")).unwrap();
+        let (made, failed) = convert_each(&[src, dir.join("bad.png"), dir.join("last.png")], jpeg);
+        assert_eq!(made, [dir.join("My.photo 3.jpg"), dir.join("last.jpg")]);
+        assert!(matches!(failed.as_slice(), [(name, why)] if name == "bad.png" && !why.is_empty()), "{failed:?}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_menu_converts_the_selection_its_file_is_in_to_formats_all_of_it_can_take() {
+        use crate::config::{Config, Store};
+        let labels = |files: &[&str]| convert::common_targets(&files.iter().map(PathBuf::from).collect::<Vec<_>>()).iter().map(|f| f.label).collect::<Vec<_>>();
+        assert_eq!(labels(&["a.png", "b.JPG"]), ["WebP (lossless)", "TIFF"], "neither's own format");
+        assert_eq!(labels(&["a.wav", "b.mp4"]), ["MP3"], "a video's sound");
+        assert_eq!(labels(&["a.heic", "b.png"]), ["JPEG", "WebP (lossless)", "TIFF"]);
+        assert_eq!(labels(&["a.docx", "b.xlsx"]), ["PDF"]);
+        assert!(labels(&["a.docx", "b.png"]).is_empty());
+        assert!(labels(&["a.png", "b.mp4"]).is_empty() && labels(&["a.png", "b.txt"]).is_empty() && labels(&[]).is_empty());
+
+        let files = ["/a.png", "/b.png", "/c.png"].map(PathBuf::from);
+        let mut s = Island::new(Store::memory(Config { shelf: files.clone().into(), ..Config::default() }), Vec::new());
+        s.shelf.selected = vec![files[1].clone(), files[0].clone()];
+        assert_eq!(chosen(&s, &files[1]), files[..2], "in the Shelf's order");
+        assert_eq!(chosen(&s, &files[2]), files[2..], "a file outside the selection, alone");
     }
 
     #[test]

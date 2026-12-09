@@ -78,6 +78,12 @@ pub fn targets(path: &Path) -> impl Iterator<Item = &'static Format> {
     formats.iter().copied().filter(move |f| !f.exts.contains(&ext.as_str()))
 }
 
+/// The formats every one of `paths` can be converted to.
+pub fn common_targets(paths: &[PathBuf]) -> Vec<&'static Format> {
+    let Some((first, rest)) = paths.split_first() else { return Vec::new() };
+    targets(first).filter(|f| rest.iter().all(|p| targets(p).any(|t| std::ptr::eq(t, *f)))).collect()
+}
+
 /// Converts `src` into `out`, writing over it. `out` has the format's extension.
 pub fn convert(src: &Path, format: &Format, out: &Path) -> io::Result<()> {
     match format.encoder {
