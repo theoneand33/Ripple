@@ -78,7 +78,7 @@ pub struct Settings {
     bg_image: TextEdit,
     vpn_lookup: TextEdit,
     pub new_city: TextEdit,
-    ai_model: TextEdit,
+    pub ai_model: TextEdit,
     ai_url: TextEdit,
     api_key: TextEdit,
     new_app: AppField,
