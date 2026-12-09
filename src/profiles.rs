@@ -72,7 +72,11 @@ impl Config {
 
     /// A scheduled start came that hasn't been followed: the clock passed one, or while Ripple was
     /// closed, the computer slept or the clock was changed.
-    pub fn profile_due(&self, now: i64) -> bool { self.last_start(now).is_some_and(|(start, _)| start != self.profile_start) }
+    pub fn profile_due(&self, now: i64) -> bool { !self.hour_repeats(now) && self.last_start(now).is_some_and(|(start, _)| start != self.profile_start) }
+
+    /// The start followed last is still to come within the hour: the clock went back an hour, as
+    /// when daylight saving ends. What came before that start isn't followed again, nor is it.
+    fn hour_repeats(&self, now: i64) -> bool { (now + 1..now + 60).contains(&self.profile_start) }
 
     /// Follows the schedule if a start is due. True when that changed the settings.
     pub fn follow_profiles(&mut self, now: i64) -> bool {
@@ -89,7 +93,7 @@ impl Config {
     }
 
     /// Counts the starts so far as followed.
-    fn settle_profiles(&mut self, now: i64) { self.profile_start = self.last_start(now).map_or(0, |(start, _)| start) }
+    fn settle_profiles(&mut self, now: i64) { if !self.hour_repeats(now) { self.profile_start = self.last_start(now).map_or(0, |(start, _)| start) } }
 
     /// An edited schedule changes nothing until a start comes. One that came before the edit and still
     /// waits for the Island to close goes on waiting, unless the edit took it away.
@@ -228,6 +232,19 @@ mod tests {
         assert!(c2 == c && !c2.profile_due(at(2, 14)));
         // The clock set back past the start: the schedule follows the clock.
         assert!(c.profile_due(at(2, 8)));
+    }
+
+    #[test]
+    fn the_hour_repeated_when_daylight_saving_ends_switches_nothing() {
+        let mut c = two();
+        c.set_profile_at("Home", Some(90), MONDAY);
+        c.pick_profile("Work", MONDAY);
+        assert!(c.profile == "Work" && c.follow_profiles(MONDAY + 90) && c.profile == "Home");
+        let second = MONDAY + 60..MONDAY + 120;
+        assert!(second.clone().all(|now| !c.profile_due(now)), "1:00 to 1:59 again");
+        c.pick_profile("Work", MONDAY + 70);
+        assert!(second.clone().all(|now| !c.profile_due(now)) && c.profile == "Work", "a pick made in it stands");
+        assert!(c.profile_due(MONDAY + 9 * 60) && c.profile_due(MONDAY + DAY + 90), "the next starts come as ever");
     }
 
     #[test]
