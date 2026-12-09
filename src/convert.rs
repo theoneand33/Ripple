@@ -120,7 +120,7 @@ fn image(src: &Path, encoder: &Encoder, out: &Path) -> image::ImageResult<()> {
 
 /// Writes `img` with its colour profile, unless the profile is for other channels than it now has
 /// (a CMYK photo decodes to RGB).
-fn encode(img: &DynamicImage, mut encoder: impl ImageEncoder, icc: Option<Vec<u8>>) -> image::ImageResult<()> {
+pub fn encode(img: &DynamicImage, mut encoder: impl ImageEncoder, icc: Option<Vec<u8>>) -> image::ImageResult<()> {
     let space: &[u8] = if img.color().has_color() { b"RGB " } else { b"GRAY" };
     if let Some(icc) = icc.filter(|p| p.get(16..20) == Some(space)) {
         encoder.set_icc_profile(icc).map_err(image::ImageError::Unsupported)?;
