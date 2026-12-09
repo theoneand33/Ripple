@@ -607,6 +607,13 @@ fn island_spec() -> AppSpec<Island> {
                 s.shelf.menu = Some(("/home/me/photo.png".into(), rune::PointerPress { x: 500.0, y: 90.0 }));
                 (s.open_select, s.hovered) = (Some(tabs::SHELF_CONVERT), true);
             }),
+            ("shelf-convert-document", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Shelf;
+                s.cfg.shelf = vec!["/home/me/IMG_2041.heic".into(), "/home/me/Report.docx".into()];
+                s.shelf.menu = Some(("/home/me/Report.docx".into(), rune::PointerPress { x: 500.0, y: 90.0 }));
+                (s.open_select, s.hovered) = (Some(tabs::SHELF_CONVERT), true);
+            }),
             ("shelf-convert-selection", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Shelf;
