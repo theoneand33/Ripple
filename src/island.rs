@@ -1183,11 +1183,14 @@ impl Island {
 
     /// Follows focus from window to window while the Island is open without it: `prior` is else
     /// as old as the pointer's arrival. Ripple's own window leaves it as it is, since a click
-    /// focuses the Island a moment before it hears of it.
-    pub(crate) fn follow_prior(&mut self) {
-        if self.focused || !matches!(self.me, Some(Host::Window(_))) { return }
-        let now = platform::focused_window();
-        if now != self.prior && !now.is_some_and(crate::paste::ours) { self.prior = now }
+    /// focuses the Island a moment before it hears of it. Off the UI thread, as X11 is asked each
+    /// time; the Island hears only of a change.
+    pub(crate) fn follow_prior(&self) {
+        let (false, Some(me @ Host::Window(_)), prior) = (self.focused, self.me.clone(), self.prior) else { return };
+        std::thread::spawn(move || {
+            let now = platform::focused_window();
+            if now != prior && !now.is_some_and(crate::paste::ours) { me.update(move |s, _| if !s.focused && s.prior == prior { s.prior = now }) }
+        });
     }
 
     /// Hands keyboard focus back to the window that had it before the Island took it.
