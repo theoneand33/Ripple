@@ -4,12 +4,15 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod agents;
+mod audio;
 mod bluetooth;
+mod brightness;
 mod calc;
 mod command;
 mod config;
 mod convert;
 mod date;
+mod desktop;
 mod discord;
 mod downloads;
 mod games;
@@ -18,6 +21,7 @@ mod ics;
 mod island;
 mod limits;
 mod links;
+mod markup;
 mod mirror;
 #[cfg(target_os = "macos")]
 mod mac;
@@ -53,6 +57,7 @@ use rune::{App, AppHandle, AppSpec, MacWindowOptions, RunOptions, Tray, TrayEven
 
 use config::{Store, Tab};
 use island::{CANVAS, Host, Island, Mode};
+use markup::Mark;
 use platform::Screen;
 use settings::{Page, Settings};
 
@@ -102,6 +107,21 @@ fn start_tray(island: Host) {
     }
 }
 
+/// A note with a code block that names its language and one that doesn't, for the scenes.
+fn notes_code(s: &mut Island) {
+    (s.mode, s.tab) = (Mode::Large, Tab::Notes);
+    s.cfg.notes = vec![config::Item::new("Scratchpad\n```\nlet plain = \"no language, no colour\";\n```\n```rust\n// Halves the even numbers, größer als 0\nfn halve(xs: &[u32]) -> Vec<u32> {\n    let label = \"π ≈ 3.14\";\n    xs.iter().filter(|x| *x % 2 == 0).map(|x| x / 2).collect()\n}\n```")];
+    s.open_note(0);
+}
+
+/// A scene of Screen Text with `marks` on a made-up receipt.
+fn mark_up(s: &mut Island, marks: &[Mark]) {
+    (s.mode, s.tab) = (Mode::Large, Tab::ScreenText);
+    s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/scenes/receipt.png").as_slice()).map(|i| tabs::Shot::new(i, None));
+    s.markup_start();
+    s.markup_edit(|m| m.extend_from_slice(marks), &mut rune::Tx::default());
+}
+
 fn island_spec() -> AppSpec<Island> {
     AppSpec {
         min_size: Some((0.0, 0.0)),
@@ -132,6 +152,15 @@ fn island_spec() -> AppSpec<Island> {
                 let day = |date, code, high, low| net::Day { date, code: Some(code), high, low };
                 let hours = (0..24).map(|i| net::Hour { at: 1_767_261_600 + i * 3600, code: Some([3, 61, 61, 2, 0, 0][i as usize % 6]), temp: 12 - (i as i32 - 6).abs() / 2 }).collect();
                 s.weather = net::Weather { temp: Some(12), code: Some(3), hours, days: vec![day((2026, 1, 2), 3, 13, 4), day((2026, 1, 3), 61, 9, 5), day((2026, 1, 4), 0, 15, 6), day((2026, 1, 5), 71, 2, -3), day((2026, 1, 6), 95, 11, 7)], sun: None, precip: None };
+            }),
+            ("weather-cities", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Weather;
+                s.cfg.locations = ["Paris", "San Francisco, CA, USA", "Tokyo"].map(Into::into).into();
+                s.cfg.location = "Tokyo".into();
+                let hours = (0..24).map(|i| net::Hour { at: 1_767_261_600 + i * 3600, code: Some([3, 61, 61, 2, 0, 0][i as usize % 6]), temp: 12 - (i as i32 - 6).abs() / 2 }).collect();
+                let days = (2..7).map(|d| net::Day { date: (2026, 1, d), code: Some(3), high: 8 + d as i32, low: 2 }).collect();
+                s.weather = net::Weather { temp: Some(9), code: Some(0), hours, days, sun: None, precip: None };
             }),
             ("search", |s| { s.mode = Mode::Large; s.tab = Tab::Search }),
             ("search-results", |s| {
@@ -277,12 +306,49 @@ fn island_spec() -> AppSpec<Island> {
                 let city = |name: &str, offset: i64| Some(net::City { name: name.into(), offset, sun: Some((now - 4 * 3600, now + 5 * 3600)) });
                 s.clocks.cities = [("London", city("London", 0)), ("New York", city("New York", -5 * 3600)), ("Tokyo", city("Tokyo", 9 * 3600))].map(|(n, c)| (n.to_string(), c)).into();
             }),
-            ("controls", |s| { s.mode = Mode::Large; s.tab = Tab::Controls; s.controls.toggles = [Some(true), Some(false), None, Some(true)]; s.controls.armed = Some(system::Power::Restart) }),
+            ("controls", |s| { s.mode = Mode::Large; s.tab = Tab::Controls; s.controls.toggles = [Some(true), Some(false), None, Some(true), Some(true), None, Some(false)]; s.controls.armed = Some(system::Power::Restart) }),
+            ("controls-brightness", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Controls;
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false), Some(true), Some(false), Some(false)];
+                s.controls.brightness.built_in.displays = vec![brightness::Display::sample("Built-in display", 65)];
+                s.controls.brightness.external.displays = vec![brightness::Display::sample("DELL U2720Q", 30), brightness::Display::sample("DELL U2720Q (2)", 100)];
+            }),
+            ("overview-brightness", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Overview;
+                s.cfg.dashboard = [config::Widget::Clock, config::Widget::Panel(Tab::Controls)].map(config::Tile::new).into();
+                s.cfg.dashboard[1].h = 6;
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false), Some(true), Some(false), Some(false)];
+                s.controls.brightness.built_in.displays = vec![brightness::Display::sample("Built-in display", 65)];
+            }),
+            ("controls-mixer", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Controls;
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false), Some(true), Some(false), Some(false)];
+                s.controls.mixer.audio = sample_audio();
+            }),
+            ("controls-output", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Controls;
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false), Some(true), Some(false), Some(false)];
+                s.controls.mixer.audio = audio::Audio { apps: Vec::new(), ..sample_audio() };
+                for (i, o) in s.controls.mixer.audio.outputs.iter_mut().enumerate() { o.current = i == 2 }
+                (s.open_select, s.hovered) = (Some("output"), true);
+            }),
+            ("overview-mixer", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Overview;
+                s.cfg.dashboard = [config::Widget::Clock, config::Widget::Panel(Tab::Controls)].map(config::Tile::new).into();
+                s.cfg.dashboard[1].h = 6;
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false), Some(true), Some(false), Some(false)];
+                s.controls.mixer.audio = sample_audio();
+            }),
             ("overview-controls", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Overview;
                 s.cfg.dashboard = [config::Widget::Clock, config::Widget::Panel(Tab::Controls)].map(config::Tile::new).into();
-                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false)];
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false), Some(false), Some(true), Some(true)];
             }),
             ("colors", |s| { s.mode = Mode::Large; s.tab = Tab::Colors; s.colors.color = [0xe8, 0x5d, 0x75] }),
             ("screen-text", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText }),
@@ -294,14 +360,25 @@ fn island_spec() -> AppSpec<Island> {
             ("screenshot", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::ScreenText;
-                s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/icons/icon.png").as_slice()).map(|i| (i, None));
+                s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/icons/icon.png").as_slice()).map(|i| tabs::Shot::new(i, None));
             }),
             ("screenshot-saved", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::ScreenText;
-                s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/icons/icon.png").as_slice()).map(|i| (i, None));
+                s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/icons/icon.png").as_slice()).map(|i| tabs::Shot::new(i, None));
                 s.screen_text.result = Some(Ok("PR review queue\nGitHub\n• PR #482 — notch profile switcher polish".into()));
                 s.screen_text.note = Some(Ok("Screenshot saved".into()));
+            }),
+            ("markup", |s| mark_up(s, &[
+                Mark::Box([396.0, 238.0], [492.0, 278.0]),
+                Mark::Blur([208.0, 338.0], [424.0, 370.0]),
+                Mark::Arrow([680.0, 330.0], [506.0, 264.0]),
+                Mark::Text([640.0, 350.0], "Wrong total".into()),
+            ])),
+            ("markup-text", |s| {
+                mark_up(s, &[Mark::Arrow([680.0, 330.0], [506.0, 264.0])]);
+                s.markup_type([640.0, 350.0], &mut rune::Tx::default());
+                s.screen_text.label.replace_text("Wrong to");
             }),
             ("screen-text-qr", |s| {
                 s.mode = Mode::Large;
@@ -317,6 +394,14 @@ fn island_spec() -> AppSpec<Island> {
             }),
             ("screen-text-download", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText; s.screen_text.step = tabs::ScreenTextStep::Reading(true) }),
             ("pomodoro", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.left = 18.0 * 60.0 + 42.0; s.pomodoro.rounds = 2 }),
+            ("pomodoro-long-break", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Pomodoro;
+                s.cfg.pomodoro_long_break = 15;
+                s.pomodoro = tabs::Pomodoro::new(tabs::PomodoroLengths::of(&s.cfg));
+                s.pomodoro.enter(tabs::PomodoroPhase::LongBreak);
+                (s.pomodoro.left, s.pomodoro.rounds) = (11.0 * 60.0 + 30.0, 4);
+            }),
             // Ends on the app clock, which starts near zero in a headless render.
             ("timer", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Timer; s.pomodoro.timer.set(10.0, 0.0); s.pomodoro.timer.left = 4.0 * 60.0 + 12.0 }),
             ("stopwatch", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Stopwatch; s.pomodoro.stopwatch.elapsed = 83.0 }),
@@ -362,6 +447,9 @@ fn island_spec() -> AppSpec<Island> {
                 s.notes.editor.set_caret(at);
                 s.notes.editor.focused = true;
             }),
+            ("notes-code", notes_code),
+            ("notes-code-win95", |s| { s.cfg.set_theme("win95"); notes_code(s) }),
+            ("notes-code-light", |s| { (s.cfg.bg_color, s.cfg.text_color) = ("#FFFFFF".into(), "#1A1A1A".into()); notes_code(s) }),
             ("notes-links", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Notes;
@@ -653,7 +741,7 @@ fn island_spec() -> AppSpec<Island> {
 }
 
 /// A scene's Bluetooth device.
-fn bluetooth_device(name: &str, battery: Option<u8>) -> bluetooth::Device { bluetooth::Device { address: name.into(), name: name.into(), battery } }
+fn bluetooth_device(name: &str, battery: Option<u8>) -> bluetooth::Device { bluetooth::Device { address: name.into(), name: name.into(), battery, link: bluetooth::Link::Steady } }
 
 /// A scene's VPN exit.
 fn vpn_exit() -> vpn::Exit { vpn::Exit { ip: "185.65.135.1".into(), country: "Sweden".into(), code: "SE".into() } }
@@ -695,8 +783,14 @@ fn settings_spec() -> AppSpec<Settings> {
             ("search", |s| s.query.replace_text("alert")),
             ("panel-stocks", |s| s.page = Page::Tab(Tab::Stocks)),
             ("panel-discord", |s| s.page = Page::Tab(Tab::Discord)),
+            ("panel-weather", |s| {
+                s.page = Page::Tab(Tab::Weather);
+                s.cfg.locations = ["Paris", "San Francisco, CA, USA", "Tokyo"].map(Into::into).into();
+                s.cfg.location = "Tokyo".into();
+            }),
             ("panel-ai", |s| s.page = Page::Tab(Tab::Assistant)),
             ("panel-pomodoro", |s| s.page = Page::Tab(Tab::Pomodoro)),
+            ("panel-pomodoro-long-break", |s| { s.page = Page::Tab(Tab::Pomodoro); s.cfg.pomodoro_long_break = 15 }),
             ("panel-limits", |s| s.page = Page::Tab(Tab::Limits)),
             ("panel-shelf", |s| s.page = Page::Tab(Tab::Shelf)),
             ("panel-shelf-folders", |s| {
@@ -872,4 +966,14 @@ fn discord_scene(s: &mut Island) {
     let m = |id: &str, name: &str, speaking, off| discord::Member { id: id.into(), name: name.into(), avatar: None, speaking, muted: off, deafened: off };
     let members = vec![m("1", "Ada", true, false), m("2", "Bob", false, true), m("3", "Carol with a very long display name", false, false), m("4", "Dee", false, false)];
     s.discord_set(Ok(discord::Voice { channel: Some(discord::Channel { id: "c".into(), name: "General".into(), members }), mute: true, deaf: false }));
+}
+
+/// Three apps, one muted, and three outputs for the scenes.
+fn sample_audio() -> audio::Audio {
+    let app = |name: &str, volume, muted| audio::App { id: name.into(), name: name.into(), volume, muted, playing: true };
+    let output = |name: &str, current| audio::Output { id: name.into(), name: name.into(), current };
+    audio::Audio {
+        apps: vec![app("Discord", 100, false), app("Firefox", 35, true), app("Some Game With A Very Long Window Name: Definitive Edition", 72, false)],
+        outputs: vec![output("Built-in Audio Analogue Stereo", true), output("WH-1000XM5", false), output("Family 17h/19h HD Audio Controller Digital Stereo (HDMI 2)", false)],
+    }
 }
