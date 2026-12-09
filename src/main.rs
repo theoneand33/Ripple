@@ -413,6 +413,14 @@ fn island_spec() -> AppSpec<Island> {
             ("timer", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Timer; s.pomodoro.timer.set(10.0, 0.0); s.pomodoro.timer.left = 4.0 * 60.0 + 12.0 }),
             ("stopwatch", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Stopwatch; s.pomodoro.stopwatch.elapsed = 83.0 }),
             ("timer-done", |s| { s.pomodoro.timer.rung = true; s.pomodoro.timer.left = 0.0 }),
+            ("timer-label", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Timer; s.pomodoro.timer.set(10.0, 0.0); s.pomodoro.timer.left = 4.0 * 60.0 + 12.0; s.pomodoro.timer.name.replace_text("pasta") }),
+            ("timer-label-live", |s| {
+                let now = crate::date::wall();
+                s.pomodoro.timer.name.replace_text("pasta");
+                s.pomodoro.timer.ends = Some(now + 4.0 * 60.0 + 12.0);
+                s.pomodoro.tick_all(now);
+            }),
+            ("timer-label-done", |s| { s.pomodoro.timer.name.replace_text("pasta"); s.pomodoro.timer.rung = true; s.pomodoro.timer.left = 0.0 }),
             ("stopwatch-live", |s| { s.pomodoro.stopwatch.elapsed = 3723.0; s.pomodoro.stopwatch.since = Some(crate::date::wall() - 3723.0) }),
             ("pomodoro-live", |s| { let now = crate::date::wall(); s.pomodoro.ends = Some(now + 15.0 * 60.0 + 23.0); s.pomodoro.tick(now); }),
             ("match", |s| {
