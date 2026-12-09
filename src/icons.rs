@@ -46,6 +46,7 @@ icons! {
         SCAN_TEXT = ScanText,
         LANGUAGES = Languages,
         CLOCK = Clock,
+        MAP = Map,
         MOON = Moon,
         SUNRISE = Sunrise,
         SUNSET = Sunset,

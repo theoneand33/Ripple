@@ -447,6 +447,7 @@ pub struct Island {
     pub stocks: tabs::Stocks,
     pub contributions: tabs::Contributions,
     pub clocks: tabs::Clocks,
+    pub rain: tabs::RainMap,
     pub discord: tabs::Discord,
     pub screen_time: tabs::ScreenTime,
     /// Wakes the watcher of the app in front, which sleeps while nothing needs it.
@@ -605,6 +606,7 @@ impl Island {
             stocks: tabs::Stocks::default(),
             contributions: tabs::Contributions::default(),
             clocks: tabs::Clocks::default(),
+            rain: tabs::RainMap::default(),
             discord: tabs::Discord::default(),
             screen_time: tabs::ScreenTime::new(store.dir().as_deref()),
             front_kick: None,

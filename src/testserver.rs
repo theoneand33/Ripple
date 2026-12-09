@@ -18,27 +18,33 @@ impl Request {
     }
 }
 
-pub struct Response {
+pub struct Response<Body = String> {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: String,
+    pub body: Body,
 }
 
 pub fn json(status: u16, body: serde_json::Value) -> Response {
     Response { status, headers: vec![("content-type".into(), "application/json".into())], body: body.to_string() }
 }
 
-type Handler = dyn Fn(&Request) -> Response + Send + Sync;
+type Handler = dyn Fn(&Request) -> Response<Vec<u8>> + Send + Sync;
 type WsHandler = dyn Fn(&str) -> String + Send + Sync;
 
 /// Serves until the test process ends; returns `http://127.0.0.1:<port>`.
 pub fn serve(handler: impl Fn(&Request) -> Response + Send + Sync + 'static) -> String { serve_ws(handler, |_| String::new()) }
 
+/// `serve`, for bodies that aren't text.
+pub fn serve_bytes(handler: impl Fn(&Request) -> Response<Vec<u8>> + Send + Sync + 'static) -> String { listen(Arc::new(handler), Arc::new(|_: &str| String::new())) }
+
 /// `serve`, with `on_ws` answering each text message on `/ws`.
 pub fn serve_ws(handler: impl Fn(&Request) -> Response + Send + Sync + 'static, on_ws: impl Fn(&str) -> String + Send + Sync + 'static) -> String {
+    listen(Arc::new(move |r: &Request| { let Response { status, headers, body } = handler(r); Response { status, headers, body: body.into_bytes() } }), Arc::new(on_ws))
+}
+
+fn listen(handler: Arc<Handler>, on_ws: Arc<WsHandler>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let (handler, on_ws): (Arc<Handler>, Arc<WsHandler>) = (Arc::new(handler), Arc::new(on_ws));
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (handler, on_ws) = (handler.clone(), on_ws.clone());
@@ -78,7 +84,6 @@ fn connection(stream: TcpStream, handler: &Handler, on_ws: &WsHandler) {
     let mut out = format!("HTTP/1.1 {} X\r\ncontent-length: {}\r\nconnection: close\r\n", response.status, response.body.len());
     for (k, v) in &response.headers { out.push_str(&format!("{k}: {v}\r\n")) }
     out.push_str("\r\n");
-    out.push_str(&response.body);
     let mut stream = reader.into_inner();
-    let _ = stream.write_all(out.as_bytes());
+    let _ = stream.write_all(&[out.as_bytes(), &response.body].concat());
 }
