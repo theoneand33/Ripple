@@ -20,7 +20,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/ai.rs` | One streamed answer from the AI provider set in Settings, for the AI Assistant and Translate |
 | `src/stocks.rs` | Stock quotes (Yahoo Finance) and the Sure portfolio |
 | `src/transfer.rs` | Phone transfer: the HTTP server for one transfer with a phone on the local network, and what it refuses. `tabs/phone.rs` starts, shows and ends it |
-| `src/convert.rs` | File conversion for the Shelf: images in Rust, audio and video through `ffmpeg` |
+| `src/convert.rs` | File conversion for the Shelf: images and animations in Rust, audio, video and HEIC through `ffmpeg` (HEIC through `sips` on macOS), documents through LibreOffice |
 | `src/track.rs` | Tracked folders: finds files new in a folder once they are fully written, one thread per folder. Read-only |
 | `src/downloads.rs` | Download progress from each OS, shown as a live activity |
 | `src/vpn.rs` | VPN tunnels up now, and the exit IP and country (the user's lookup URL, else ipinfo.io), shown as an alert and a live activity |
