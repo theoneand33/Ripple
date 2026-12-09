@@ -102,6 +102,13 @@ fn start_tray(island: Host) {
     }
 }
 
+/// A note with a code block that names its language and one that doesn't, for the scenes.
+fn notes_code(s: &mut Island) {
+    (s.mode, s.tab) = (Mode::Large, Tab::Notes);
+    s.cfg.notes = vec![config::Item::new("Scratchpad\n```\nlet plain = \"no language, no colour\";\n```\n```rust\n// Halves the even numbers, größer als 0\nfn halve(xs: &[u32]) -> Vec<u32> {\n    let label = \"π ≈ 3.14\";\n    xs.iter().filter(|x| *x % 2 == 0).map(|x| x / 2).collect()\n}\n```")];
+    s.open_note(0);
+}
+
 fn island_spec() -> AppSpec<Island> {
     AppSpec {
         min_size: Some((0.0, 0.0)),
@@ -393,6 +400,9 @@ fn island_spec() -> AppSpec<Island> {
                 s.notes.editor.set_caret(at);
                 s.notes.editor.focused = true;
             }),
+            ("notes-code", notes_code),
+            ("notes-code-win95", |s| { s.cfg.set_theme("win95"); notes_code(s) }),
+            ("notes-code-light", |s| { (s.cfg.bg_color, s.cfg.text_color) = ("#FFFFFF".into(), "#1A1A1A".into()); notes_code(s) }),
             ("notes-links", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Notes;

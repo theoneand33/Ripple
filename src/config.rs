@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use rune::Color;
 use rune::prefs::Prefs;
 use rune::tok::{Family, TextStyle};
+use rune_kit::syntax::{Syntax, SyntaxTheme};
 use rune_kit::{Kit, PaletteSeed};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -880,6 +881,19 @@ impl Config {
         kit
     }
 
+    /// The colours of code in this theme, over `fill` on the Island's own: rune-kit's, each moved towards
+    /// the text colour until it reads (WCAG AA), as the user picks both colours freely.
+    pub fn syntax(&self, fill: Color) -> SyntaxTheme {
+        use Syntax::*;
+        let (bg, fg) = (over(fill, self.bg()), self.text().alpha(1.0));
+        [Keyword, String, Number, Comment, Type, Function, Property, Punctuation, Inserted, Deleted, Parameter, Heading, Link, Operator, Regex, Attribute, Variable].into_iter()
+            .fold(SyntaxTheme::from_kit(&self.kit()), |theme, kind| {
+                let color = theme.color(kind);
+                let mut steps = (0..=10).map(|i| color.mix(fg, i as f32 / 10.0));
+                theme.with(kind, steps.find(|c| contrast(*c, bg) >= 4.5).unwrap_or(fg))
+            })
+    }
+
     /// Quiet hours cover `hour` (0-23).
     pub fn quiet_at(&self, hour: u32) -> bool {
         let (from, to) = (self.quiet_from, self.quiet_to);
@@ -907,6 +921,19 @@ impl Config {
         let e = SEARCH_ENGINES.iter().find(|e| e.0 == self.search_engine).unwrap_or(&SEARCH_ENGINES[0]);
         (e.1, e.2)
     }
+}
+
+/// `top` painted on `bottom`, blended in sRGB as the windows are.
+fn over(top: Color, bottom: Color) -> Color {
+    use rune::color::{srgb_decode, srgb_encode};
+    let blend = |t: f32, b: f32| srgb_decode(srgb_encode(t) * top.a + srgb_encode(b) * (1.0 - top.a));
+    Color { r: blend(top.r, bottom.r), g: blend(top.g, bottom.g), b: blend(top.b, bottom.b), a: 1.0 }
+}
+
+/// WCAG's contrast ratio of two opaque colours, 1 to 21.
+fn contrast(a: Color, b: Color) -> f32 {
+    let (a, b) = (a.luminance(), b.luminance());
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// CSS colours as the settings fields take them: `#rgb`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`.
@@ -1023,6 +1050,23 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn code_reads_in_every_theme() {
+        let own = [("#FFFFFF", "#1A1A1A"), ("#2B2B2B", "#E0E0E0"), ("#808080", "#000000"), ("#FFF1CC", "#553300"), ("#103050", "#FFFFFF")];
+        for (bg, text) in THEMES.iter().map(|t| (t.2, t.3)).chain(own) {
+            let cfg = Config { bg_color: bg.into(), text_color: text.into(), ..Config::default() };
+            let fill = cfg.text().alpha(0.09);
+            let theme = cfg.syntax(fill);
+            for kind in [Syntax::Comment, Syntax::Keyword, Syntax::String, Syntax::Number, Syntax::Type, Syntax::Function, Syntax::Property, Syntax::Punctuation, Syntax::Operator, Syntax::Variable] {
+                let ratio = contrast(theme.color(kind), over(fill, cfg.bg()));
+                assert!(ratio >= 4.5, "{kind:?} on {bg}: {ratio}");
+            }
+            // On mid grey nothing but the text colour reads.
+            assert!(bg == "#808080" || theme.color(Syntax::Keyword) != theme.color(Syntax::String), "still told apart on {bg}");
+        }
+        assert_eq!(contrast(Color::WHITE, Color::BLACK).round(), 21.0);
+    }
 
     #[test]
     fn colours_parse_as_css_writes_them() {
