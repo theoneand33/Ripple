@@ -663,6 +663,21 @@ fn island_spec() -> AppSpec<Island> {
                 s.shelf.menu = Some(("/home/me/photo.png".into(), rune::PointerPress { x: 500.0, y: 90.0 }));
                 (s.open_select, s.hovered) = (Some(tabs::SHELF_CONVERT), true);
             }),
+            ("shelf-convert-selection", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Shelf;
+                s.cfg.shelf = ["/home/me/beach.png", "/home/me/boat.jpg", "/home/me/notes.txt"].map(Into::into).into();
+                s.shelf.selected = s.cfg.shelf[..2].to_vec();
+                s.shelf.menu = Some(("/home/me/boat.jpg".into(), rune::PointerPress { x: 500.0, y: 90.0 }));
+                (s.open_select, s.hovered) = (Some(tabs::SHELF_CONVERT), true);
+            }),
+            ("shelf-convert-failed", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Shelf;
+                s.cfg.shelf = ["/home/me/beach.webp", "/home/me/beach.png", "/home/me/boat.jpg", "/home/me/scan.tiff"].map(Into::into).into();
+                s.shelf.selected = s.cfg.shelf[1..].to_vec();
+                s.shelf.failed = [("boat.jpg", "The image format could not be determined"), ("scan.tiff", "No such file or directory (os error 2)")].map(|(f, e)| (f.into(), e.into())).into();
+            }),
             ("shelf-rename", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Shelf;
