@@ -314,61 +314,132 @@ pub fn focused_window() -> Option<WindowId> {
     { crate::mac::frontmost_pid().map(WindowId::App) }
 }
 
-/// What names the focused window's app: its program or class names, and its title (not on
-/// macOS). Empty when no window has focus or none can be asked for: on Wayland only GNOME
-/// tells, through the Window Calls extension. Blocks; call it off the UI thread.
-pub fn focused_names() -> Vec<String> {
+/// The app with keyboard focus.
+pub struct Front {
+    /// What names its window (`QuickApp::owns`): its program or class names, and its title (not on macOS).
+    pub names: Vec<String>,
+    /// The program alone, never the title; None for a window that doesn't name one.
+    pub program: Option<String>,
+}
+
+/// The app with focus now: None when no window has it or Ripple itself does, and why when the
+/// system doesn't tell. On Wayland only GNOME does, through the Window Calls extension. Blocks;
+/// call it off the UI thread.
+pub fn front() -> Result<Option<Front>, &'static str> {
     #[cfg(target_os = "linux")]
     {
-        if gnome_wayland() { return gnome_windows().and_then(|l| focused_in(&l).map(gnome_names)).unwrap_or_default() }
-        let names = || -> Result<Vec<String>, Box<dyn std::error::Error>> {
-            let Some(window) = x11_active()? else { return Ok(Vec::new()) };
-            x11_names(&x11rb::connect(None)?.0, window)
-        };
-        names().unwrap_or_default()
+        if gnome_wayland() {
+            let windows = gnome_windows().ok_or("GNOME doesn't tell Ripple which app is in front. Install the Window Calls extension to let it.")?;
+            return Ok(focused_in(&windows).map(|w| Front { names: gnome_names(w), program: gnome_classes(w).pop() }));
+        }
+        if crate::system::wayland_session() { return Err("This Wayland desktop doesn't tell Ripple which app is in front. It works on X11, and on GNOME with the Window Calls extension.") }
+        x11_front().map_err(|_| "Ripple can't ask the X server which app is in front.")?
     }
     #[cfg(windows)]
-    { match focused_window() { Some(WindowId::Hwnd(hwnd)) => window_names(hwnd), None => Vec::new() } }
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowExW, GetWindowThreadProcessId};
+        let Some(WindowId::Hwnd(hwnd)) = focused_window() else { return Ok(None) };
+        let mut pid = 0;
+        // SAFETY: a valid out pointer; a stale window only makes the call fail.
+        unsafe { GetWindowThreadProcessId(hwnd as _, &mut pid) };
+        if pid == std::process::id() { return Ok(None) }
+        let mut program = window_program(hwnd);
+        // Store apps share one frame program; the app's own window is inside it.
+        if program.as_deref() == Some("ApplicationFrameHost") {
+            let class: Vec<u16> = "Windows.UI.Core.CoreWindow\0".encode_utf16().collect();
+            // SAFETY: a NUL-terminated class name; a stale window only makes the call fail.
+            let inner = unsafe { FindWindowExW(hwnd as _, std::ptr::null_mut(), class.as_ptr(), std::ptr::null()) };
+            if !inner.is_null() { program = window_program(inner as isize) }
+        }
+        Ok(Some(Front { names: window_names(hwnd), program }))
+    }
     #[cfg(target_os = "macos")]
-    { crate::mac::frontmost_names() }
+    {
+        if crate::mac::frontmost_pid().is_none_or(|pid| pid as u32 == std::process::id()) { return Ok(None) }
+        let names = crate::mac::frontmost_names();
+        Ok(Some(Front { program: names.first().cloned(), names }))
+    }
+}
+
+/// The inner error is a window manager that doesn't say which window is active, which would
+/// otherwise read as no window having focus.
+#[cfg(target_os = "linux")]
+fn x11_front() -> Result<Result<Option<Front>, &'static str>, Box<dyn std::error::Error>> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let atom = |name: &[u8]| -> Result<u32, Box<dyn std::error::Error>> { Ok(conn.intern_atom(false, name)?.reply()?.atom) };
+    let (supported, check, active, pid) = (atom(b"_NET_SUPPORTED")?, atom(b"_NET_SUPPORTING_WM_CHECK")?, atom(b"_NET_ACTIVE_WINDOW")?, atom(b"_NET_WM_PID")?);
+    let front = conn.get_property(false, root, active, AtomEnum::WINDOW, 0, 1)?.reply()?.value32().and_then(|mut v| v.next());
+    let tells = match conn.get_property(false, root, check, AtomEnum::WINDOW, 0, 1)?.reply()?.value32().and_then(|mut v| v.next()) {
+        // One that crashed leaves its last active window behind, but not the window that shows it runs.
+        Some(window) => conn.get_property(false, window, check, AtomEnum::WINDOW, 0, 1)?.reply().is_ok_and(|r| r.value_len > 0)
+            && conn.get_property(false, root, supported, AtomEnum::ATOM, 0, 4096)?.reply()?.value32().is_some_and(|mut v| v.any(|a| a == active)),
+        // An older one has no such window, and may still say what is active.
+        None => front.is_some(),
+    };
+    if !tells { return Ok(Err("The window manager doesn't tell Ripple which app is in front.")) }
+    let window = front.unwrap_or(x11rb::NONE);
+    if window == x11rb::NONE { return Ok(Ok(None)) }
+    // A window that just closed answers an error: nothing is in front yet.
+    let Ok(owner) = conn.get_property(false, window, pid, AtomEnum::CARDINAL, 0, 1)?.reply() else { return Ok(Ok(None)) };
+    if owner.value32().and_then(|mut v| v.next()) == Some(std::process::id()) { return Ok(Ok(None)) }
+    // The class, not the instance before it: a browser names a web app's instance after its site.
+    Ok(Ok(Some(Front { names: x11_names(&conn, window)?, program: split_names(&x11_class(&conn, window)?, &[]).pop() })))
+}
+
+/// A process's exe, where it lets itself be asked.
+#[cfg(windows)]
+pub fn exe_path(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    // SAFETY: a sized buffer with its length; a process we may not open only makes the calls fail.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() { return None }
+        let (mut buf, mut len) = ([0u16; 1024], 1024u32);
+        let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(process);
+        read.then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    }
 }
 
 /// The window's exe name without `.exe`, and its title.
 #[cfg(windows)]
 pub fn window_names(hwnd: isize) -> Vec<String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND};
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowTextW, GetWindowThreadProcessId};
-    let hwnd = hwnd as HWND;
-    let mut names = Vec::new();
-    // SAFETY: sized buffers with their lengths; a stale window or a process we may not open only makes the calls fail.
-    unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd, &mut pid);
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if !process.is_null() {
-            let (mut buf, mut len) = ([0u16; 1024], 1024u32);
-            if QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0 {
-                let path = String::from_utf16_lossy(&buf[..len as usize]);
-                if let Some(stem) = std::path::Path::new(&path).file_stem() { names.push(stem.to_string_lossy().into_owned()) }
-            }
-            CloseHandle(process);
-        }
-        let mut title = [0u16; 512];
-        let n = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
-        if n > 0 { names.push(String::from_utf16_lossy(&title[..n as usize])) }
-    }
-    names
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    let mut title = [0u16; 512];
+    // SAFETY: a sized buffer with its length; a stale window only makes the call fail.
+    let n = unsafe { GetWindowTextW(hwnd as HWND, title.as_mut_ptr(), title.len() as i32) };
+    window_program(hwnd).into_iter().chain((n > 0).then(|| String::from_utf16_lossy(&title[..n as usize]))).collect()
+}
+
+/// The window's exe name without `.exe`.
+#[cfg(windows)]
+fn window_program(hwnd: isize) -> Option<String> {
+    let mut pid = 0;
+    // SAFETY: a valid out pointer; a stale window only makes the call fail.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd as _, &mut pid) };
+    Some(std::path::Path::new(&exe_path(pid)?).file_stem()?.to_string_lossy().into_owned())
 }
 
 /// The window's class names and its title. A window that just closed has none.
 #[cfg(target_os = "linux")]
 pub fn x11_names(conn: &impl x11rb::connection::Connection, window: u32) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    use x11rb::protocol::xproto::ConnectionExt;
     let (name, utf8) = (conn.intern_atom(false, b"_NET_WM_NAME")?.reply()?.atom, conn.intern_atom(false, b"UTF8_STRING")?.reply()?.atom);
-    let class = conn.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)?.reply().map(|r| r.value).unwrap_or_default();
+    let class = x11_class(conn, window)?;
     let title = conn.get_property(false, window, name, utf8, 0, 256)?.reply().map(|r| r.value).unwrap_or_default();
     Ok(split_names(&class, &title))
+}
+
+/// The window's WM_CLASS; empty for one that just closed.
+#[cfg(target_os = "linux")]
+fn x11_class(conn: &impl x11rb::connection::Connection, window: u32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    Ok(conn.get_property(false, window, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)?.reply().map(|r| r.value).unwrap_or_default())
 }
 
 /// WM_CLASS is the instance and class names, each NUL-terminated; then the title.
@@ -483,7 +554,12 @@ fn gnome_windows() -> Option<Vec<serde_json::Value>> {
 /// The class names and title of a window in Window Calls' list; older versions list no title.
 #[cfg(target_os = "linux")]
 fn gnome_names(window: &serde_json::Value) -> Vec<String> {
-    ["wm_class_instance", "wm_class", "title"].iter().filter_map(|k| window[*k].as_str()).map(str::to_string).collect()
+    gnome_classes(window).into_iter().chain(window["title"].as_str().map(str::to_string)).collect()
+}
+
+#[cfg(target_os = "linux")]
+fn gnome_classes(window: &serde_json::Value) -> Vec<String> {
+    ["wm_class_instance", "wm_class"].iter().filter_map(|k| window[*k].as_str()).map(str::to_string).collect()
 }
 
 /// The focused window in Window Calls' list, unless it is Ripple's own.
@@ -617,8 +693,9 @@ fn x11_activate(window: u32) -> Result<(), Box<dyn std::error::Error>> {
     let root = conn.setup().roots[screen].root;
     let active = conn.intern_atom(false, b"_NET_ACTIVE_WINDOW")?.reply()?.atom;
     let event = ClientMessageEvent::new(32, window, active, [2, x11rb::CURRENT_TIME, 0, 0, 0]);
-    conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?;
-    conn.flush()?;
+    // Waits for the server to take it: the connection closes next, and X may drop what a closed
+    // client sent but it hadn't read yet, so focus now and then stayed on the Island.
+    conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?.check()?;
     Ok(())
 }
 
