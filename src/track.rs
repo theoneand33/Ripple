@@ -399,7 +399,7 @@ mod tests {
 
         // Untracked and tracked again before its thread looks: still one thread, and a fresh start.
         for _ in 0..50 { set(&[]); set(std::slice::from_ref(&a)) }
-        assert_eq!(t.lock().folders.len(), 2);
+        assert!(t.lock().folders.get(&a).is_some_and(Option::is_some), "tracked; the other folder's thread may have ended");
         set(&[]);
         let until = Instant::now() + wait;
         while !t.lock().folders.is_empty() { assert!(Instant::now() < until, "a thread never ended"); std::thread::sleep(EVERY) }
