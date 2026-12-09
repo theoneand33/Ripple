@@ -1,4 +1,6 @@
-//! URL text: percent-encoding and the origin of a URL.
+//! URL text: percent-encoding, the origin of a URL, and a path as a `file://` URL.
+
+use std::path::Path;
 
 pub fn percent_decode(s: &str) -> String { String::from_utf8_lossy(&percent_decode_bytes(s)).into_owned() }
 
@@ -22,6 +24,18 @@ pub fn percent_encode(s: &str) -> String {
     })
 }
 
+/// `file://` URL of a path, each segment percent-encoded; a Windows drive keeps its colon.
+pub fn file_url(path: &Path) -> String {
+    let p = path.to_string_lossy();
+    // Only Windows separates with `\`; elsewhere it's part of a name and is encoded.
+    let p = if cfg!(windows) { p.replace('\\', "/") } else { p.into_owned() };
+    let enc: Vec<String> = p.split('/').map(|seg| if seg.len() == 2 && seg.ends_with(':') { seg.into() } else { percent_encode(seg) }).collect();
+    let joined = enc.join("/");
+    // A Windows UNC path `\\server\share` names its server as the URL's host.
+    if cfg!(windows) && joined.starts_with("//") { format!("file:{joined}") }
+    else if joined.starts_with('/') { format!("file://{joined}") } else { format!("file:///{joined}") }
+}
+
 /// `scheme://host[:port]`: the URL up to its path.
 pub fn origin(url: &str) -> &str {
     let after_scheme = url.find("://").map_or(0, |i| i + 3);
@@ -37,6 +51,17 @@ mod tests {
         assert_eq!(percent_encode("rust & c++ ü"), "rust%20%26%20c%2B%2B%20%C3%BC");
         assert_eq!(percent_decode("/tmp/a%20b%2Fc.png"), "/tmp/a b/c.png");
         assert_eq!(percent_decode("100%"), "100%");
+    }
+
+    #[test]
+    fn file_urls_encode_each_segment() {
+        assert_eq!(file_url(Path::new("/home/me/My Notes/a#1.txt")), "file:///home/me/My%20Notes/a%231.txt");
+        #[cfg(windows)]
+        assert_eq!(file_url(Path::new(r"C:\Users\me\a b.pdf")), "file:///C:/Users/me/a%20b.pdf");
+        #[cfg(windows)]
+        assert_eq!(file_url(Path::new(r"\\server\share\a.pdf")), "file://server/share/a.pdf");
+        #[cfg(not(windows))]
+        assert_eq!(file_url(Path::new(r"/home/me/foo\bar.txt")), "file:///home/me/foo%5Cbar.txt");
     }
 
     #[test]
