@@ -74,6 +74,15 @@ impl Shot {
     /// The shot with its marks, once its picture is loaded.
     pub fn preview(&self) -> Option<&Pixels> { self.shown.preview.as_ref().filter(|p| p.is_ready() && p.error().is_none()).map(Image::pixels) }
 
+    /// The shot with every mark, put in `frame`: those not in its pixels yet, or that failed to get
+    /// there, are drawn over it, so what a blur covers never shows.
+    pub fn picture(&self, frame: El) -> El {
+        let all = |key| el().key(key).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert().a11y_hidden();
+        let shot = self.preview().map(|p| all("markup-shot").pixels_fit(p, SurfaceFit::Fit));
+        let marks = self.overlay.as_ref().map(|p| all("markup-marks").pixels_fit(p, SurfaceFit::Fit));
+        shot.into_iter().chain(marks).fold(frame, El::child)
+    }
+
     /// A drag is drawing a mark: the Island stays open wherever the pointer goes.
     pub fn held(&self) -> bool { self.press.is_some() }
 
@@ -280,14 +289,12 @@ pub fn view(s: &Island, shot: &Shot) -> El {
     let fg = s.cfg.text();
     let (w, h) = shot.size();
     let marks = match shot.marks.len() { 0 => String::new(), 1 => ", 1 mark".into(), n => format!(", {n} marks") };
-    let all = |e: El| e.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).inert().a11y_hidden();
     let mut stage = el().key("markup-stage").role("img").label(format!("Screenshot, {w} × {h}{marks}")).w_full().grow(1.0).min_h(0.0).fill(card(fg))
         .cursor(if shot.tool == Tool::Text { Cursor::Text } else { Cursor::Crosshair })
         // A swipe would change tab under the drag.
         .on_wheel(|s: &mut Island, e, tx| s.screen_text.held() || s.wheel(e, tx))
         .on_drag(Island::markup_drag);
-    if let Some(p) = shot.preview() { stage = stage.child(all(el().key("markup-shot")).pixels_fit(p, SurfaceFit::Fit)) }
-    if let Some(p) = &shot.overlay { stage = stage.child(all(el().key("markup-marks")).pixels_fit(p, SurfaceFit::Fit)) }
+    stage = shot.picture(stage);
     if let Some(at) = shot.typing { stage = stage.child(label_field(s, shot, at)) }
     if let Some(note) = &s.screen_text.note {
         let (Ok(m) | Err(m)) = note;
@@ -511,6 +518,11 @@ mod tests {
         s.markup_edit(|m| m.push(Mark::Blur([0.0, 0.0], [9.0, 9.0])), &mut Tx::default());
         s.screenshot_copy(&mut Tx::default());
         assert!(matches!(&s.screen_text.note, Some(Err(e)) if e.starts_with("Couldn't mark up")), "{:?}", s.screen_text.note);
+        // Nor does the tab show what it covers once the tools are closed.
+        (s.mode, s.tab) = (Mode::Large, Tab::ScreenText);
+        let mut rt = Runtime::new(s, view, (1120.0, CANVAS.1), rune::Env { system_dark: true, scale: 1.0 });
+        step(&mut rt, 2);
+        assert!(rt.find("screen-text-shot").is_some() && rt.find("markup-marks").is_some());
     }
 
     #[test]
