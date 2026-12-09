@@ -14,6 +14,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/system.rs` | OS queries: now playing, battery, camera, mic, launching apps |
 | `src/audio.rs` | Each app's volume and the output device, per OS |
 | `src/bluetooth.rs` | Bluetooth devices connected now, their battery levels, and when a low one alerts |
+| `src/brightness.rs` | The brightness of each display that can be set: built-in panels, and external monitors over DDC |
 | `src/net.rs` | Weather, the AI assistant stream, images by URL |
 | `src/stocks.rs` | Stock quotes (Yahoo Finance) and the Sure portfolio |
 | `src/convert.rs` | File conversion for the Shelf: images in Rust, audio and video through `ffmpeg` |
@@ -31,6 +32,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/plugins.rs` | Lua plugins: the plugins folder, `ui.*` nodes, `--test-plugin` |
 | `src/t3.rs` | T3 Code client (HTTP, `/ws` RPC, `/mcp` sign-in) |
 | `src/shot.rs` | Screen capture: the part of the screen the user selects, as a PNG, per OS |
+| `src/markup.rs` | Marks drawn into a screenshot's pixels: arrows, boxes, labels, and blurs that keep nothing of what they cover. `tabs/markup.rs` is the tools |
 | `src/ocr.rs` | Text in an image: PP-OCRv6 models, downloaded on first use and run in pure Rust |
 | `src/portal.rs` | xdg-desktop-portal's Screenshot interface (Linux), which `pick.rs` and `shot.rs` share |
 | `src/pick.rs` | Screen sampling: the colour of a clicked pixel, per OS |

@@ -37,6 +37,7 @@ icons! {
         MAXIMIZE = Maximize2,
         TRENDING_UP = TrendingUp,
         TYPE = TypeIcon,
+        UNDO = Undo2,
         DROPLET = Droplet,
         MINUS = Minus,
         PIPETTE = Pipette,
