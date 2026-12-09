@@ -389,6 +389,73 @@ fn x11_front() -> Result<Result<Option<Front>, &'static str>, Box<dyn std::error
     Ok(Ok(Some(Front { names: x11_names(&conn, window)?, program: split_names(&x11_class(&conn, window)?, &[]).pop() })))
 }
 
+/// Brings forward the topmost window whose program or class names (no title: a document can be
+/// called anything) `wanted` accepts. False when there is none, or none can be asked for: on
+/// Wayland that takes GNOME or Plasma. Blocks; call it off the UI thread.
+pub fn raise_window(wanted: impl Fn(&[String]) -> bool) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        // Window Calls lists every window, bottom to top; without it, and on Plasma, only
+        // XWayland's can be found. Other compositors may only mark an XWayland window urgent.
+        if gnome_wayland() && let Some(list) = gnome_windows() {
+            let found = list.iter().rev().find(|w| wanted(&gnome_classes(w))).and_then(|w| w["id"].as_u64());
+            return found.is_some_and(|id| window_calls(&["Activate", "u", &id.to_string()]).is_some());
+        }
+        if crate::system::wayland_session() && !gnome_wayland() && !kwin_wayland() { return false }
+        x11_raise(wanted).unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync};
+        let Some(hwnd) = app_windows().into_iter().find(|w| window_program(*w).is_some_and(|p| wanted(&[p]))) else { return false };
+        let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
+        // SAFETY: a stale handle only makes the calls fail. The user just pressed the Island, so Windows should allow it.
+        unsafe {
+            // A restored window is on screen even if Windows then refuses it focus.
+            let restored = IsIconic(hwnd) != 0 && ShowWindowAsync(hwnd, SW_RESTORE) != 0;
+            SetForegroundWindow(hwnd) != 0 || restored
+        }
+    }
+    // Starting an app on macOS (`open -a`) already brings a running one forward.
+    #[cfg(target_os = "macos")]
+    { let _ = wanted; false }
+}
+
+#[cfg(target_os = "linux")]
+fn x11_raise(wanted: impl Fn(&[String]) -> bool) -> Result<bool, Box<dyn std::error::Error>> {
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{AtomEnum, ConnectionExt};
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots[screen].root;
+    let stacking = conn.intern_atom(false, b"_NET_CLIENT_LIST_STACKING")?.reply()?.atom;
+    // Bottom to top.
+    let windows: Vec<u32> = conn.get_property(false, root, stacking, AtomEnum::WINDOW, 0, 4096)?.reply()?.value32().into_iter().flatten().collect();
+    for window in windows.into_iter().rev() {
+        if wanted(&split_names(&x11_class(&conn, window)?, &[])) { x11_activate(window)?; return Ok(true) }
+    }
+    Ok(false)
+}
+
+/// The windows the taskbar would show, topmost first.
+#[cfg(windows)]
+fn app_windows() -> Vec<isize> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, GetWindowTextLengthW, IsWindowVisible, WS_EX_TOOLWINDOW};
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> windows_sys::core::BOOL {
+        // SAFETY: `found` is the Vec below, which outlives EnumWindows; a stale window only makes the calls fail.
+        unsafe {
+            if IsWindowVisible(hwnd) != 0 && GetWindow(hwnd, GW_OWNER).is_null() && GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW == 0 && GetWindowTextLengthW(hwnd) > 0 {
+                (*(found as *mut Vec<isize>)).push(hwnd as isize);
+            }
+        }
+        1
+    }
+    let mut found: Vec<isize> = Vec::new();
+    // SAFETY: EnumWindows calls `each` only before it returns.
+    unsafe { EnumWindows(Some(each), &raw mut found as LPARAM) };
+    found
+}
+
 /// A process's exe, where it lets itself be asked.
 #[cfg(windows)]
 pub fn exe_path(pid: u32) -> Option<String> {

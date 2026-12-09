@@ -156,6 +156,9 @@ impl Island {
             // Nothing leaves without its marks; Copy and Save try again.
             Err(e) => {
                 shot.wants.clear();
+                // `shown` may still have a mark undone since.
+                (shot.shown, shot.drawn) = (shot.original.clone(), 0);
+                shot.redraw();
                 self.screen_text.note = Some(Err(format!("Couldn't mark up: {e}")));
             }
         }
@@ -354,6 +357,24 @@ mod tests {
     }
 
     fn shot(w: u32, h: u32) -> Shot { Shot::new(ClipboardImage::from_rgba(w, h, &vec![255; (w * h * 4) as usize]).unwrap(), None) }
+
+    #[test]
+    fn a_failed_run_shows_the_marks_left_and_exports_nothing_stale() {
+        let mut rt = open(40, 40, Tool::Box);
+        rt.update(|s, tx| {
+            s.markup_edit(|m| m.extend([Mark::Box([2.0, 2.0], [9.0, 9.0]), Mark::Blur([20.0, 20.0], [30.0, 30.0])]), tx);
+            let shot = s.screen_text.shot.as_mut().unwrap();
+            assert_eq!(shot.drawn, 2);
+            // An undo whose run fails.
+            shot.marks.pop();
+            (shot.edit, shot.drawn) = (shot.edit + 1, 1);
+            let (id, edit) = (shot.id.clone(), shot.edit);
+            s.markup_flat(&id, edit, Err("no".into()), tx);
+            let shot = s.screen_text.shot.as_ref().unwrap();
+            assert!(shot.shown.png == shot.original.png && shot.drawn == 0 && shot.overlay.is_some(), "the box over the bare shot");
+            assert_ne!(shot.flat, shot.edit, "Copy runs it again first");
+        });
+    }
 
     fn step(rt: &mut Runtime<Island>, frames: usize) {
         for _ in 0..frames {

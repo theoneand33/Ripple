@@ -340,6 +340,9 @@ pub struct QuickApp {
 pub fn plain(name: &str) -> String { name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() }
 
 impl QuickApp {
+    /// Whether its launch string passes the program arguments.
+    pub fn has_args(&self) -> bool { !crate::command::parse_command(self.launch.trim()).1.is_empty() }
+
     /// Whether a window with these names (`platform::Front`) is this app's: one is the
     /// app's name or its program's, in any case and punctuation ("Google Chrome", `google-chrome`).
     pub fn owns(&self, window: &[String]) -> bool {
