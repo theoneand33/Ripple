@@ -639,7 +639,7 @@ fn sections(tab: Tab) -> &'static [Section] {
         Tab::Stocks => &[Section::Sure],
         Tab::Discord => &[Section::Discord],
         Tab::Pomodoro => &[Section::Pomodoro],
-        Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Calculator | Tab::Habits | Tab::ScreenTime | Tab::Clocks | Tab::Colors | Tab::ScreenText | Tab::Agents | Tab::Controls => &[],
+        Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Calculator | Tab::Habits | Tab::ScreenTime | Tab::Clocks | Tab::Colors | Tab::ScreenText | Tab::Teleprompter | Tab::Agents | Tab::Controls => &[],
     }
 }
 

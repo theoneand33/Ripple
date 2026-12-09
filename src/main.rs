@@ -145,6 +145,13 @@ fn rain_map(s: &mut Island, error: Option<&str>) {
     (s.rain.open, s.rain.place, s.rain.frames) = (true, "Paris".into(), error.map(|e| Err(e.into())));
 }
 
+/// The Teleprompter tab with a script, for its scenes.
+fn teleprompter(s: &mut Island) {
+    s.mode = Mode::Large;
+    s.tab = Tab::Teleprompter;
+    s.prompter.editor = rune::TextEdit::new("Good morning, and thanks for joining.\n\nToday I'd like to show you what we have been building since the spring, and why we think it changes how small teams plan their week.\n\nI'll start with the problem, then a short demo, and leave ten minutes for your questions.");
+}
+
 fn island_spec() -> AppSpec<Island> {
     AppSpec {
         min_size: Some((0.0, 0.0)),
@@ -488,6 +495,10 @@ fn island_spec() -> AppSpec<Island> {
             ("translate-long", |s| { translated(s, "", None); s.translate.result = None; s.translate.text.replace_text(&"The train leaves at nine. ".repeat(250)) }),
             ("translate-languages", |s| { s.mode = Mode::Large; s.tab = Tab::Translate; s.cfg.api_key = "key".into(); (s.open_select, s.hovered) = (Some("translate-to"), true) }),
             ("translate-win95", |s| { s.cfg.set_theme("win95"); translated(s, "Guten Morgen!\n\nDer Zug fährt um neun Uhr ab.", Some(Ok(()))) }),
+            ("teleprompter", |s| { teleprompter(s); s.prompter.at = 0.3 }),
+            ("teleprompter-playing", |s| { teleprompter(s); s.prompter_toggle(&mut rune::Tx::default()) }),
+            ("teleprompter-edit", |s| { teleprompter(s); s.prompter.editing = true; s.cfg.notes = vec![config::Item::new("Launch talk")] }),
+            ("teleprompter-empty", |s| { s.mode = Mode::Large; s.tab = Tab::Teleprompter }),
             ("pomodoro", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.left = 18.0 * 60.0 + 42.0; s.pomodoro.rounds = 2 }),
             ("pomodoro-long-break", |s| {
                 s.mode = Mode::Large;

@@ -324,7 +324,7 @@ pub struct Island {
     /// The pointer is over the Island or its dock.
     pub hovered: bool,
     /// Large was opened on purpose (a click, Cmd+number, the Shelf), not resting there.
-    large_by_hand: bool,
+    pub(crate) large_by_hand: bool,
     /// Over the Island, over the dock, over a bubble, over the edge strip (`edge_strip`), over the safe zones (`safe_zones`).
     over: [bool; 6],
     /// The pointer left both; the next poll lets the Island rest.
@@ -456,6 +456,7 @@ pub struct Island {
     pub colors: tabs::Colors,
     pub screen_text: tabs::ScreenText,
     pub translate: tabs::Translate,
+    pub prompter: tabs::Teleprompter,
     pub agents: tabs::Agents,
     pub t3: tabs::T3,
     pub plugins: crate::plugins::Plugins,
@@ -614,6 +615,7 @@ impl Island {
             colors: tabs::Colors::default(),
             screen_text: tabs::ScreenText::default(),
             translate: tabs::Translate::default(),
+            prompter: tabs::Teleprompter::new(&cfg),
             agents: tabs::Agents::default(),
             t3: tabs::T3::new(store.dir().as_deref()),
             plugins: crate::plugins::Plugins::new(store.dir().as_deref()),
@@ -1087,8 +1089,9 @@ impl Island {
         if self.hovered { return false }
         // Kept open by choice: Large waits for a click or the shortcut. A colour pick takes the
         // pointer away on purpose, and a mark drawn on a screenshot may run past the Island's edge;
-        // `pick_ended` and `linger` then give it time to come back.
-        if self.mode == Mode::Large && (!self.cfg.close_on_leave || self.colors.picking || self.screen_text.held()) {
+        // `pick_ended` and `linger` then give it time to come back. So does a playing
+        // teleprompter, until its script ends.
+        if self.mode == Mode::Large && (!self.cfg.close_on_leave || self.colors.picking || self.screen_text.held() || self.prompting()) {
             self.close_at = None;
             return std::mem::take(&mut self.left);
         }
@@ -1121,8 +1124,8 @@ impl Island {
         self.close_unless_reached(tx);
     }
 
-    /// A colour pick ended with the pointer wherever the user clicked: the picker shows the
-    /// colour, and closes as usual unless the pointer comes back to it.
+    /// A colour pick or a teleprompter's script ended with the pointer anywhere: the tab stays a
+    /// moment, and closes as usual unless the pointer comes back to it.
     pub(crate) fn pick_ended(&mut self, tx: &mut Tx) {
         if self.mode == Mode::Large && self.cfg.close_on_leave { self.close_unless_reached(tx) }
     }
@@ -1207,7 +1210,7 @@ impl Island {
 
     pub fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
         self.focused = focused;
-        if focused || self.hovered { return }
+        if focused || self.hovered || self.prompting() { return }
         tx.blur();
         self.set_mode(Mode::Still);
     }
@@ -1291,6 +1294,7 @@ impl Island {
 
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.mode == Mode::Large && self.markup_key(ev, tx) { return true }
+        if self.prompter_key(ev, tx) { return true }
         match ev.key {
             Key::Right => self.move_tab(1),
             Key::Left => self.move_tab(-1),
@@ -1373,7 +1377,7 @@ impl Island {
         if self.cfg.hide_apps.is_empty() { self.hide_app = false }
         self.watch_front();
         // A Large kept open after the pointer left (`close_on_leave` off) stays through a settings change.
-        if self.mode != Mode::Large || (!self.hovered && self.cfg.close_on_leave) { self.set_mode(Mode::Still) }
+        if self.mode != Mode::Large || (!self.hovered && self.cfg.close_on_leave && !self.prompting()) { self.set_mode(Mode::Still) }
         if !self.visible_tabs().contains(&self.tab) {
             self.set_tab(self.first_tab());
         }
@@ -1604,16 +1608,20 @@ impl Island {
         self.offer(Reminder { source: Source::Script, id: format!("{}-{n}", crate::date::now_ms()), title, link: None, code })
     }
 
+    /// An alert shows on the compact Island, except over a playing teleprompter: a call turning
+    /// the camera on mustn't take the script away.
+    fn alert_mode(&mut self) { if !self.prompting() { self.set_mode(Mode::Quick) } }
+
     fn set_battery(&mut self, battery: Option<(u8, bool)>, tx: &mut Tx) -> bool {
         let (percent, charging) = battery.map_or((None, false), |(p, c)| (Some(p), c));
         if (percent, charging) == (self.percent, self.charging) { return false }
         let now = tx.clock();
         if charging && !self.charging && self.cfg.battery_alerts {
-            self.set_mode(Mode::Quick);
+            self.alert_mode();
             self.show_alert(Alert::Charging, now + 1.5, &[]);
         }
         if percent != self.percent && percent.is_some_and(|p| [20, 15, 10, 5, 3].contains(&p)) && self.cfg.battery_alerts {
-            self.set_mode(Mode::Quick);
+            self.alert_mode();
             self.show_alert(Alert::Battery, now + 3.0, &[]);
         }
         (self.percent, self.charging) = (percent, charging);
@@ -1647,7 +1655,7 @@ impl Island {
             self.bluetooth_low_label = format!("{} {battery}%", tabs::clip(&d.name, 13));
             Alert::BluetoothLow
         } else if turned { Alert::Bluetooth } else { return changed };
-        self.set_mode(Mode::Quick);
+        self.alert_mode();
         self.show_alert(alert, tx.clock() + 3.0, &[Alert::Bluetooth, Alert::BluetoothLow]);
         self.schedule(tx);
         true
@@ -1659,7 +1667,7 @@ impl Island {
         if exit == self.vpn { return false }
         self.vpn = exit;
         if !self.cfg.vpn_alerts { return false }
-        self.set_mode(Mode::Quick);
+        self.alert_mode();
         let alert = if self.vpn.is_some() { Alert::Vpn } else { Alert::VpnOff };
         self.show_alert(alert, tx.clock() + 3.0, &[Alert::Vpn, Alert::VpnOff]);
         self.schedule(tx);
@@ -1778,7 +1786,7 @@ impl Island {
 
     fn next_capture(&mut self, tx: &mut Tx) {
         if self.capturing() || self.capture_queue.is_empty() { return }
-        self.set_mode(Mode::Quick);
+        self.alert_mode();
         let alert = self.capture_queue.remove(0);
         self.show_alert(alert, tx.clock() + 3.0, &[]);
         self.schedule(tx);
@@ -3264,6 +3272,28 @@ mod tests {
         assert_eq!((s.mode, s.close_at), (Mode::Large, Some(3.0)), "the picked colour shows, then closes if left alone");
         s.hover(true, &mut Tx::default());
         assert_eq!(s.close_at, None, "coming back keeps it open");
+    }
+
+    #[test]
+    fn playing_holds_large_open_until_the_script_ends() {
+        let mut s = island(Config { prompter_text: "one two three".into(), prompter_speed: 60, standby: false, ..Config::default() });
+        let tx = &mut Tx::default();
+        s.hover(true, tx);
+        s.toggle(tx);
+        s.set_tab(Tab::Teleprompter);
+        s.prompter_toggle(tx);
+        s.hover(false, tx);
+        s.poll(1.0, tx);
+        assert_eq!(s.mode, Mode::Large, "the pointer left");
+        s.window_focus(false, tx);
+        s.reload();
+        s.set_capture(Some(true), None, tx);
+        s.poll(2.0, tx);
+        assert_eq!(s.mode, Mode::Large, "another window took focus, settings changed, the camera came on");
+        s.poll(3.1, tx);
+        assert_eq!((s.prompting(), s.prompter.at, s.mode), (false, 1.0, Mode::Large));
+        // Tx::default()'s clock stays at 0, so a close 3s later reads as 3.
+        assert_eq!(s.close_at, Some(3.0), "then it closes if left alone");
     }
 
     #[test]

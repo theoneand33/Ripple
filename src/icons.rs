@@ -45,6 +45,7 @@ icons! {
         COPY = Copy,
         SCAN_TEXT = ScanText,
         LANGUAGES = Languages,
+        SCROLL_TEXT = ScrollText,
         CLOCK = Clock,
         MAP = Map,
         MOON = Moon,

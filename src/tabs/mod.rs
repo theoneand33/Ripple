@@ -32,6 +32,7 @@ mod sync;
 mod t3;
 mod tasks;
 mod translate;
+mod teleprompter;
 mod weather;
 mod workflows;
 
@@ -64,6 +65,7 @@ pub use workflows::open_quick_app;
 pub use tasks::{TaskDraft, Tasks, start_edit};
 pub use translate::{Translate, Translation};
 pub use weather::RainMap;
+pub use teleprompter::Teleprompter;
 
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, el, icon, row, text, text_input};
 
@@ -104,6 +106,7 @@ fn panel(s: &Island, tab: Tab, layer: &mut Vec<El>) -> El {
         Tab::Colors => colors::view(s),
         Tab::ScreenText => screentext::view(s),
         Tab::Translate => translate::view(s, layer),
+        Tab::Teleprompter => teleprompter::view(s, layer),
     }
 }
 
@@ -131,6 +134,7 @@ pub const fn size(tab: Tab) -> (f32, f32) {
         Tab::Colors => (520.0, 240.0),
         Tab::ScreenText => (480.0, 290.0),
         Tab::Translate => (560.0, 300.0),
+        Tab::Teleprompter => (520.0, 250.0),
     }
 }
 
@@ -164,6 +168,7 @@ pub fn icon_of(tab: Tab) -> &'static rune::Icon {
         Tab::Colors => &icons::PIPETTE,
         Tab::ScreenText => &icons::SCAN_TEXT,
         Tab::Translate => &icons::LANGUAGES,
+        Tab::Teleprompter => &icons::SCROLL_TEXT,
     }
 }
 
@@ -254,17 +259,17 @@ pub fn each_second(s: &mut Island, now: f64) -> bool {
     let clocks = s.pomodoro.tick_all(crate::date::wall());
     if s.chime_due() && !rune::is_headless() { std::thread::spawn(crate::sound::play_chime); }
     let phone = s.phone_tick();
-    clocks | plugins | agents | phone
+    clocks | plugins | agents | phone | s.prompter_tick(now)
 }
 
 /// Before every frame, from `Island::poll`.
 pub fn poll(s: &mut Island, now: f64, tx: &mut Tx) -> bool {
     if shows(s, Tab::Search) { s.search_poll() }
-    plugins::poll(s, tx) | s.clipboard_poll(now, tx) | tasks::tick_due(s, now, tx) | s.rain_poll(now)
+    plugins::poll(s, tx) | s.prompter_poll(now, tx) | s.clipboard_poll(now, tx) | tasks::tick_due(s, now, tx) | s.rain_poll(now)
 }
 
 /// The next time a tab needs a poll.
-pub fn deadline(s: &Island) -> Option<f64> { [s.clipboard.copied.map(|c| c.1), tasks::tick_deadline(s), s.rain.next_at].into_iter().flatten().reduce(f64::min) }
+pub fn deadline(s: &Island) -> Option<f64> { [s.clipboard.copied.map(|c| c.1), tasks::tick_deadline(s), s.rain.next_at, s.prompter_end()].into_iter().flatten().reduce(f64::min) }
 
 /// Picks up a settings change another window made, for the tab showing.
 pub fn reloaded(s: &mut Island, old: &Config) {
@@ -278,6 +283,7 @@ pub fn reloaded(s: &mut Island, old: &Config) {
     // A hidden Shelf has nowhere to show or end an open transfer.
     if s.cfg.hidden_tabs.contains(&Tab::Shelf) { s.phone_close() }
     if old.screen_time && !s.cfg.screen_time { s.screen_time.log.finish() }
+    s.prompter_reloaded();
     if old.github_user != s.cfg.github_user || old.leetcode_user != s.cfg.leetcode_user { s.contributions.reload_in = Some(2) }
 }
 
@@ -291,10 +297,12 @@ impl Island {
     }
 }
 
-/// What a delete took: a note or an event and where it sat, or the cleared Shelf.
+/// What a delete took: a note or an event and where it sat, the cleared Shelf, or the
+/// teleprompter script a note replaced.
 pub enum Undo {
     Item(Kind, usize, Item),
     Shelf(Vec<std::path::PathBuf>),
+    Script(String),
 }
 
 impl Undo {
@@ -305,6 +313,7 @@ impl Undo {
             Undo::Item(Kind::Tasks, ..) => Tab::Tasks,
             Undo::Item(Kind::Events, ..) => Tab::Calendar,
             Undo::Shelf(_) => Tab::Shelf,
+            Undo::Script(_) => Tab::Teleprompter,
         }
     }
 }
@@ -323,6 +332,8 @@ impl Island {
                 self.save(|c| { let back: Vec<_> = files.into_iter().filter(|f| !c.shelf.contains(f)).collect(); c.shelf.extend(back) });
                 self.nextcloud_shelf_sync();
             }
+            // Swapped, so undoing again brings back the note's copy and what was typed in it.
+            Some(Undo::Script(script)) => self.undo = Some(Undo::Script(self.prompter_replace(script))),
             None => {}
         }
     }
