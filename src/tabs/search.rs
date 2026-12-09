@@ -39,10 +39,15 @@ pub enum Hit<'a> {
 }
 
 impl Island {
-    /// Finds the installed apps once and loads exchange rates, off the UI thread.
+    /// Finds the installed apps and loads exchange rates, off the UI thread.
     pub fn search_load(&mut self) {
         // A currency sum's answer needs the Calculator's rates.
         self.rates_load();
+        self.apps_load();
+    }
+
+    /// Finds the installed apps once, off the UI thread.
+    pub fn apps_load(&mut self) {
         let Some(me) = self.me.clone() else { return };
         if self.finder.apps.is_some() || self.finder.finding_apps { return }
         self.finder.finding_apps = true;

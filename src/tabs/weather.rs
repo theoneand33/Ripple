@@ -1,10 +1,10 @@
-//! Weather: now, the next 24 hours, and the next five days, from Open-Meteo for the location set in Settings.
-//! Its rain map (`rainmap.rs`) is loaded only once the user opens it.
+//! Weather: now, the next 24 hours, and the next five days, from Open-Meteo for the city
+//! picked here, of those saved in Settings. Its rain map (`rainmap.rs`) is loaded only once the user opens it.
 
 use rune::time::LocalTime;
 use rune::{Color, El, SurfaceFit, Tx, col, el, icon, row, text};
 
-use super::{Scrolls, card, empty, pill, shows, tool};
+use super::{Scrolls, accent, card, chip_button, clip, empty, pill, shows, tool};
 use crate::config::Tab;
 use crate::date::{format_date, hour_label};
 use crate::icons;
@@ -145,17 +145,41 @@ fn map(s: &Island) -> El {
         .child(controls).child(credits)
 }
 
+impl Island {
+    /// Shows a saved city's weather everywhere Ripple uses it.
+    pub fn weather_pick(&mut self, city: &str) {
+        if self.cfg.location == city { return }
+        self.save(|c| c.location = city.into());
+        self.location_changed();
+    }
+}
+
+/// The city shown, or with several saved, a chip for each.
+fn places(s: &Island) -> El {
+    let fg = s.cfg.text();
+    if s.cfg.locations.len() < 2 {
+        return text(&s.cfg.location).font(s.cfg.font(14.0, 500.0)).color(fg.alpha(0.55 * fg.a)).grow(1.0).min_w(0.0).truncate();
+    }
+    let mut chips = row().key("cities").role("group").label("City").gap(6.0);
+    for city in &s.cfg.locations {
+        let (on, pick) = (*city == s.cfg.location, city.clone());
+        chips = chips.child(chip_button(s, &format!("city-{city}"), &clip(city, 18), accent::blue(), on).role("button").label(city.clone()).checked(on)
+            .on_press(move |s: &mut Island| s.weather_pick(&pick)));
+    }
+    el().key("cities-scroll").grow(1.0).min_w(0.0).scroll_x().scroll_edge_fade(10.0).child(chips)
+}
+
 pub fn view(s: &Island) -> El {
     let fg = s.cfg.text();
     let muted = fg.alpha(0.55 * fg.a);
     let root = col().key("weather").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(12.0);
-    if s.cfg.location.trim().is_empty() { return root.child(empty(s, "Set a location in Settings → Weather")) }
+    if s.cfg.location.is_empty() { return root.child(empty(s, "Set a location in Settings → Weather")) }
     let w = &s.weather;
     let now = row().key("weather-now").w_full().gap(10.0).center_y()
         .child(icon(icons::weather(w.code), 28.0).color(fg))
         .child(text(w.temp.map_or("??º".to_string(), |t| format!("{t}º"))).font(s.cfg.font(32.0, 700.0).features("'tnum' 1")).color(fg))
-        .child(text(s.cfg.location.trim()).font(s.cfg.font(14.0, 500.0)).color(muted).grow(1.0).min_w(0.0).truncate());
-    let now = now.child(tool(s, "rain-toggle", if s.rain.open { &icons::SUN } else { &icons::MAP }, if s.rain.open { "Show the forecast" } else { "Show the rain map" }).on_press(Island::rain_toggle));
+        .child(places(s))
+        .child(tool(s, "rain-toggle", if s.rain.open { &icons::SUN } else { &icons::MAP }, if s.rain.open { "Show the forecast" } else { "Show the rain map" }).on_press(Island::rain_toggle));
     if s.rain.open { return root.child(now).child(map(s)) }
     if w.days.is_empty() { return root.child(now).child(empty(s, "Loading the forecast…")) }
     // The user's clock, as the rain alert's time is.

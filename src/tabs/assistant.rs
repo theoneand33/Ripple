@@ -5,6 +5,7 @@ use rune::{Align, El, ScrollSpec, TextEdit, Transition, Tx, col, row, text, text
 use rune_kit::Markdown;
 
 use super::{Scrolls, accent, button, card, field, pill, tab_arrows};
+use crate::ai::{Event, Stream};
 use crate::island::Island;
 
 /// The most history a question takes along: the latest exchanges that fit both limits, whole.
@@ -16,8 +17,8 @@ pub struct Assistant {
     pub ask: TextEdit,
     /// The conversation, oldest first.
     pub turns: Vec<Turn>,
-    /// Bumped by New chat, so an answer still streaming into the old one is dropped.
-    generation: u64,
+    /// The last answer's stream. New chat drops it, so an answer to the old one never arrives.
+    stream: Option<Stream>,
 }
 
 /// A question, what has come of its answer, and how that ended; None while it is still coming.
@@ -44,13 +45,8 @@ impl Assistant {
         sent
     }
 
-    /// The turn being answered, unless New chat has dropped the chat it was in.
-    fn current(&mut self, generation: u64) -> Option<&mut Turn> {
-        if self.generation == generation { self.turns.last_mut() } else { None }
-    }
-
     fn new_chat(&mut self) {
-        self.generation += 1;
+        self.stream = None;
         self.turns.clear();
         self.ask.clear();
         self.ask.focused = true;
@@ -67,30 +63,16 @@ impl Island {
         self.ai.ask.focused = true;
         // Scrolled up or not, the new question shows and its answer is followed.
         tx.scroll_to_bottom("chat-scroll");
-        let provider = self.cfg.provider();
-        // A keyless (local) provider never gets the key saved for another one.
-        let key = if provider.key_hint.is_empty() { String::new() } else { self.cfg.api_key.trim().to_string() };
-        let url = self.cfg.ai_url();
-        let refused = if key.is_empty() && !provider.key_hint.is_empty() { Some("Enter your API key in settings") }
-            else if !key.is_empty() && !url.starts_with("https://") { Some("Use an https:// Base URL with an API key") }
-            else { None };
-        self.ai.turns.push(Turn { question: question.clone(), answer: String::new(), ended: refused.map(|e| Err(e.into())) });
-        if refused.is_some() { return }
-        let Some(me) = self.me.clone() else { return };
-        let generation = self.ai.generation;
-        let model = if self.cfg.ai_model.trim().is_empty() { provider.model.to_string() } else { self.cfg.ai_model.clone() };
-        std::thread::spawn(move || {
-            let result = crate::net::ask_ai(&url, &model, &key, &history, &question, |delta| {
-                let delta = delta.to_string();
-                me.update(move |s, _| if let Some(t) = s.ai.current(generation) { t.answer.push_str(&delta) });
-            });
-            let ended = match result {
-                Ok(true) => Ok(()),
-                Ok(false) => Err("No response received. Check your settings.".to_string()),
-                Err(e) => Err(format!("Error: {e}")),
-            };
-            me.update(move |s, _| if let Some(t) = s.ai.current(generation) { t.ended = Some(ended) });
-        });
+        let service = crate::ai::service(&self.cfg);
+        self.ai.turns.push(Turn { question: question.clone(), answer: String::new(), ended: service.as_ref().err().map(|e| Err(e.to_string())) });
+        let Ok(service) = service else { return };
+        self.ai.stream = Some(self.stream_ai(service, crate::net::ASSISTANT_PROMPT.into(), history, question, |s, event| {
+            let Some(t) = s.ai.turns.last_mut() else { return };
+            match event {
+                Event::Text(piece) => t.answer.push_str(&piece),
+                Event::End(end) => t.ended = Some(end.map(|_| ())),
+            }
+        }));
     }
 }
 
@@ -166,15 +148,14 @@ mod tests {
         s.ai.ask.replace_text("And?");
         s.ask_ai(&mut Tx::default());
         assert_eq!((s.ai.turns.len(), s.ai.ask.text.as_str()), (1, "And?"), "waits for the answer, keeping what's typed");
-        let before = s.ai.generation;
-        s.ai.current(before).unwrap().ended = Some(Ok(()));
+        s.ai.turns[0].ended = Some(Ok(()));
         s.ask_ai(&mut Tx::default());
-        assert_eq!(s.ai.turns.len(), 2);
+        assert!(s.ai.turns.len() == 2 && s.ai.stream.is_some());
         s.ai.new_chat();
+        assert!(s.ai.stream.is_none(), "the old chat's answer has nowhere to go");
         s.ai.ask.replace_text("Fresh");
         s.ask_ai(&mut Tx::default());
         assert!(s.ai.turns.len() == 1 && s.ai.history().is_empty());
-        assert!(s.ai.current(before).is_none(), "the old chat's answer has nowhere to go");
     }
 
     #[test]
