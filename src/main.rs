@@ -336,14 +336,20 @@ fn island_spec() -> AppSpec<Island> {
             ("screen-text-qr", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::ScreenText;
-                s.screen_text.qr = Some("https://example.com/menu?table=4".into());
+                s.screen_text.qr = vec!["https://example.com/menu?table=4".into()];
                 s.screen_text.result = Some(Ok("Scan to see the menu".into()));
             }),
             ("screen-text-qr-only", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::ScreenText;
-                s.screen_text.qr = Some("WIFI:T:WPA;S:Cafe Guest;P:espresso;;".into());
+                s.screen_text.qr = vec!["WIFI:T:WPA;S:Cafe Guest;P:espresso;;".into()];
                 s.screen_text.result = Some(Ok(String::new()));
+            }),
+            ("screen-text-qr-many", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::ScreenText;
+                s.screen_text.qr = ["https://example.com/menu?table=4", "WIFI:T:WPA;S:Cafe Guest;P:espresso;;", "https://example.com/feedback"].map(Into::into).into();
+                s.screen_text.result = Some(Ok("Scan to see the menu\nFree Wi-Fi for guests".into()));
             }),
             ("screen-text-download", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText; s.screen_text.step = tabs::ScreenTextStep::Reading(true) }),
             ("pomodoro", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.left = 18.0 * 60.0 + 42.0; s.pomodoro.rounds = 2 }),
@@ -359,6 +365,14 @@ fn island_spec() -> AppSpec<Island> {
             ("timer", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Timer; s.pomodoro.timer.set(10.0, 0.0); s.pomodoro.timer.left = 4.0 * 60.0 + 12.0 }),
             ("stopwatch", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Stopwatch; s.pomodoro.stopwatch.elapsed = 83.0 }),
             ("timer-done", |s| { s.pomodoro.timer.rung = true; s.pomodoro.timer.left = 0.0 }),
+            ("timer-label", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Timer; s.pomodoro.timer.set(10.0, 0.0); s.pomodoro.timer.left = 4.0 * 60.0 + 12.0; s.pomodoro.timer.name.replace_text("pasta") }),
+            ("timer-label-live", |s| {
+                let now = crate::date::wall();
+                s.pomodoro.timer.name.replace_text("pasta");
+                s.pomodoro.timer.ends = Some(now + 4.0 * 60.0 + 12.0);
+                s.pomodoro.tick_all(now);
+            }),
+            ("timer-label-done", |s| { s.pomodoro.timer.name.replace_text("pasta"); s.pomodoro.timer.rung = true; s.pomodoro.timer.left = 0.0 }),
             ("stopwatch-live", |s| { s.pomodoro.stopwatch.elapsed = 3723.0; s.pomodoro.stopwatch.since = Some(crate::date::wall() - 3723.0) }),
             ("pomodoro-live", |s| { let now = crate::date::wall(); s.pomodoro.ends = Some(now + 15.0 * 60.0 + 23.0); s.pomodoro.tick(now); }),
             ("match", |s| {
