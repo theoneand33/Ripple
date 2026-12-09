@@ -389,6 +389,22 @@ fn x11_front() -> Result<Result<Option<Front>, &'static str>, Box<dyn std::error
     Ok(Ok(Some(Front { names: x11_names(&conn, window)?, program: split_names(&x11_class(&conn, window)?, &[]).pop() })))
 }
 
+/// A process's exe, where it lets itself be asked.
+#[cfg(windows)]
+pub fn exe_path(pid: u32) -> Option<String> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    // SAFETY: a sized buffer with its length; a process we may not open only makes the calls fail.
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if process.is_null() { return None }
+        let (mut buf, mut len) = ([0u16; 1024], 1024u32);
+        let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0;
+        CloseHandle(process);
+        read.then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    }
+}
+
 /// The window's exe name without `.exe`, and its title.
 #[cfg(windows)]
 pub fn window_names(hwnd: isize) -> Vec<String> {
@@ -403,23 +419,10 @@ pub fn window_names(hwnd: isize) -> Vec<String> {
 /// The window's exe name without `.exe`.
 #[cfg(windows)]
 fn window_program(hwnd: isize) -> Option<String> {
-    use windows_sys::Win32::Foundation::{CloseHandle, HWND};
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
-    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
-    let (mut buf, mut len) = ([0u16; 1024], 1024u32);
-    // SAFETY: a sized buffer with its length; a stale window or a process we may not open only makes the calls fail.
-    let read = unsafe {
-        let mut pid = 0;
-        GetWindowThreadProcessId(hwnd as HWND, &mut pid);
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-        if process.is_null() { return None }
-        let read = QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
-        CloseHandle(process);
-        read
-    };
-    if read == 0 { return None }
-    let path = String::from_utf16_lossy(&buf[..len as usize]);
-    std::path::Path::new(&path).file_stem().map(|s| s.to_string_lossy().into_owned())
+    let mut pid = 0;
+    // SAFETY: a valid out pointer; a stale window only makes the call fail.
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(hwnd as _, &mut pid) };
+    Some(std::path::Path::new(&exe_path(pid)?).file_stem()?.to_string_lossy().into_owned())
 }
 
 /// The window's class names and its title. A window that just closed has none.
@@ -690,8 +693,9 @@ fn x11_activate(window: u32) -> Result<(), Box<dyn std::error::Error>> {
     let root = conn.setup().roots[screen].root;
     let active = conn.intern_atom(false, b"_NET_ACTIVE_WINDOW")?.reply()?.atom;
     let event = ClientMessageEvent::new(32, window, active, [2, x11rb::CURRENT_TIME, 0, 0, 0]);
-    conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?;
-    conn.flush()?;
+    // Waits for the server to take it: the connection closes next, and X may drop what a closed
+    // client sent but it hadn't read yet, so focus now and then stayed on the Island.
+    conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?.check()?;
     Ok(())
 }
 
