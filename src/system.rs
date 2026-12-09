@@ -83,7 +83,7 @@ fn spawn(mut cmd: Command) {
 
 /// Text inside a PowerShell single-quoted string: PowerShell ends one at any of these quotes.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-fn ps_quote(text: &str) -> String {
+pub(crate) fn ps_quote(text: &str) -> String {
     text.chars().flat_map(|c| match c {
         '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => vec![c, c],
         c => vec![c],
@@ -1192,6 +1192,13 @@ fn powershell_radios(script: &str) -> String {
 
 #[cfg(windows)]
 fn radio_kind(t: Toggle) -> &'static str { if t == Toggle::Wifi { "WiFi" } else { "Bluetooth" } }
+
+/// Brightness gets a process of its own, so a slider never waits on another poller.
+#[cfg(windows)]
+pub(crate) fn powershell_brightness(script: &str) -> String {
+    static SERVER: PsSlot = std::sync::Mutex::new(None);
+    powershell_in(&SERVER, script)
+}
 
 /// `$radios`: the PC's Wi-Fi and Bluetooth radios, through WinRT, which switches them without admin rights.
 #[cfg(windows)]
