@@ -112,7 +112,7 @@ impl Island {
         open.status = status;
         let ended = open.status.end.map(|_| outcome(open.receiving(), open.files, &open.status));
         if !received.is_empty() {
-            self.shelf_put(&[], &received, |shelf| { shelf.retain(|f| !received.contains(f)); shelf.splice(0..0, received.iter().cloned()); });
+            self.shelf_put(&received, &[], |shelf| { shelf.retain(|f| !received.contains(f)); shelf.splice(0..0, received.iter().cloned()); });
         }
         if let Some(outcome) = ended { self.shelf.status = outcome; self.shelf.phone = Phone::Closed }
         changed
@@ -221,6 +221,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ripple-phone-{}", std::process::id()));
         let mut s = Island::new(Store::memory(Config { shelf: vec!["/old".into()], ..Config::default() }), Vec::new());
         assert!(!s.phone_tick() && live(&s).is_none());
+        // An earlier a.txt synced, and has since left the Shelf.
+        s.save(|c| c.nextcloud.shelf_record = vec![crate::config::ShelfSynced { path: dir.join("a.txt"), ..Default::default() }]);
         let t = transfer::start(std::net::Ipv4Addr::LOCALHOST, Job::Receive(dir.clone()), Limits { spare: 0, ..Limits::default() }).unwrap();
         let (url, status) = (t.url.clone(), t.status());
         s.shelf.phone = Open::new(Some(t), &url, 0, 0, status);
@@ -229,6 +231,7 @@ mod tests {
         send(&s, "a.txt");
         assert!(s.phone_tick());
         assert_eq!(s.cfg.shelf, [dir.join("a.txt"), "/old".into()]);
+        assert!(!s.shelf_synced(&dir.join("a.txt")), "a new file, not the one that synced");
         send(&s, "b.txt");
         s.phone_close();
         assert_eq!(s.cfg.shelf, [dir.join("b.txt"), dir.join("a.txt"), "/old".into()], "one that came since the last look");
