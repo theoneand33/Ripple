@@ -3,6 +3,7 @@
 
 mod agents;
 mod assistant;
+mod brightness;
 mod calculator;
 mod calendar;
 mod clipboard;
@@ -21,6 +22,7 @@ mod pomodoro;
 mod screentext;
 mod search;
 mod shelf;
+mod slider;
 mod stocks;
 mod stremflix;
 mod sync;
@@ -38,7 +40,7 @@ pub use plugins::live as plugin_live;
 pub use overview::{Contributions, Dashboard, height as overview_height, width as overview_width};
 pub use clocks::Clocks;
 pub use discord::{Discord, live as discord_live, widget as discord_widget};
-pub use controls::Controls;
+pub use controls::{Controls, height as controls_height};
 pub use colors::Colors;
 pub use screentext::{ScreenText, Step as ScreenTextStep};
 pub use habits::Habits;
@@ -46,7 +48,7 @@ pub use limits::Limits;
 pub use markup::{Shot, size as markup_size};
 pub use notes::{Notes, width as notes_width};
 pub use shelf::{CONVERT as SHELF_CONVERT, Shelf};
-pub use pomodoro::{Clock, Lengths as PomodoroLengths, Pomodoro, bubble as pomodoro_bubble, live as pomodoro_live};
+pub use pomodoro::{Clock, Lengths as PomodoroLengths, Phase as PomodoroPhase, Pomodoro, bubble as pomodoro_bubble, live as pomodoro_live};
 pub use search::Finder;
 pub use stocks::Stocks;
 pub use stremflix::Stremflix;
@@ -228,6 +230,7 @@ pub fn each_second(s: &mut Island, now: f64) -> bool {
     let agents = s.agents_poll(now);
     if waited(&mut s.stocks.reload_in) && shows(s, Tab::Stocks) { s.stocks_load() }
     if waited(&mut s.contributions.reload_in) && shows_widget(s, Widget::Contributions) { s.contributions_load() }
+    if shows(s, Tab::Controls) { s.brightness_load() }
     let clocks = s.pomodoro.tick_all(crate::date::wall());
     if s.chime_due() && !rune::is_headless() { std::thread::spawn(crate::sound::play_chime); }
     clocks | plugins | agents
