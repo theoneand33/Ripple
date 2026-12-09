@@ -1,9 +1,11 @@
 //! Controls: quick toggles (Wi-Fi, Bluetooth, mute, keep awake) and power actions (lock, sleep, restart,
-//! shut down). Restart and Shut Down ask for a second press, as they close every app.
+//! shut down), and each display's brightness (`brightness.rs`). Restart and Shut Down ask for a second press, as they close every app.
 
 use rune::{Color, El, col, el, icon, row, text};
 
-use super::{accent, card};
+use super::brightness::{self, Brightness};
+use super::{Scrolls, accent, card};
+use crate::config::Tab;
 use crate::icons;
 use crate::island::Island;
 use crate::system::{self, Power, Toggle};
@@ -14,12 +16,19 @@ pub struct Controls {
     pub toggles: [Option<bool>; Toggle::ALL.len()],
     /// Restart or Shut Down, pressed once: the next press does it.
     pub armed: Option<Power>,
+    pub brightness: Brightness,
 }
+
+const GAP: f32 = 10.0;
+
+/// The Large Island's height: the buttons', and the sliders under them.
+pub fn height(s: &Island) -> f32 { super::size(Tab::Controls).1 + s.controls.brightness.height(GAP) }
 
 impl Island {
     /// Reads every toggle, as the tab (or its Overview tile) appears.
     pub fn controls_load(&mut self) {
         self.controls.armed = None;
+        self.brightness_open();
         let Some(me) = self.me.clone() else { return };
         // One thread each: a hung tool mustn't hold up the others.
         for t in Toggle::ALL { me.spawn(move || system::toggle(t), move |s, on| s.controls.toggles[t as usize] = on) }
@@ -86,7 +95,10 @@ pub fn view(s: &Island) -> El {
                 .child(text(label).font(s.cfg.font(12.0, 600.0)).color(ink).truncate().a11y_hidden()),
         );
     }
-    col().key("controls").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(10.0).child(toggles).child(actions)
+    // What comes and goes sits last, so Restart and Shut Down hold still.
+    let mut body = col().key("controls-body").w_full().px(16.0).pt(14.0).pb(14.0).gap(GAP).child(toggles).child(actions);
+    if let Some(brightness) = brightness::view(s) { body = body.child(brightness) }
+    col().key("controls").w_full().h_full().scrolls().child(body)
 }
 
 #[cfg(test)]

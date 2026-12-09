@@ -36,7 +36,7 @@ pub fn view(s: &Island) -> El {
 
     let mut apps = row().key("quick-apps").px(15.0).gap(12.0);
     for (i, app) in s.cfg.quick_apps.iter().enumerate() {
-        let launch = app.launch.clone();
+        let open = app.clone();
         apps = apps.child(
             el().key(format!("quick-app-{i}-{}", app.name)).role("button").label(app.name.clone()).focusable(true)
                 .h(34.0).px(16.0).center().radius(s.cfg.radius(17.0))
@@ -44,8 +44,8 @@ pub fn view(s: &Island) -> El {
                 .transition(Transition::opacity())
                 .child(text(&app.name).font(s.cfg.font(13.0, 600.0)).color(bg).single_line().a11y_hidden())
                 .on_press(move |_: &mut Island| {
-                    let launch = launch.clone();
-                    std::thread::spawn(move || system::open_app(&launch));
+                    let open = open.clone();
+                    std::thread::spawn(move || system::open_quick_app(&open));
                 }),
         );
     }
