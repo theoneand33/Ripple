@@ -5,6 +5,7 @@
 
 mod agents;
 mod bluetooth;
+mod brightness;
 mod calc;
 mod command;
 mod config;
@@ -138,6 +139,15 @@ fn island_spec() -> AppSpec<Island> {
                 let day = |date, code, high, low| net::Day { date, code: Some(code), high, low };
                 let hours = (0..24).map(|i| net::Hour { at: 1_767_261_600 + i * 3600, code: Some([3, 61, 61, 2, 0, 0][i as usize % 6]), temp: 12 - (i as i32 - 6).abs() / 2 }).collect();
                 s.weather = net::Weather { temp: Some(12), code: Some(3), hours, days: vec![day((2026, 1, 2), 3, 13, 4), day((2026, 1, 3), 61, 9, 5), day((2026, 1, 4), 0, 15, 6), day((2026, 1, 5), 71, 2, -3), day((2026, 1, 6), 95, 11, 7)], sun: None, precip: None };
+            }),
+            ("weather-cities", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Weather;
+                s.cfg.locations = ["Paris", "San Francisco, CA, USA", "Tokyo"].map(Into::into).into();
+                s.cfg.location = "Tokyo".into();
+                let hours = (0..24).map(|i| net::Hour { at: 1_767_261_600 + i * 3600, code: Some([3, 61, 61, 2, 0, 0][i as usize % 6]), temp: 12 - (i as i32 - 6).abs() / 2 }).collect();
+                let days = (2..7).map(|d| net::Day { date: (2026, 1, d), code: Some(3), high: 8 + d as i32, low: 2 }).collect();
+                s.weather = net::Weather { temp: Some(9), code: Some(0), hours, days, sun: None, precip: None };
             }),
             ("search", |s| { s.mode = Mode::Large; s.tab = Tab::Search }),
             ("search-results", |s| {
@@ -284,6 +294,20 @@ fn island_spec() -> AppSpec<Island> {
                 s.clocks.cities = [("London", city("London", 0)), ("New York", city("New York", -5 * 3600)), ("Tokyo", city("Tokyo", 9 * 3600))].map(|(n, c)| (n.to_string(), c)).into();
             }),
             ("controls", |s| { s.mode = Mode::Large; s.tab = Tab::Controls; s.controls.toggles = [Some(true), Some(false), None, Some(true)]; s.controls.armed = Some(system::Power::Restart) }),
+            ("controls-brightness", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Controls;
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false)];
+                s.controls.brightness.built_in.displays = vec![brightness::Display::sample("Built-in display", 65)];
+                s.controls.brightness.external.displays = vec![brightness::Display::sample("DELL U2720Q", 30), brightness::Display::sample("DELL U2720Q (2)", 100)];
+            }),
+            ("overview-brightness", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Overview;
+                s.cfg.dashboard = [config::Widget::Clock, config::Widget::Panel(Tab::Controls)].map(config::Tile::new).into();
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false)];
+                s.controls.brightness.built_in.displays = vec![brightness::Display::sample("Built-in display", 65)];
+            }),
             ("overview-controls", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Overview;
@@ -323,6 +347,14 @@ fn island_spec() -> AppSpec<Island> {
             }),
             ("screen-text-download", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText; s.screen_text.step = tabs::ScreenTextStep::Reading(true) }),
             ("pomodoro", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.left = 18.0 * 60.0 + 42.0; s.pomodoro.rounds = 2 }),
+            ("pomodoro-long-break", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Pomodoro;
+                s.cfg.pomodoro_long_break = 15;
+                s.pomodoro = tabs::Pomodoro::new(tabs::PomodoroLengths::of(&s.cfg));
+                s.pomodoro.enter(tabs::PomodoroPhase::LongBreak);
+                (s.pomodoro.left, s.pomodoro.rounds) = (11.0 * 60.0 + 30.0, 4);
+            }),
             // Ends on the app clock, which starts near zero in a headless render.
             ("timer", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Timer; s.pomodoro.timer.set(10.0, 0.0); s.pomodoro.timer.left = 4.0 * 60.0 + 12.0 }),
             ("stopwatch", |s| { s.mode = Mode::Large; s.tab = Tab::Pomodoro; s.pomodoro.clock = tabs::Clock::Stopwatch; s.pomodoro.stopwatch.elapsed = 83.0 }),
@@ -656,7 +688,7 @@ fn island_spec() -> AppSpec<Island> {
 }
 
 /// A scene's Bluetooth device.
-fn bluetooth_device(name: &str, battery: Option<u8>) -> bluetooth::Device { bluetooth::Device { address: name.into(), name: name.into(), battery } }
+fn bluetooth_device(name: &str, battery: Option<u8>) -> bluetooth::Device { bluetooth::Device { address: name.into(), name: name.into(), battery, link: bluetooth::Link::Steady } }
 
 /// A scene's VPN exit.
 fn vpn_exit() -> vpn::Exit { vpn::Exit { ip: "185.65.135.1".into(), country: "Sweden".into(), code: "SE".into() } }
@@ -698,8 +730,14 @@ fn settings_spec() -> AppSpec<Settings> {
             ("search", |s| s.query.replace_text("alert")),
             ("panel-stocks", |s| s.page = Page::Tab(Tab::Stocks)),
             ("panel-discord", |s| s.page = Page::Tab(Tab::Discord)),
+            ("panel-weather", |s| {
+                s.page = Page::Tab(Tab::Weather);
+                s.cfg.locations = ["Paris", "San Francisco, CA, USA", "Tokyo"].map(Into::into).into();
+                s.cfg.location = "Tokyo".into();
+            }),
             ("panel-ai", |s| s.page = Page::Tab(Tab::Assistant)),
             ("panel-pomodoro", |s| s.page = Page::Tab(Tab::Pomodoro)),
+            ("panel-pomodoro-long-break", |s| { s.page = Page::Tab(Tab::Pomodoro); s.cfg.pomodoro_long_break = 15 }),
             ("panel-limits", |s| s.page = Page::Tab(Tab::Limits)),
             ("panel-tasks", |s| s.page = Page::Tab(Tab::Tasks)),
         ],
