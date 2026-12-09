@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use crate::command::tokenize_args;
 use crate::config::QuickApp;
+use crate::desktop::{self, Switch};
 
 /// `WAYLAND_DISPLAY` as Ripple was started with it; set only in a Wayland session.
 static WAYLAND_DISPLAY: OnceLock<OsString> = OnceLock::new();
@@ -1054,10 +1055,13 @@ fn brightness() -> Option<u8> {
 
 /// A setting the Controls tab switches on and off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Toggle { Wifi, Bluetooth, Mute, KeepAwake }
+pub enum Toggle { Wifi, Bluetooth, Mute, KeepAwake, Desktop(Switch) }
 
 impl Toggle {
-    pub const ALL: [Toggle; 4] = [Toggle::Wifi, Toggle::Bluetooth, Toggle::Mute, Toggle::KeepAwake];
+    pub const ALL: [Toggle; 7] = [Toggle::Wifi, Toggle::Bluetooth, Toggle::Mute, Toggle::KeepAwake, Toggle::Desktop(Switch::Dark), Toggle::Desktop(Switch::NightLight), Toggle::Desktop(Switch::Quiet)];
+
+    /// Its place in `ALL`.
+    pub fn index(self) -> usize { Toggle::ALL.iter().position(|t| *t == self).expect("ALL holds every toggle") }
 }
 
 /// The Wi-Fi adapter's device name (`en0` on most Macs, another with extra adapters).
@@ -1085,6 +1089,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
             Toggle::Bluetooth => output("bluetoothctl", &["show"]).filter(|o| o.contains("Powered:")).map(|o| o.contains("Powered: yes")),
             Toggle::Mute => sink().map(|(_, muted)| muted),
             Toggle::KeepAwake => keep_awake(),
+            Toggle::Desktop(s) => desktop::read(s),
         }
     }
     #[cfg(target_os = "macos")]
@@ -1095,6 +1100,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
             Toggle::Bluetooth => output("blueutil", &["-p"]).map(|o| o == "1"),
             Toggle::Mute => output("osascript", &["-e", "output muted of (get volume settings)"]).map(|o| o == "true"),
             Toggle::KeepAwake => keep_awake(),
+            Toggle::Desktop(s) => desktop::read(s),
         }
     }
     #[cfg(windows)]
@@ -1103,6 +1109,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
             Toggle::Wifi | Toggle::Bluetooth => powershell_radios(&format!("{WINDOWS_RADIOS}(@($radios | Where-Object {{ \"$($_.Kind)\" -eq '{}' }}) | Select-Object -First 1).State", radio_kind(t))),
             Toggle::Mute => powershell(&format!("{WINDOWS_AUDIO}[RippleAudio]::Muted()")),
             Toggle::KeepAwake => return keep_awake(),
+            Toggle::Desktop(s) => return desktop::read(s),
         };
         match out.as_str() { "On" | "True" => Some(true), "Off" | "False" => Some(false), _ => None }
     }
@@ -1118,6 +1125,7 @@ pub fn set_toggle(t: Toggle, on: bool) {
             Toggle::Bluetooth => { output("bluetoothctl", &["power", word]); }
             Toggle::Mute => if output("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", bit]).is_none() { output("pactl", &["set-sink-mute", "@DEFAULT_SINK@", bit]); },
             Toggle::KeepAwake => set_keep_awake(on),
+            Toggle::Desktop(s) => desktop::set(s, on),
         }
     }
     #[cfg(target_os = "macos")]
@@ -1127,6 +1135,7 @@ pub fn set_toggle(t: Toggle, on: bool) {
             Toggle::Bluetooth => { output("blueutil", &["-p", if on { "1" } else { "0" }]); }
             Toggle::Mute => { output("osascript", &["-e", &format!("set volume output muted {on}")]); }
             Toggle::KeepAwake => set_keep_awake(on),
+            Toggle::Desktop(s) => desktop::set(s, on),
         }
     }
     #[cfg(windows)]
@@ -1135,6 +1144,7 @@ pub fn set_toggle(t: Toggle, on: bool) {
             Toggle::Wifi | Toggle::Bluetooth => powershell_radios(&format!("{WINDOWS_RADIOS}foreach ($r in @($radios | Where-Object {{ \"$($_.Kind)\" -eq '{}' }})) {{ Await ($r.SetStateAsync('{}')) ([Windows.Devices.Radios.RadioAccessStatus]) | Out-Null }}", radio_kind(t), if on { "On" } else { "Off" })),
             Toggle::Mute => powershell(&format!("{WINDOWS_AUDIO}[RippleAudio]::Mute(${on})")),
             Toggle::KeepAwake => return set_keep_awake(on),
+            Toggle::Desktop(s) => return desktop::set(s, on),
         };
     }
 }

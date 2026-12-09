@@ -116,7 +116,7 @@ pub const fn size(tab: Tab) -> (f32, f32) {
         Tab::Clipboard => (420.0, 290.0),
         Tab::Weather => (420.0, 280.0),
         Tab::Clocks => (480.0, 300.0),
-        Tab::Controls => (440.0, 230.0),
+        Tab::Controls => (500.0, 282.0),
         Tab::Colors => (520.0, 240.0),
         Tab::ScreenText => (480.0, 290.0),
     }
