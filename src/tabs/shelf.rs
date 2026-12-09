@@ -751,6 +751,9 @@ mod tests {
         let labels = |files: &[&str]| convert::common_targets(&files.iter().map(PathBuf::from).collect::<Vec<_>>()).iter().map(|f| f.label).collect::<Vec<_>>();
         assert_eq!(labels(&["a.png", "b.JPG"]), ["WebP (lossless)", "TIFF"], "neither's own format");
         assert_eq!(labels(&["a.wav", "b.mp4"]), ["MP3"], "a video's sound");
+        assert_eq!(labels(&["a.heic", "b.png"]), ["JPEG", "WebP (lossless)", "TIFF"]);
+        assert_eq!(labels(&["a.docx", "b.xlsx"]), ["PDF"]);
+        assert!(labels(&["a.docx", "b.png"]).is_empty());
         assert!(labels(&["a.png", "b.mp4"]).is_empty() && labels(&["a.png", "b.txt"]).is_empty() && labels(&[]).is_empty());
 
         let files = ["/a.png", "/b.png", "/c.png"].map(PathBuf::from);
