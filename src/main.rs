@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod agents;
+mod audio;
 mod bluetooth;
 mod brightness;
 mod calc;
@@ -317,6 +318,28 @@ fn island_spec() -> AppSpec<Island> {
                 s.cfg.dashboard = [config::Widget::Clock, config::Widget::Panel(Tab::Controls)].map(config::Tile::new).into();
                 s.controls.toggles = [Some(true), Some(true), Some(false), Some(false)];
                 s.controls.brightness.built_in.displays = vec![brightness::Display::sample("Built-in display", 65)];
+            }),
+            ("controls-mixer", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Controls;
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false)];
+                s.controls.mixer.audio = sample_audio();
+            }),
+            ("controls-output", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Controls;
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false)];
+                s.controls.mixer.audio = audio::Audio { apps: Vec::new(), ..sample_audio() };
+                for (i, o) in s.controls.mixer.audio.outputs.iter_mut().enumerate() { o.current = i == 2 }
+                (s.open_select, s.hovered) = (Some("output"), true);
+            }),
+            ("overview-mixer", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Overview;
+                s.cfg.dashboard = [config::Widget::Clock, config::Widget::Panel(Tab::Controls)].map(config::Tile::new).into();
+                s.cfg.dashboard[1].h = 6;
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false)];
+                s.controls.mixer.audio = sample_audio();
             }),
             ("overview-controls", |s| {
                 s.mode = Mode::Large;
@@ -957,4 +980,14 @@ fn discord_scene(s: &mut Island) {
     let m = |id: &str, name: &str, speaking, off| discord::Member { id: id.into(), name: name.into(), avatar: None, speaking, muted: off, deafened: off };
     let members = vec![m("1", "Ada", true, false), m("2", "Bob", false, true), m("3", "Carol with a very long display name", false, false), m("4", "Dee", false, false)];
     s.discord_set(Ok(discord::Voice { channel: Some(discord::Channel { id: "c".into(), name: "General".into(), members }), mute: true, deaf: false }));
+}
+
+/// Three apps, one muted, and three outputs for the scenes.
+fn sample_audio() -> audio::Audio {
+    let app = |name: &str, volume, muted| audio::App { id: name.into(), name: name.into(), volume, muted, playing: true };
+    let output = |name: &str, current| audio::Output { id: name.into(), name: name.into(), current };
+    audio::Audio {
+        apps: vec![app("Discord", 100, false), app("Firefox", 35, true), app("Some Game With A Very Long Window Name: Definitive Edition", 72, false)],
+        outputs: vec![output("Built-in Audio Analogue Stereo", true), output("WH-1000XM5", false), output("Family 17h/19h HD Audio Controller Digital Stereo (HDMI 2)", false)],
+    }
 }

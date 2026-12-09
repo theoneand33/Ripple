@@ -1,9 +1,10 @@
 //! Controls: quick toggles (Wi-Fi, Bluetooth, mute, keep awake) and power actions (lock, sleep, restart,
-//! shut down), and each display's brightness (`brightness.rs`). Restart and Shut Down ask for a second press, as they close every app.
+//! shut down), each display's brightness (`brightness.rs`), and the volume of each app (`mixer.rs`). Restart and Shut Down ask for a second press, as they close every app.
 
 use rune::{Color, El, col, el, icon, row, text};
 
 use super::brightness::{self, Brightness};
+use super::mixer::{self, Mixer};
 use super::{Scrolls, accent, card};
 use crate::config::Tab;
 use crate::icons;
@@ -17,18 +18,20 @@ pub struct Controls {
     /// Restart or Shut Down, pressed once: the next press does it.
     pub armed: Option<Power>,
     pub brightness: Brightness,
+    pub mixer: Mixer,
 }
 
 const GAP: f32 = 10.0;
 
 /// The Large Island's height: the buttons', and the sliders under them.
-pub fn height(s: &Island) -> f32 { super::size(Tab::Controls).1 + s.controls.brightness.height(GAP) }
+pub fn height(s: &Island) -> f32 { super::size(Tab::Controls).1 + s.controls.brightness.height(GAP) + s.controls.mixer.height(GAP) }
 
 impl Island {
     /// Reads every toggle, as the tab (or its Overview tile) appears.
     pub fn controls_load(&mut self) {
         self.controls.armed = None;
         self.brightness_open();
+        self.mixer_open();
         let Some(me) = self.me.clone() else { return };
         // One thread each: a hung tool mustn't hold up the others.
         for t in Toggle::ALL { me.spawn(move || system::toggle(t), move |s, on| s.controls.toggles[t as usize] = on) }
@@ -51,7 +54,7 @@ impl Island {
     }
 }
 
-pub fn view(s: &Island) -> El {
+pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
     let fg = s.cfg.text();
     let muted = fg.alpha(0.55 * fg.a);
     let mut toggles = row().key("controls-toggles").w_full().gap(10.0);
@@ -98,6 +101,7 @@ pub fn view(s: &Island) -> El {
     // What comes and goes sits last, so Restart and Shut Down hold still.
     let mut body = col().key("controls-body").w_full().px(16.0).pt(14.0).pb(14.0).gap(GAP).child(toggles).child(actions);
     if let Some(brightness) = brightness::view(s) { body = body.child(brightness) }
+    if let Some(mixer) = mixer::view(s, layer) { body = body.child(mixer) }
     col().key("controls").w_full().h_full().scrolls().child(body)
 }
 

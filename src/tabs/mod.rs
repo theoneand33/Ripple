@@ -14,6 +14,7 @@ mod colors;
 mod habits;
 mod limits;
 mod markup;
+mod mixer;
 mod monitor;
 mod notes;
 mod overview;
@@ -90,7 +91,7 @@ fn panel(s: &Island, tab: Tab, layer: &mut Vec<El>) -> El {
         Tab::Stocks => stocks::view(s),
         Tab::Clocks => clocks::view(s),
         Tab::Discord => discord::view(s),
-        Tab::Controls => controls::view(s),
+        Tab::Controls => controls::view(s, layer),
         Tab::Colors => colors::view(s),
         Tab::ScreenText => screentext::view(s),
     }
@@ -231,6 +232,7 @@ pub fn each_second(s: &mut Island, now: f64) -> bool {
     if waited(&mut s.stocks.reload_in) && shows(s, Tab::Stocks) { s.stocks_load() }
     if waited(&mut s.contributions.reload_in) && shows_widget(s, Widget::Contributions) { s.contributions_load() }
     if shows(s, Tab::Controls) { s.brightness_load() }
+    if shows(s, Tab::Controls) { s.mixer_load() }
     let clocks = s.pomodoro.tick_all(crate::date::wall());
     if s.chime_due() && !rune::is_headless() { std::thread::spawn(crate::sound::play_chime); }
     clocks | plugins | agents

@@ -12,6 +12,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/settings.rs` | The Settings window. Each change saves at once |
 | `src/config.rs` | Every user setting (one JSON value in `prefs.json`), the `Tab` list, themes, AI providers |
 | `src/system.rs` | OS queries: now playing, battery, camera, mic, launching apps |
+| `src/audio.rs` | Each app's volume and the output device, per OS |
 | `src/bluetooth.rs` | Bluetooth devices connected now, their battery levels, and when a low one alerts |
 | `src/brightness.rs` | The brightness of each display that can be set: built-in panels, and external monitors over DDC |
 | `src/net.rs` | Weather, the AI assistant stream, images by URL |
