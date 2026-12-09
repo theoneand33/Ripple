@@ -1,5 +1,28 @@
-//! QR codes in an image: what each says, and whether that is a web link. Blocks; call it off the
-//! UI thread.
+//! QR codes: drawing one, what each one in an image says, and whether that is a web link. `read`
+//! blocks; call it off the UI thread.
+
+/// A QR code's picture: black on white, square, with the white margin a reader needs.
+pub struct Drawn {
+    pub side: u32,
+    /// `side` × `side` pixels, RGBA.
+    pub rgba: Vec<u8>,
+}
+
+/// Draws the QR code that says `text`; None when it is too long for one (about 2,900 bytes).
+pub fn draw(text: &str) -> Option<Drawn> {
+    /// Pixels a module, so a scaled code keeps its edges; and the margin in modules, from the standard.
+    const SCALE: usize = 8;
+    const QUIET: usize = 4;
+    // The lowest error correction holds the most text, and a screen's code has no damage to correct.
+    let code = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::L).ok()?;
+    let side = (code.width() + 2 * QUIET) * SCALE;
+    let dark = |x: usize, y: usize| {
+        let at = |v: usize| (v / SCALE).checked_sub(QUIET).filter(|v| *v < code.width());
+        at(x).zip(at(y)).is_some_and(|(x, y)| code[(x, y)] == qrcode::Color::Dark)
+    };
+    let rgba = (0..side * side).flat_map(|i| if dark(i % side, i / side) { [0, 0, 0, 255] } else { [255; 4] }).collect();
+    Some(Drawn { side: side as u32, rgba })
+}
 
 /// What each readable QR code in a PNG says, from the top of the image down; a text two codes
 /// share is listed once. Empty when it holds none.
@@ -48,19 +71,12 @@ pub fn link(says: &str) -> Option<&str> {
 mod tests {
     use super::*;
 
-    /// A code saying `says`, 4 pixels a module, drawn in `dark` on `light`.
+    /// A code saying `says`, drawn in `dark` on `light`.
     fn png_of(says: &str, color: png::ColorType, dark: &[u8], light: &[u8]) -> Vec<u8> {
-        const SCALE: usize = 4;
-        const QUIET: usize = 4;
-        let code = qrcode::QrCode::new(says).unwrap();
-        let side = (code.width() + 2 * QUIET) * SCALE;
-        let on = |x: usize, y: usize| {
-            let at = |v: usize| (v / SCALE).checked_sub(QUIET).filter(|v| *v < code.width());
-            at(x).zip(at(y)).is_some_and(|(x, y)| code[(x, y)] == qrcode::Color::Dark)
-        };
-        let pixels: Vec<u8> = (0..side * side).flat_map(|i| if on(i % side, i / side) { dark } else { light }).copied().collect();
+        let code = draw(says).unwrap();
+        let pixels: Vec<u8> = code.rgba.chunks(4).flat_map(|p| if p[0] == 0 { dark } else { light }).copied().collect();
         let mut out = Vec::new();
-        let mut encoder = png::Encoder::new(&mut out, side as u32, side as u32);
+        let mut encoder = png::Encoder::new(&mut out, code.side, code.side);
         encoder.set_color(color);
         encoder.write_header().unwrap().write_image_data(&pixels).unwrap();
         out
@@ -85,6 +101,15 @@ mod tests {
         let mut png = Vec::new();
         page.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
         assert_eq!(read(&png), ["first", "second", "third"]);
+    }
+
+    #[test]
+    fn a_drawn_code_says_its_text_until_the_text_is_too_long() {
+        let drawn = |says: &str| read(&png_of(says, png::ColorType::Rgba, &[0, 0, 0, 255], &[255; 4]));
+        for says in ["Hello from Ripple", "Zoë 日本語 🎉\nsecond line"] { assert_eq!(drawn(says), [says]) }
+        let longest = "a".repeat(2953);
+        assert_eq!(drawn(&longest), [longest.clone()]);
+        assert!(draw(&(longest + "a")).is_none());
     }
 
     #[test]
