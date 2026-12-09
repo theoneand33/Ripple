@@ -61,14 +61,17 @@ pub fn now() -> i64 {
 }
 
 impl Config {
-    /// The last scheduled start up to `now`, and its profile. Each profile runs until the next one's
-    /// start, past midnight too, so times never overlap; of two with one start, the first listed wins.
-    fn last_start(&self, now: i64) -> Option<(i64, &Profile)> {
-        self.profiles.iter().filter_map(|p| {
+    /// Each scheduled profile's last start up to `now`.
+    fn starts(&self, now: i64) -> impl Iterator<Item = (i64, &Profile)> {
+        self.profiles.iter().filter_map(move |p| {
             let start = now.div_euclid(DAY) * DAY + i64::from(p.at?);
             Some((if start > now { start - DAY } else { start }, p))
-        }).reduce(|a, b| if b.0 > a.0 { b } else { a })
+        })
     }
+
+    /// The last scheduled start up to `now`, and its profile. Each profile runs until the next one's
+    /// start, past midnight too, so times never overlap; of two with one start, the first listed wins.
+    fn last_start(&self, now: i64) -> Option<(i64, &Profile)> { self.starts(now).reduce(|a, b| if b.0 > a.0 { b } else { a }) }
 
     /// A scheduled start came that hasn't been followed: the clock passed one, or while Ripple was
     /// closed, the computer slept or the clock was changed.
@@ -96,12 +99,17 @@ impl Config {
     fn settle_profiles(&mut self, now: i64) { if !self.hour_repeats(now) { self.profile_start = self.last_start(now).map_or(0, |(start, _)| start) } }
 
     /// An edited schedule changes nothing until a start comes. One that came before the edit and still
-    /// waits for the Island to close goes on waiting, unless the edit took it away.
+    /// waits for the Island to close goes on waiting, unless the edit moved or removed that start itself:
+    /// a time is set in steps, so another profile's may pass it on the way.
     fn edit_schedule(&mut self, now: i64, edit: impl FnOnce(&mut Config)) {
-        let last = |c: &Config| c.last_start(now).map(|(start, p)| (start, p.name.clone()));
-        let waiting = last(self).filter(|_| self.profile_due(now));
+        let followed = self.profile_start;
+        let waiting: Vec<(i64, String)> = if self.profile_due(now) { self.starts(now).filter(|s| s.0 > followed).map(|(start, p)| (start, p.name.clone())).collect() } else { Vec::new() };
         edit(self);
-        if waiting.is_none() || last(self) != waiting { self.settle_profiles(now) }
+        match self.starts(now).filter(|(start, p)| waiting.iter().any(|w| w.0 == *start && w.1 == p.name)).map(|s| s.0).max() {
+            // Those before it count as followed, the edited one's too.
+            Some(waits) => self.profile_start = self.starts(now).map(|s| s.0).filter(|s| *s < waits).fold(followed, i64::max),
+            None => self.settle_profiles(now),
+        }
     }
 
     fn switch_profile(&mut self, name: &str) -> bool {
@@ -268,6 +276,8 @@ mod tests {
         let mut moved = c.clone();
         moved.set_profile_at("Home", Some(18 * 60 + 30), evening);
         assert!(!moved.profile_due(evening) && moved.profile_due(evening + 20), "its own start moved on");
+        // Stepped past Home's start to later: for a moment Work's is the latest.
+        for at in [17 * 60 + 30, 18 * 60, 18 * 60 + 5, 23 * 60] { c.set_profile_at("Work", Some(at), evening) }
         assert!(c.follow_profiles(evening) && c.profile == "Home");
     }
 
