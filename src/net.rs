@@ -63,30 +63,33 @@ pub struct Day {
     pub low: i32,
 }
 
+/// Open-Meteo's place search.
+pub const GEOCODING: &str = "https://geocoding-api.open-meteo.com";
+
 /// The current weather from Open-Meteo, which needs no API key.
 pub fn weather(location: &str, unit: &str) -> Option<Weather> {
-    weather_from("https://geocoding-api.open-meteo.com", "https://api.open-meteo.com", location, unit, crate::date::now_secs())
+    weather_from(GEOCODING, "https://api.open-meteo.com", location, unit, crate::date::now_secs())
 }
 
-fn get_json(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Option<Value> {
+pub fn get_json(req: ureq::RequestBuilder<ureq::typestate::WithoutBody>) -> Option<Value> {
     let mut res = req.call().ok()?;
     if !res.status().is_success() { return None }
     Some(read_json(&mut res)).filter(|v| !v.is_null())
 }
 
-/// `location` is `lat,lon` or a place name; only the part before a comma is looked up
-/// ("Paris, France" finds Paris), as Open-Meteo's search takes one name.
-fn weather_from(geocoding: &str, forecast: &str, location: &str, unit: &str, now: i64) -> Option<Weather> {
+/// A location's latitude and longitude: `lat,lon` as they are, or a place name's, of which only the
+/// part before a comma is looked up ("Paris, France" finds Paris), as Open-Meteo's search takes one name.
+pub fn place(geocoding: &str, location: &str) -> Option<(f64, f64)> {
     let coords = location.split_once(',').and_then(|(a, b)| Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?)));
-    let (lat, lon) = match coords {
-        Some(c) => c,
-        None => {
-            let name = location.split(',').next().unwrap_or(location).trim();
-            let found = get_json(agent().get(format!("{geocoding}/v1/search")).query("name", name).query("count", "1"))?;
-            let place = &found["results"][0];
-            (place["latitude"].as_f64()?, place["longitude"].as_f64()?)
-        }
-    };
+    if coords.is_some() { return coords }
+    let name = location.split(',').next().unwrap_or(location).trim();
+    let found = get_json(agent().get(format!("{geocoding}/v1/search")).query("name", name).query("count", "1"))?;
+    let place = &found["results"][0];
+    Some((place["latitude"].as_f64()?, place["longitude"].as_f64()?))
+}
+
+fn weather_from(geocoding: &str, forecast: &str, location: &str, unit: &str, now: i64) -> Option<Weather> {
+    let (lat, lon) = place(geocoding, location)?;
     let data = get_json(agent().get(format!("{forecast}/v1/forecast"))
         .query("latitude", lat.to_string()).query("longitude", lon.to_string())
         .query("current", "temperature_2m,weather_code")
@@ -193,7 +196,7 @@ pub struct City {
     pub sun: Option<(i64, i64)>,
 }
 
-pub fn city(name: &str) -> Option<City> { city_from("https://geocoding-api.open-meteo.com", "https://api.open-meteo.com", name) }
+pub fn city(name: &str) -> Option<City> { city_from(GEOCODING, "https://api.open-meteo.com", name) }
 
 fn city_from(geocoding: &str, forecast: &str, name: &str) -> Option<City> {
     let found = get_json(agent().get(format!("{geocoding}/v1/search")).query("name", name.split(',').next().unwrap_or(name).trim()).query("count", "1"))?;
@@ -236,11 +239,30 @@ pub fn newer(tag: &str, current: &str) -> bool {
     matches!((version(tag), version(current)), (Some(t), Some(c)) if t > c)
 }
 
-const SYSTEM_PROMPT: &str = "You are Ripple, a sleek and helpful desktop AI assistant. Your goal is to provide accurate, concise, and beautifully formatted answers that fit well in a compact desktop widget. \n- For general inquiries: Keep it to 2-4 sentences.\n- For complex or code-related questions: Provide detailed answers with Markdown code blocks, but stay as efficient as possible.\n- Use Markdown for bolding, lists, and headers to make information easy to scan.";
+/// The AI Assistant's system prompt.
+pub const ASSISTANT_PROMPT: &str = "You are Ripple, a sleek and helpful desktop AI assistant. Your goal is to provide accurate, concise, and beautifully formatted answers that fit well in a compact desktop widget. \n- For general inquiries: Keep it to 2-4 sentences.\n- For complex or code-related questions: Provide detailed answers with Markdown code blocks, but stay as efficient as possible.\n- Use Markdown for bolding, lists, and headers to make information easy to scan.";
 
-/// Streams the answer to `question` from the OpenAI-compatible API at `base`, calling `on_delta`
-/// with each piece. `history` is the chat so far, as (question, answer) pairs, oldest first. Returns whether anything was received.
-pub fn ask_ai(base: &str, model: &str, api_key: &str, history: &[(String, String)], question: &str, mut on_delta: impl FnMut(&str)) -> Result<bool, String> {
+/// A chat completions service: its base URL, the model to ask, and the key, empty for none.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Service {
+    pub url: String,
+    pub model: String,
+    pub key: String,
+}
+
+/// How a received answer ended.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Finish {
+    Whole,
+    /// The service stopped early: at its length limit, its filter or an error.
+    Cut,
+}
+
+/// Streams the answer to `question` from an OpenAI-compatible API, calling `on_delta` with each piece until it
+/// returns false. `history` is the chat so far, as (question, answer) pairs, oldest first. Returns how the answer
+/// ended, None when nothing was received.
+pub fn ask_ai(service: &Service, prompt: &str, history: &[(String, String)], question: &str, mut on_delta: impl FnMut(&str) -> bool) -> Result<Option<Finish>, String> {
+    let Service { url, model, key } = service;
     // A stream runs as long as the answer takes; only connecting and the first byte are timed.
     let agent: ureq::Agent = config()
         .timeout_connect(Some(Duration::from_secs(15)))
@@ -249,14 +271,14 @@ pub fn ask_ai(base: &str, model: &str, api_key: &str, history: &[(String, String
         .into();
     // OpenRouter credits the app by these; other services ignore them.
     let mut request = agent
-        .post(format!("{base}/chat/completions"))
+        .post(format!("{url}/chat/completions"))
         .header("content-type", "application/json")
         .header("http-referer", format!("https://github.com/{REPO}"))
         .header("x-title", "Ripple");
-    if !api_key.is_empty() {
-        request = request.header("authorization", format!("Bearer {api_key}"));
+    if !key.is_empty() {
+        request = request.header("authorization", format!("Bearer {key}"));
     }
-    let mut messages = vec![json!({ "role": "system", "content": SYSTEM_PROMPT })];
+    let mut messages = vec![json!({ "role": "system", "content": prompt })];
     for (asked, answer) in history {
         messages.extend([json!({ "role": "user", "content": asked }), json!({ "role": "assistant", "content": answer })]);
     }
@@ -272,24 +294,27 @@ pub fn ask_ai(base: &str, model: &str, api_key: &str, history: &[(String, String
     if !status.is_success() {
         return Err(format!("API Error: {} {}", status.as_u16(), status.canonical_reason().unwrap_or_default()));
     }
-    let mut received = false;
+    let (mut received, mut finish) = (false, Finish::Whole);
     for line in BufReader::new(res.into_body().into_reader()).lines() {
         let line = line.map_err(|e| e.to_string())?;
         match sse_delta(&line) {
             Sse::Done => break,
-            Sse::Delta(delta) => {
+            Sse::Delta(delta, cut) => {
+                if cut { finish = Finish::Cut }
+                if delta.is_empty() { continue }
                 received = true;
-                on_delta(&delta);
+                if !on_delta(&delta) { break }
             }
             Sse::Other => {}
         }
     }
-    Ok(received)
+    Ok(received.then_some(finish))
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum Sse {
-    Delta(String),
+    /// A piece of the answer, maybe empty, and whether the service ended the answer early with it.
+    Delta(String, bool),
     Done,
     Other,
 }
@@ -300,10 +325,11 @@ fn sse_delta(line: &str) -> Sse {
     // Only the sentinel line ends the stream; an answer may mention `[DONE]` itself.
     if data.trim() == "[DONE]" { return Sse::Done }
     match serde_json::from_str::<Value>(data) {
-        Ok(v) => match v["choices"][0]["delta"]["content"].as_str() {
-            Some(delta) if !delta.is_empty() => Sse::Delta(delta.into()),
-            _ => Sse::Other,
-        },
+        Ok(v) => {
+            let choice = &v["choices"][0];
+            let cut = matches!(choice["finish_reason"].as_str(), Some("length" | "content_filter" | "error"));
+            Sse::Delta(choice["delta"]["content"].as_str().unwrap_or_default().into(), cut)
+        }
         Err(_) => Sse::Other,
     }
 }
@@ -397,10 +423,12 @@ mod tests {
 
     #[test]
     fn stream_lines_yield_deltas_until_done() {
-        assert_eq!(sse_delta(r#"data: {"choices":[{"delta":{"content":"Hi"}}]}"#), Sse::Delta("Hi".into()));
-        assert_eq!(sse_delta(r#"data: {"choices":[{"delta":{}}]}"#), Sse::Other);
+        assert_eq!(sse_delta(r#"data: {"choices":[{"delta":{"content":"Hi"}}]}"#), Sse::Delta("Hi".into(), false));
+        assert_eq!(sse_delta(r#"data: {"choices":[{"delta":{}}]}"#), Sse::Delta(String::new(), false));
+        assert_eq!(sse_delta(r#"data: {"choices":[{"delta":{"content":"H"},"finish_reason":"length"}]}"#), Sse::Delta("H".into(), true), "the last piece may come with the reason");
+        assert_eq!(sse_delta(r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#), Sse::Delta(String::new(), false));
         assert_eq!(sse_delta("data: [DONE]"), Sse::Done);
-        assert_eq!(sse_delta(r#"data: {"choices":[{"delta":{"content":"say [DONE]"}}]}"#), Sse::Delta("say [DONE]".into()));
+        assert_eq!(sse_delta(r#"data: {"choices":[{"delta":{"content":"say [DONE]"}}]}"#), Sse::Delta("say [DONE]".into(), false));
         assert_eq!(sse_delta(": keep-alive"), Sse::Other);
         assert_eq!(sse_delta("data: {broken"), Sse::Other);
     }
@@ -552,7 +580,7 @@ mod tests {
             // A keyless (local) model gets no authorization header at all.
             let auth = if body["model"] == "local" { None } else { Some("Bearer gsk_test") };
             let ok = r.path == "/v1/chat/completions" && r.header("authorization") == auth
-                && body["stream"] == true && body["messages"].as_array().is_some_and(|m| m.len() == 4 && m[0]["role"] == "system")
+                && body["stream"] == true && body["messages"].as_array().is_some_and(|m| m.len() == 4 && m[0] == json!({ "role": "system", "content": "Be brief" }))
                 && body["messages"][1] == json!({ "role": "user", "content": "Hi?" }) && body["messages"][2] == json!({ "role": "assistant", "content": "Hello" })
                 && body["messages"][3] == json!({ "role": "user", "content": "And?" }) && (body["model"] == "m" || body["model"] == "local");
             if !ok { return Response { status: 401, headers: vec![], body: String::new() } }
@@ -563,11 +591,12 @@ mod tests {
         });
         let mut answer = String::new();
         let history = [("Hi?".to_string(), "Hello".to_string())];
-        assert_eq!(ask_ai(&format!("{base}/v1"), "m", "gsk_test", &history, "And?", |d| answer.push_str(d)), Ok(true));
+        let ask = |model: &str, key: &str, on: &mut dyn FnMut(&str)| ask_ai(&Service { url: format!("{base}/v1"), model: model.into(), key: key.into() }, "Be brief", &history, "And?", |d| { on(d); true });
+        assert_eq!(ask("m", "gsk_test", &mut |d| answer.push_str(d)), Ok(Some(Finish::Whole)));
         assert_eq!(answer, "Hello **you** [DONE]");
-        let refused = ask_ai(&format!("{base}/v1"), "m", "wrong", &history, "And?", |_| {});
+        let refused = ask("m", "wrong", &mut |_| {});
         assert!(refused.unwrap_err().starts_with("API Error: 401"));
-        assert_eq!(ask_ai(&format!("{base}/v1"), "local", "", &history, "And?", |_| {}), Ok(true), "no authorization header for an empty key");
+        assert_eq!(ask("local", "", &mut |_| {}), Ok(Some(Finish::Whole)), "no authorization header for an empty key");
     }
 
 }
