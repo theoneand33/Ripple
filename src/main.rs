@@ -663,7 +663,7 @@ fn island_spec() -> AppSpec<Island> {
 }
 
 /// A scene's Bluetooth device.
-fn bluetooth_device(name: &str, battery: Option<u8>) -> bluetooth::Device { bluetooth::Device { address: name.into(), name: name.into(), battery } }
+fn bluetooth_device(name: &str, battery: Option<u8>) -> bluetooth::Device { bluetooth::Device { address: name.into(), name: name.into(), battery, link: bluetooth::Link::Steady } }
 
 /// A scene's VPN exit.
 fn vpn_exit() -> vpn::Exit { vpn::Exit { ip: "185.65.135.1".into(), country: "Sweden".into(), code: "SE".into() } }
