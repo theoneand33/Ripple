@@ -5,6 +5,7 @@
 
 mod agents;
 mod bluetooth;
+mod brightness;
 mod calc;
 mod command;
 mod config;
@@ -286,6 +287,20 @@ fn island_spec() -> AppSpec<Island> {
                 s.clocks.cities = [("London", city("London", 0)), ("New York", city("New York", -5 * 3600)), ("Tokyo", city("Tokyo", 9 * 3600))].map(|(n, c)| (n.to_string(), c)).into();
             }),
             ("controls", |s| { s.mode = Mode::Large; s.tab = Tab::Controls; s.controls.toggles = [Some(true), Some(false), None, Some(true)]; s.controls.armed = Some(system::Power::Restart) }),
+            ("controls-brightness", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Controls;
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false)];
+                s.controls.brightness.built_in.displays = vec![brightness::Display::sample("Built-in display", 65)];
+                s.controls.brightness.external.displays = vec![brightness::Display::sample("DELL U2720Q", 30), brightness::Display::sample("DELL U2720Q (2)", 100)];
+            }),
+            ("overview-brightness", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Overview;
+                s.cfg.dashboard = [config::Widget::Clock, config::Widget::Panel(Tab::Controls)].map(config::Tile::new).into();
+                s.controls.toggles = [Some(true), Some(true), Some(false), Some(false)];
+                s.controls.brightness.built_in.displays = vec![brightness::Display::sample("Built-in display", 65)];
+            }),
             ("overview-controls", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Overview;
