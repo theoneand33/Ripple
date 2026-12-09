@@ -947,8 +947,9 @@ impl Island {
         self.parts().into_iter().map(|p| p.grow(m, m)).collect()
     }
 
-    /// A press in the safe zone is a press beside the Island: it closes, as leaving would.
-    fn press_beside(&mut self, tx: &mut Tx) {
+    /// The Island rests and hands focus back: the pointer left or pressed beside it in the safe
+    /// zone, or something is to be pasted.
+    pub(crate) fn close(&mut self, tx: &mut Tx) {
         tx.blur();
         self.set_mode(Mode::Still);
         self.give_focus_back();
@@ -1046,11 +1047,7 @@ impl Island {
         if !left && !self.close_at.is_some_and(|t| now >= t) { return false }
         self.close_at = None;
         // An open select's menu is modal: the Island under it hears no hover, so it stays open until the menu closes.
-        if self.open_select.is_none() {
-            tx.blur();
-            self.set_mode(Mode::Still);
-            self.give_focus_back();
-        }
+        if self.open_select.is_none() { self.close(tx) }
         true
     }
 
@@ -1126,6 +1123,21 @@ impl Island {
             return me.spawn(platform::gnome_focused_window, move |s, w| { if w.is_some() { s.prior = w } then(s) });
         }
         then(self)
+    }
+
+    /// The window that had focus last before the Island.
+    pub(crate) fn prior(&self) -> Option<platform::WindowId> { self.prior }
+
+    /// Follows focus from window to window while the Island is open without it: `prior` is else
+    /// as old as the pointer's arrival. Ripple's own window leaves it as it is, since a click
+    /// focuses the Island a moment before it hears of it. Off the UI thread, as X11 is asked each
+    /// time; the Island hears only of a change.
+    pub(crate) fn follow_prior(&self) {
+        let (false, Some(me @ Host::Window(_)), prior) = (self.focused, self.me.clone(), self.prior) else { return };
+        std::thread::spawn(move || {
+            let now = platform::focused_window();
+            if now != prior && !now.is_some_and(crate::paste::ours) { me.update(move |s, _| if !s.focused && s.prior == prior { s.prior = now }) }
+        });
     }
 
     /// Hands keyboard focus back to the window that had it before the Island took it.
@@ -2170,7 +2182,7 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     // Behind everything, so the Island, its dock and bubbles still take their own presses.
     for (i, Rounded { rect: [x, y, w, h], .. }) in s.safe_zones().into_iter().enumerate() {
         canvas = canvas.child(el().key(format!("safe-zone-{i}")).hit().absolute(x, y).size(w, h).a11y_hidden()
-            .on_press_tx(Island::press_beside)
+            .on_press_tx(Island::close)
             .on_hover_change(move |s: &mut Island, hovered, tx| s.set_over(4 + i, hovered, tx)));
     }
     // Windows lets the window take a held drag near the Island (platform::DROP_NEAR); this catches it there, behind the Island.
@@ -3094,7 +3106,7 @@ mod tests {
         s.hover(true, &mut Tx::default());
         s.set_over(4, true, &mut Tx::default());
         s.hover(false, &mut Tx::default());
-        s.press_beside(&mut Tx::default());
+        s.close(&mut Tx::default());
         s.poll(2.0, &mut Tx::default());
         assert!(s.mode == Mode::Still && !s.hovered);
         // Set to 0, there is none.

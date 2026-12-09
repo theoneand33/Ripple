@@ -64,6 +64,7 @@ icons! {
         SUN = Sun,
         MIC = Mic,
         LIST = List,
+        LIST_ORDERED = ListOrdered,
         CHECK = Check,
         STICKY_NOTE = StickyNote,
         TV = Tv,

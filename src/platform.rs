@@ -704,8 +704,9 @@ fn x11_activate(window: u32) -> Result<(), Box<dyn std::error::Error>> {
     let root = conn.setup().roots[screen].root;
     let active = conn.intern_atom(false, b"_NET_ACTIVE_WINDOW")?.reply()?.atom;
     let event = ClientMessageEvent::new(32, window, active, [2, x11rb::CURRENT_TIME, 0, 0, 0]);
-    conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?;
-    conn.flush()?;
+    // Waits for the server to take it: the connection closes next, and X may drop what a closed
+    // client sent but it hadn't read yet, so focus now and then stayed on the Island.
+    conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?.check()?;
     Ok(())
 }
 
