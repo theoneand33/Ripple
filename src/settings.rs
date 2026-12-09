@@ -2,13 +2,16 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use rune::{Color, Cursor, Cx, Drag, El, FileDialogOptions, FileDialogResult, Phase, ScrollSpec, Shortcut, ShortcutError, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, Kit, RadioGroup, RadioItem, Select, ShortcutRecorder, ShortcutRecorderState, Switch, TextArea, TextInput};
 
 use crate::config::{Config, FullscreenRule, Position, WeatherUnit, PROVIDERS, QuickApp, SEARCH_ENGINES, Store, T3Device, THEMES, Tab, Workflow};
 use crate::icons;
-use crate::island::{self, Host, Hotkey};
+use crate::hotkeys::{self, Hotkey};
+use crate::island::{self, Host};
 use crate::platform::Screen;
 use crate::tabs;
 
@@ -85,7 +88,8 @@ pub struct Settings {
     pub hide_app: AppField,
     /// Installed apps, found once in the background.
     pub installed: Vec<QuickApp>,
-    app_names: Vec<TextEdit>,
+    /// Each quick app's fields: its name and its group.
+    apps: Vec<[TextEdit; 2]>,
     t3_name: TextEdit,
     t3_url: TextEdit,
     t3_token: TextEdit,
@@ -110,8 +114,13 @@ pub struct Settings {
     discord_id: TextEdit,
     discord_secret: TextEdit,
     stocks_currency: TextEdit,
-    pub hotkey: ShortcutRecorderState,
-    pub screenshot_hotkey: ShortcutRecorderState,
+    recorders: HashMap<Hotkey, ShortcutRecorderState>,
+    /// The saved chords that could not be registered, at launch or on an import.
+    refused: Vec<(Shortcut, ShortcutError)>,
+    /// The recorder last seen recording, and when.
+    recording: Option<(Hotkey, Instant)>,
+    /// A chord Ripple already uses, pressed into this recorder.
+    clash: Option<(Hotkey, Shortcut)>,
     github_user: TextEdit,
     leetcode_user: TextEdit,
     /// The search box at the top of the sidebar; while it has text, the page shows the matching rows.
@@ -138,7 +147,7 @@ impl Settings {
             new_app: AppField::default(),
             hide_app: AppField::default(),
             installed: Vec::new(),
-            app_names: cfg.quick_apps.iter().map(|a| edit(&a.name)).collect(),
+            apps: app_fields(&cfg),
             t3_name: edit(""),
             t3_url: edit(""),
             t3_token: TextEdit::new("").secure(),
@@ -161,8 +170,10 @@ impl Settings {
             discord_id: edit(&cfg.discord_id),
             discord_secret: TextEdit::new("").secure(),
             stocks_currency: edit(&cfg.stocks_currency),
-            hotkey: ShortcutRecorderState::new(cfg.hotkey.parse().ok()),
-            screenshot_hotkey: ShortcutRecorderState::new(cfg.screenshot_hotkey.parse().ok()),
+            recorders: recorders(&cfg, &[]),
+            refused: Vec::new(),
+            recording: None,
+            clash: None,
             github_user: edit(&cfg.github_user),
             leetcode_user: edit(&cfg.leetcode_user),
             query: edit(""),
@@ -193,14 +204,17 @@ impl Settings {
         }
     }
 
-    fn reset_app_names(&mut self) {
-        self.app_names = self.cfg.quick_apps.iter().map(|a| TextEdit::new(&a.name)).collect();
+    /// Shows the quick apps anew once one came or went: their fields go by place.
+    pub fn reset_apps(&mut self) {
+        self.apps = app_fields(&self.cfg);
+        self.recorders = recorders(&self.cfg, &self.refused);
+        (self.recording, self.clash) = (None, None);
     }
 
     fn add_quick_app(&mut self) {
         let Some(app) = self.new_app.take() else { return };
-        self.save(|c| c.quick_apps.push(app));
-        self.reset_app_names();
+        self.save(|c| c.quick_apps.push(app.into()));
+        self.reset_apps();
     }
 
     fn add_hide_app(&mut self) {
@@ -249,17 +263,51 @@ impl Settings {
         self.workflow_urls.clear();
     }
 
-    /// The recorder that shows `which` shortcut.
-    pub fn recorder(&mut self, which: Hotkey) -> &mut ShortcutRecorderState {
-        match which { Hotkey::Large => &mut self.hotkey, Hotkey::Screenshot => &mut self.screenshot_hotkey }
+    /// A refused chord keeps the old one, and isn't saved. The old one goes once the new is
+    /// registered and saved (`Island::release_hotkeys`).
+    fn set_hotkey(&mut self, which: Hotkey, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
+        self.clash = None;
+        if let Some(chord) = next {
+            if Hotkey::of(&self.cfg, chord).is_some_and(|h| h != which) { return Err(ShortcutError::Conflict) }
+            self.island.as_ref().ok_or(ShortcutError::NotRunning)?.hold_hotkey(chord.clone(), &which.name(&self.cfg))?;
+            self.refused.retain(|r| r.0 != *chord);
+        }
+        self.save(|c| which.set_chord(c, next));
+        Ok(())
     }
 
-    /// A refused chord keeps the old one, and isn't saved.
-    fn set_hotkey(&mut self, which: Hotkey, next: Option<&Shortcut>) -> Result<(), ShortcutError> {
-        self.island.as_ref().ok_or(ShortcutError::NotRunning)?.set_hotkey(which, next.cloned())?;
-        let chord = next.map_or(String::new(), Shortcut::to_string);
-        self.save(|c| *which.chord_mut(c) = chord);
-        Ok(())
+    /// The saved chords that could not be registered stay for the next launch; recording one again retries it.
+    pub fn hotkeys_refused(&mut self, refused: Vec<(Shortcut, ShortcutError)>) {
+        for state in self.recorders.values_mut() {
+            if state.shortcut().is_some_and(|k| refused.iter().any(|r| r.0 == *k)) { state.mark_unregistered() }
+        }
+        self.refused.extend(refused);
+    }
+
+    /// Takes a chord Ripple already holds if a recorder is waiting for one, which then says what
+    /// it is used for unless it is its own.
+    pub fn recorded_own(&mut self, chord: &Shortcut) -> bool {
+        // On X11 the press also takes focus away for a moment, which ends the recording, at times before it gets here.
+        let just = self.recording.filter(|r| r.1.elapsed() < Duration::from_millis(500)).map(|r| r.0);
+        let Some(which) = self.recorders.iter().find(|r| r.1.is_recording()).map(|r| *r.0).or(just) else { return false };
+        if Hotkey::of(&self.cfg, chord) != Some(which) { self.clash = Some((which, chord.clone())) }
+        if let Some(state) = self.recorders.get_mut(&which) { state.cancel() }
+        true
+    }
+
+    /// The recorder for `which`, as each of its events reaches it.
+    fn recorder_mut(&mut self, which: Hotkey) -> &mut ShortcutRecorderState {
+        let state = self.recorders.entry(which).or_default();
+        if state.is_recording() { self.recording = Some((which, Instant::now())) }
+        state
+    }
+
+    /// What is wrong with the chord `which` shows, beyond what its recorder says itself.
+    fn hotkey_note(&self, which: Hotkey, state: &ShortcutRecorderState) -> Option<String> {
+        if state.error().is_some() { return None }
+        let clash = self.clash.as_ref().filter(|c| c.0 == which).map(|c| &c.1);
+        let chord = match clash { Some(chord) => chord, None if state.is_recording() => return None, None => state.shortcut()? };
+        hotkeys::refusal(&self.cfg, which, chord, self.refused.iter().find(|r| r.0 == *chord).map(|r| &r.1))
     }
 
     /// Writes every setting to a file the user picks, readable by its owner only: it holds the
@@ -296,16 +344,16 @@ impl Settings {
 
     /// Takes on imported settings: saved, shown in every field, and told to the Island.
     fn load(&mut self, cfg: Config, _: &mut Tx) {
-        let changed: Vec<(Hotkey, String)> = Hotkey::ALL.into_iter()
-            .filter(|w| w.chord(&cfg) != w.chord(&self.cfg)).map(|w| (w, w.chord(&cfg).to_string())).collect();
+        // Those registered now stay as they are, whatever the file gives them to; the rest are tried, again if need be.
+        let mut held = Hotkey::wanted(&self.cfg);
+        held.retain(|h| !self.refused.iter().any(|r| r.0 == h.0));
+        let mut new = Hotkey::wanted(&cfg);
+        new.retain(|n| !held.iter().any(|h| h.0 == n.0));
         self.store.update(|c| *c = cfg);
         let fresh = Settings::new(self.store.clone(), self.island.clone(), &[]);
         *self = Settings { screens: std::mem::take(&mut self.screens), installed: std::mem::take(&mut self.installed), away: std::mem::take(&mut self.away), page: self.page, ..fresh };
         self.save(|_| {});
-        // The Island registers the shortcut itself; a refused one is left off, as at launch.
-        for (which, chord) in changed {
-            if let Err(e) = self.set_hotkey(which, chord.parse().ok().as_ref()) { eprintln!("Ripple: the shortcut {chord} is off: {e}") }
-        }
+        if let Some(island) = &self.island { island.hold_hotkeys(new) }
         self.transfer = Some("Imported".into());
     }
 
@@ -353,8 +401,36 @@ fn toggle_open(key: &'static str) -> impl Fn(&mut Settings) + Clone {
 
 fn close(s: &mut Settings) { s.open = None }
 
-fn app_name_at(i: usize) -> impl for<'a> Fn(&'a mut Settings) -> &'a mut TextEdit {
-    move |s| &mut s.app_names[i]
+fn app_field(i: usize, field: usize) -> impl for<'a> Fn(&'a mut Settings) -> &'a mut TextEdit {
+    move |s| &mut s.apps[i][field]
+}
+
+fn app_fields(cfg: &Config) -> Vec<[TextEdit; 2]> {
+    cfg.quick_apps.iter().map(|a| [TextEdit::new(&a.app.name), TextEdit::new(&a.group)]).collect()
+}
+
+fn recorders(cfg: &Config, refused: &[(Shortcut, ShortcutError)]) -> HashMap<Hotkey, ShortcutRecorderState> {
+    Hotkey::all(cfg).map(|h| {
+        let chord = h.chord(cfg);
+        let off = chord.as_ref().is_some_and(|k| refused.iter().any(|r| r.0 == *k));
+        let mut state = ShortcutRecorderState::new(chord);
+        if off { state.mark_unregistered() }
+        (h, state)
+    }).collect()
+}
+
+/// Records the chord for `which`, and says below why one is refused or off.
+fn recorder(s: &Settings, k: &Kit, which: Hotkey) -> El {
+    let state = s.recorders.get(&which).cloned().unwrap_or_default();
+    let label = which.name(&s.cfg);
+    let used = state.refused().and_then(|chord| hotkeys::refusal(&s.cfg, which, chord, state.error()));
+    let control = ShortcutRecorder::new(format!("hotkey-{which:?}"), &state, move |s: &mut Settings| s.recorder_mut(which))
+        .label(label).width(190.0)
+        .error_message(move |e, chord| used.clone().unwrap_or_else(|| rune_kit::shortcut_error_message(e, chord)))
+        .on_change(move |s: &mut Settings, k: Option<&Shortcut>, _: &mut Tx| s.set_hotkey(which, k)).build(k);
+    let note = s.hotkey_note(which, &state);
+    col().key(format!("recorder-{which:?}")).w(190.0).gap(4.0).child(control)
+        .children(note.map(|n| text(n).key("note").role("alert").font(k.ty.small_medium).color(k.c.danger.fg).wrap().w_full()))
 }
 
 /// A select of fixed choices: `(value, label)` pairs, saving the chosen value through `set`.
@@ -621,19 +697,27 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
         ]),
         Section::QuickApps => {
             let mut apps = add_app(s, k, "add-app", "Add app", "Add app, like Apple Music", &s.new_app, |s| &mut s.new_app, Settings::add_quick_app);
-            for (i, edit) in s.app_names.iter().enumerate() {
-                apps.push(
-                    row().key(format!("app-{i}")).w_full().gap(8.0).center_y()
-                        .child(TextInput::new(edit).label(format!("Quick app {}", i + 1)).plain()
-                            .on_edit(app_name_at(i))
-                            .on_change(move |s: &mut Settings, _| {
-                                let name = s.app_names[i].text.clone();
-                                s.save(|c| if let Some(a) = c.quick_apps.get_mut(i) { *a = QuickApp { launch: name.clone(), name } });
-                            })
-                            .build(k).grow(1.0))
-                        .child(IconButton::new(&icons::TRASH).label(format!("Remove quick app {}", i + 1))
-                            .on_press(move |s: &mut Settings| { s.save(|c| { if i < c.quick_apps.len() { c.quick_apps.remove(i); } }); s.reset_app_names() }).build(k)),
-                );
+            for (i, [name, group]) in s.apps.iter().enumerate() {
+                let names = row().key("name").w_full().gap(8.0).center_y()
+                    .child(TextInput::new(name).label(format!("Quick app {}", i + 1)).plain()
+                        .on_edit(app_field(i, 0))
+                        .on_change(move |s: &mut Settings, _| {
+                            let name = s.apps[i][0].text.clone();
+                            s.save(|c| if let Some(a) = c.quick_apps.get_mut(i) { a.app = QuickApp { launch: name.clone(), name } });
+                        })
+                        .build(k).grow(1.0).min_w(0.0))
+                    .child(IconButton::new(&icons::TRASH).label(format!("Remove quick app {}", i + 1))
+                        .on_press(move |s: &mut Settings| { s.save(|c| { if i < c.quick_apps.len() { c.quick_apps.remove(i); } }); s.reset_apps() }).build(k));
+                let more = row().key("more").w_full().gap(8.0).items_start()
+                    .child(TextInput::new(group).label(format!("Group of quick app {}", i + 1)).placeholder("Group").width(None)
+                        .on_edit(app_field(i, 1))
+                        .on_change(move |s: &mut Settings, _| {
+                            let group = s.apps[i][1].text.clone();
+                            s.save(|c| if let Some(a) = c.quick_apps.get_mut(i) { a.group = group });
+                        })
+                        .build(k).h(32.0).grow(1.0).min_w(0.0))
+                    .child(recorder(s, k, Hotkey::App(i)));
+                apps.push(col().key(format!("app-{i}")).w_full().gap(4.0).pt(8.0).border_sides([1.0, 0.0, 0.0, 0.0], fg.alpha(0.05)).child(names).child(more));
             }
             section(s, "quick-apps", "Quick apps", apps)
         }
@@ -795,10 +879,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                     .on_choose(|s: &mut Settings, name: &str, _: &mut Tx| { s.open = None; let name = name.to_string(); s.save(|c| c.display = name) })
                     .build(k, layer)));
             }
-            general.push(setting(s, "Open Large Mode", ShortcutRecorder::new("hotkey", &s.hotkey, |s: &mut Settings| &mut s.hotkey)
-                .label("Open Large Mode").width(190.0).on_change(|s: &mut Settings, k: Option<&Shortcut>, _: &mut Tx| s.set_hotkey(Hotkey::Large, k)).build(k)));
-            general.push(setting(s, "Take a screenshot", ShortcutRecorder::new("screenshot-hotkey", &s.screenshot_hotkey, |s: &mut Settings| &mut s.screenshot_hotkey)
-                .label("Take a screenshot").width(190.0).on_change(|s: &mut Settings, k: Option<&Shortcut>, _: &mut Tx| s.set_hotkey(Hotkey::Screenshot, k)).build(k)));
+            for which in [Hotkey::Large, Hotkey::Screenshot] { general.push(setting(s, &which.name(cfg), recorder(s, k, which))) }
             general.push(toggle(s, k, "Check for updates daily", cfg.update_check, |c| c.update_check = !c.update_check));
             sections.push(section(s, "general", "System", general));
             let mut backup = vec![
@@ -979,7 +1060,7 @@ fn nav_item(s: &Settings, item: Page) -> El {
         .fill(fg.alpha(if on { 0.1 } else { 0.0 })).hover(fg.alpha(if on { 0.12 } else { 0.06 }))
         .child(icon(item.icon(), 16.0).color(fg.alpha(if on { 1.0 } else { 0.6 })))
         .child(text(item.title()).font(s.cfg.font(13.0, if on { 600.0 } else { 500.0 })).color(fg.alpha(if on { 1.0 } else { 0.75 })).truncate().shrink())
-        .on_press(move |s: &mut Settings| { s.open = None; s.page = item; s.query.clear() })
+        .on_press(move |s: &mut Settings| { s.open = None; s.page = item; s.query.clear(); s.clash = None })
 }
 
 /// The rows of every page whose labels match the search, under their page's title.
@@ -1139,6 +1220,64 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
         assert!(store.get().shelf_folders.is_empty());
+    }
+
+    #[test]
+    fn renaming_grouping_and_removing_quick_apps_keep_each_ones_shortcut() {
+        let store = Store::memory(Config::default());
+        let mut s = Settings::new(store.clone(), None, &[]);
+        s.page = Page::Tab(Tab::Workflows);
+        s.save(|c| { c.quick_apps[1].hotkey = "ctrl+alt+s".into(); c.quick_apps[2].hotkey = "ctrl+alt+c".into() });
+        s.reset_apps();
+        let mut rt = rune::Runtime::new(s, view, (720.0, 1400.0), rune::Env { system_dark: true, scale: 1.0 });
+        let click = |rt: &mut rune::Runtime<Settings>, key: &str| {
+            rt.frame(0.0);
+            let r = rt.elements().into_iter().find(|e| e.label.as_deref() == Some(key)).unwrap().rect;
+            let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        click(&mut rt, "Quick app 2");
+        rt.key(rune::KeyEvent { key: rune::Key::Text("X".into()), mods: rune::Mods::default() });
+        click(&mut rt, "Group of quick app 2");
+        rt.key(rune::KeyEvent { key: rune::Key::Text("Play".into()), mods: rune::Mods::default() });
+        click(&mut rt, "Remove quick app 1");
+        let app = &store.get().quick_apps[0];
+        assert!(app.app.name.contains('X') && app.app.launch == app.app.name, "{app:?}");
+        assert_eq!((app.group.as_str(), app.hotkey.as_str()), ("Play", "ctrl+alt+s"));
+        let shown = |s: &Settings, i| s.recorders[&Hotkey::App(i)].shortcut().map(Shortcut::to_string);
+        assert_eq!((shown(&rt.state, 0), shown(&rt.state, 1), rt.state.recorders.len()), (Some("ctrl+alt+s".into()), Some("ctrl+alt+c".into()), 5));
+    }
+
+    #[test]
+    fn a_shortcut_ripple_uses_is_refused_and_named() {
+        let store = Store::memory(Config::default());
+        let mut s = Settings::new(store.clone(), None, &[]);
+        let (large, files) = ("ctrl+alt+space".parse().unwrap(), Hotkey::App(0));
+        assert_eq!(s.set_hotkey(files, Some(&large)), Err(ShortcutError::Conflict), "before the OS is asked");
+        assert_eq!(store.get().quick_apps[0].hotkey, "");
+        assert!(!s.recorded_own(&large), "no recorder waits: the press does its job");
+
+        // Ripple's own chord reaches a recorder only through the Island.
+        s.recorders.get_mut(&files).unwrap().begin();
+        assert!(s.recorded_own(&large));
+        let note = s.hotkey_note(files, &s.recorders[&files]).unwrap();
+        assert!(note.ends_with("used in Ripple: Open Large Mode."), "{note}");
+        assert_eq!(s.hotkey_note(Hotkey::App(1), &s.recorders[&Hotkey::App(1)]), None, "only there");
+        // Its own again: nothing to change. The press may also come just after the recording ended.
+        s.recorders.get_mut(&Hotkey::Large).unwrap().begin();
+        s.recorder_mut(Hotkey::Large).cancel();
+        s.clash = None;
+        assert!(s.recorded_own(&large) && s.clash.is_none());
+        s.recording = None;
+        assert!(!s.recorded_own(&large));
+
+        s.hotkeys_refused(vec![(large.clone(), ShortcutError::Conflict)]);
+        s.reset_apps();
+        let note = s.hotkey_note(Hotkey::Large, &s.recorders[&Hotkey::Large]).unwrap();
+        assert!(note.ends_with("used by another program."), "{note}");
+        assert_eq!(store.get().hotkey, "ctrl+alt+space", "kept for the next launch");
     }
 
     #[test]

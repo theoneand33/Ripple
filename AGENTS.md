@@ -52,6 +52,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/paths.rs` | The app folder, `~` expansion, atomic file writes |
 | `src/url.rs` | Percent-encoding and a URL's origin |
 | `src/command.rs` | Splits a launch string into argv without a shell |
+| `src/hotkeys.rs` | Global hotkeys: which chord does what, registering and releasing them, and why one is refused |
 | `src/icons.rs` | Lucide icons as Rune icon bodies |
 | `src/testserver.rs` | Local HTTP/WebSocket server for tests |
 

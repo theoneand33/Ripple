@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use rune::time::LocalTime;
 use rune::{
     AppHandle, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, GesturePhase, El, Image, ImageCache, Key, KeyEvent, Live, LoopSpec, OverlayHandle, OverlayInput, OverlayPlacement,
-    Phase, Shadow, Shortcut, ShortcutError, ShortcutId, Spring, SurfaceFit, SystemMaterial, Transition, Tx, Vec2, Waker, WheelEvent, WindowHandle, col, el, icon, row, text,
+    Phase, Shadow, Shortcut, ShortcutId, Spring, SurfaceFit, SystemMaterial, Transition, Tx, Vec2, Waker, WheelEvent, WindowHandle, col, el, icon, row, text,
 };
 
 use crate::config::{Config, FullscreenRule, Position, Store, Tab};
@@ -228,66 +228,6 @@ impl Host {
     /// Shows the Island and gives it keyboard focus, with Wayland's token for a shortcut press.
     fn take_focus(&self, token: Option<String>) {
         match self { Host::Window(h) => h.activate(token.unwrap_or_default()), Host::Overlay(..) => { self.show(); self.allow_keys() } }
-    }
-
-    /// Makes `next` the system-wide shortcut for `which`: registered before the old one goes,
-    /// so a refused chord keeps the old.
-    pub fn set_hotkey(&self, which: Hotkey, next: Option<Shortcut>) -> Result<(), ShortcutError> {
-        let id = next.map(|k| self.register_hotkey(which, k)).transpose()?;
-        let me = self.clone();
-        self.update(move |s, _| if let Some(old) = std::mem::replace(which.slot(s), id) { me.unregister_hotkey(old) });
-        Ok(())
-    }
-
-    fn register_hotkey(&self, which: Hotkey, shortcut: Shortcut) -> Result<ShortcutId, ShortcutError> {
-        match self {
-            Host::Window(h) => h.register_shortcut(shortcut, move |s, tx| {
-                let token = tx.activation_token().map(str::to_string);
-                which.press(s, token, tx)
-            }),
-            Host::Overlay(h, app, _) => {
-                let h = h.clone();
-                app.register_shortcut(shortcut, move |_, tx| {
-                    let token = tx.activation_token().map(str::to_string);
-                    h.update(move |s, tx| which.press(s, token, tx));
-                })
-            }
-        }
-    }
-
-    fn unregister_hotkey(&self, id: ShortcutId) {
-        let done = match self { Host::Window(h) => h.unregister_shortcut(id), Host::Overlay(_, app, _) => app.unregister_shortcut(id) };
-        if let Err(e) = done { eprintln!("Ripple: {e}") }
-    }
-}
-
-/// A system-wide shortcut the user can set.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Hotkey {
-    /// Opens Large Mode, or closes it again.
-    Large,
-    /// Takes a screenshot and opens Screen Text on it.
-    Screenshot,
-}
-
-impl Hotkey {
-    pub const ALL: [Hotkey; 2] = [Hotkey::Large, Hotkey::Screenshot];
-
-    /// Its chord in the settings, as Rune spells it; empty is off.
-    pub fn chord(self, cfg: &Config) -> &str {
-        match self { Hotkey::Large => &cfg.hotkey, Hotkey::Screenshot => &cfg.screenshot_hotkey }
-    }
-
-    pub fn chord_mut(self, cfg: &mut Config) -> &mut String {
-        match self { Hotkey::Large => &mut cfg.hotkey, Hotkey::Screenshot => &mut cfg.screenshot_hotkey }
-    }
-
-    fn slot(self, s: &mut Island) -> &mut Option<ShortcutId> {
-        match self { Hotkey::Large => &mut s.hotkey, Hotkey::Screenshot => &mut s.screenshot_hotkey }
-    }
-
-    fn press(self, s: &mut Island, token: Option<String>, tx: &mut Tx) {
-        match self { Hotkey::Large => s.hotkey_with(token, tx), Hotkey::Screenshot => s.screenshot() }
     }
 }
 
@@ -510,7 +450,7 @@ pub struct Island {
 
     pub me: Option<Host>,
     pub settings: Option<WindowHandle>,
-    /// The Settings window's state, told when the saved hotkey could not be registered.
+    /// The Settings window's state, told when a saved hotkey could not be registered.
     pub settings_app: Option<AppHandle<crate::settings::Settings>>,
     pub images: Option<ImageCache>,
     pub screens: Vec<Screen>,
@@ -521,10 +461,8 @@ pub struct Island {
     /// The window that had focus when the pointer reached the Island; it gets focus back on close.
     prior: Option<platform::WindowId>,
     weather_kick: Option<Sender<()>>,
-    /// The registered shortcut that opens Large Mode.
-    pub hotkey: Option<ShortcutId>,
-    /// The registered shortcut that takes a screenshot.
-    pub screenshot_hotkey: Option<ShortcutId>,
+    /// The system-wide shortcuts registered now (`crate::hotkeys`).
+    pub hotkeys: Vec<(Shortcut, ShortcutId)>,
     wheel: f32,
     wheel_reset: f64,
     /// This wheel gesture already changed tab; the rest of it, momentum included, is ignored.
@@ -669,8 +607,7 @@ impl Island {
             focused: false,
             prior: None,
             weather_kick: None,
-            hotkey: None,
-            screenshot_hotkey: None,
+            hotkeys: Vec::new(),
             wheel: 0.0,
             wheel_reset: 0.0,
             wheel_spent: false,
@@ -1163,7 +1100,7 @@ impl Island {
 
     /// The system-wide shortcut: opens Large Mode with keyboard focus (`token` is Wayland's for
     /// the press), or closes it again.
-    fn hotkey_with(&mut self, token: Option<String>, tx: &mut Tx) {
+    pub fn hotkey_with(&mut self, token: Option<String>, tx: &mut Tx) {
         tx.blur();
         // Resting in Large (Large standby) is not open: the hotkey opens it by hand and takes focus.
         if self.large_open() {
@@ -1380,6 +1317,7 @@ impl Island {
             std::thread::spawn(move || system::set_auto_launch(on));
         }
         if old.overlap_panels != self.cfg.overlap_panels && let Some(Host::Overlay(h, ..)) = &self.me { h.set_exclusive_zone(self.cfg.exclusive_zone()) }
+        self.release_hotkeys();
         tabs::reloaded(self, &old);
     }
 
@@ -1991,15 +1929,7 @@ impl Island {
         // Unless entering the tab just did: two renewals at once would spend one refresh token twice.
         if !tabs::shows(self, Tab::Limits) { self.limits_load() }
         if self.cfg.auto_launch { std::thread::spawn(|| system::set_auto_launch(true)); }
-        for which in Hotkey::ALL {
-            let chord = which.chord(&self.cfg).trim();
-            if chord.is_empty() { continue }
-            if let Err(e) = chord.parse().and_then(|k| me.set_hotkey(which, Some(k))) {
-                eprintln!("Ripple: the shortcut {chord} is off: {e}");
-                // Settings shows it unset, so recording it again retries; the saved chord stays for the next launch.
-                if let Some(settings) = &self.settings_app { settings.update(move |s, _| *s.recorder(which) = rune_kit::ShortcutRecorderState::new(None)) }
-            }
-        }
+        me.hold_hotkeys(crate::hotkeys::Hotkey::wanted(&self.cfg));
 
         fn every(ms: u64, f: impl Fn() + Send + 'static) {
             std::thread::spawn(move || loop {
