@@ -1,6 +1,7 @@
 //! The Settings window. Every change saves at once and the Island picks it up.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 
 use rune::{Color, Cursor, Cx, Drag, El, FileDialogOptions, FileDialogResult, Phase, ScrollSpec, Shortcut, ShortcutError, TextEdit, Tx, col, el, icon, row, text};
 use rune_kit::{Button, ButtonVariant, IconButton, Kit, RadioGroup, RadioItem, Select, ShortcutRecorder, ShortcutRecorderState, Switch, TextArea, TextInput};
@@ -76,7 +77,7 @@ pub struct Settings {
     text_color: TextEdit,
     bg_image: TextEdit,
     vpn_lookup: TextEdit,
-    location: TextEdit,
+    pub new_city: TextEdit,
     ai_model: TextEdit,
     ai_url: TextEdit,
     api_key: TextEdit,
@@ -99,6 +100,11 @@ pub struct Settings {
     nc_calendar: TextEdit,
     calendar_feeds: TextEdit,
     nc_shelf: TextEdit,
+    /// The folder to track being typed, and why the last one wasn't added.
+    pub folder: TextEdit,
+    folder_error: Option<String>,
+    /// Tracked folders the Island can't read now.
+    pub away: Vec<PathBuf>,
     sure_url: TextEdit,
     sure_key: TextEdit,
     discord_id: TextEdit,
@@ -125,7 +131,7 @@ impl Settings {
             text_color: edit(&cfg.text_color),
             bg_image: edit(&cfg.bg_image),
             vpn_lookup: edit(&cfg.vpn_lookup),
-            location: edit(&cfg.location),
+            new_city: edit(""),
             ai_model: edit(&cfg.ai_model),
             ai_url: edit(&cfg.ai_url),
             api_key: TextEdit::new("").secure(),
@@ -147,6 +153,9 @@ impl Settings {
             nc_calendar: edit(&cfg.nextcloud.calendar),
             calendar_feeds: edit(&cfg.calendar_feeds.join("\n")),
             nc_shelf: edit(&cfg.nextcloud.shelf_folder),
+            folder: edit(""),
+            folder_error: None,
+            away: Vec::new(),
             sure_url: edit(&cfg.sure_url),
             sure_key: TextEdit::new("").secure(),
             discord_id: edit(&cfg.discord_id),
@@ -197,6 +206,38 @@ impl Settings {
     fn add_hide_app(&mut self) {
         let Some(app) = self.hide_app.take() else { return };
         self.save(|c| if !c.hide_apps.contains(&app) { c.hide_apps.push(app) });
+    }
+
+    fn add_city(&mut self) {
+        let name = self.new_city.text.clone();
+        self.new_city.clear();
+        self.save(|c| c.add_location(&name));
+    }
+
+    /// Tracks the typed folder. Whether it is there is for its watcher to find: a network folder
+    /// could hang here.
+    fn add_typed_folder(&mut self) {
+        let typed = self.folder.text.trim().to_string();
+        if typed.is_empty() { return }
+        self.add_folder(crate::paths::expand_home(&rune::dirs::home().unwrap_or_default(), &typed));
+        if self.folder_error.is_none() { self.folder.clear() }
+    }
+
+    fn add_folder(&mut self, folder: PathBuf) {
+        self.folder_error = if !folder.is_absolute() { Some("Type the folder's full path, or start it with ~".into()) }
+            else if folder.to_str().is_none() { Some("That folder's name can't be saved".into()) }
+            // Its Nextcloud downloads are deleted once they leave the Shelf.
+            else if self.store.dir().is_some_and(|d| folder.starts_with(d)) { Some("Ripple keeps its own files there".into()) }
+            else { None };
+        if self.folder_error.is_none() { self.save(|c| if !c.shelf_folders.contains(&folder) { c.shelf_folders.push(folder) }) }
+    }
+
+    fn pick_folder(&mut self, tx: &mut Tx) {
+        tx.open_folder(FileDialogOptions { title: "Track a folder".into(), ..Default::default() }, |s: &mut Settings, picked: FileDialogResult, _| match picked {
+            Ok(Some(folder)) => s.add_folder(folder),
+            Ok(None) => {}
+            Err(e) => s.folder_error = Some(format!("Couldn't open the folder picker: {e}")),
+        });
     }
 
     fn add_workflow(&mut self) {
@@ -259,7 +300,7 @@ impl Settings {
             .filter(|w| w.chord(&cfg) != w.chord(&self.cfg)).map(|w| (w, w.chord(&cfg).to_string())).collect();
         self.store.update(|c| *c = cfg);
         let fresh = Settings::new(self.store.clone(), self.island.clone(), &[]);
-        *self = Settings { screens: std::mem::take(&mut self.screens), installed: std::mem::take(&mut self.installed), page: self.page, ..fresh };
+        *self = Settings { screens: std::mem::take(&mut self.screens), installed: std::mem::take(&mut self.installed), away: std::mem::take(&mut self.away), page: self.page, ..fresh };
         self.save(|_| {});
         // The Island registers the shortcut itself; a refused one is left off, as at launch.
         for (which, chord) in changed {
@@ -491,7 +532,7 @@ fn tab_pages(cfg: &Config) -> impl Iterator<Item = Page> + '_ {
 
 /// A part of a tab's settings page; tabs that share a feature share its section.
 #[derive(Clone, Copy)]
-enum Section { Search, Weather, Water, Music, Contributions, QuickApps, Workflows, Ai, T3, Limits, Nextcloud(NextcloudList), EventAlerts, CalendarLinks, Sure, Discord, Pomodoro }
+enum Section { Search, Weather, Water, Music, Contributions, QuickApps, Workflows, Ai, T3, Limits, Nextcloud(NextcloudList), EventAlerts, CalendarLinks, Sure, Discord, Pomodoro, TrackedFolders }
 
 /// The list a Nextcloud section names besides the account: the one its tab syncs with.
 #[derive(Clone, Copy)]
@@ -511,7 +552,7 @@ fn sections(tab: Tab) -> &'static [Section] {
         Tab::Notes => &[Section::Nextcloud(NextcloudList::Notes)],
         Tab::Tasks => &[Section::Nextcloud(NextcloudList::Tasks)],
         Tab::Calendar => &[Section::Nextcloud(NextcloudList::Calendar), Section::EventAlerts, Section::CalendarLinks],
-        Tab::Shelf => &[Section::Nextcloud(NextcloudList::Shelf)],
+        Tab::Shelf => &[Section::TrackedFolders, Section::Nextcloud(NextcloudList::Shelf)],
         Tab::Stocks => &[Section::Sure],
         Tab::Discord => &[Section::Discord],
         Tab::Pomodoro => &[Section::Pomodoro],
@@ -535,12 +576,27 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                 setting(s, "Search engine", choice(s, k, layer, "engine", "Search engine", &engines, &cfg.search_engine, |c, v| c.search_engine = v.into())),
             ])
         }
-        Section::Weather => section(s, "weather", "Weather", vec![
-            setting(s, "Location", TextInput::new(&s.location).label("Location").placeholder("City, ST, Country").width(Some(200.0))
-                .binds(|s| &mut s.location, |c, v| c.location = v.into()).build(k)),
-            setting(s, "Unit", pick(s, k, layer, "unit", "Unit", &WeatherUnit::ALL, cfg.weather_unit, WeatherUnit::label, |c, v| c.weather_unit = v)),
-            toggle(s, k, "Alert before rain or snow", cfg.rain_alerts, |c| c.rain_alerts = !c.rain_alerts),
-        ]),
+        Section::Weather => {
+            let mut rows = vec![stacked(s, "Locations", row().key("add-city").w_full().gap(8.0).center_y()
+                .child(TextInput::new(&s.new_city).label("Add a city").placeholder("City, ST, Country")
+                    .on_edit(|s: &mut Settings| &mut s.new_city).on_submit(|s: &mut Settings, _| s.add_city()).build(k).grow(1.0))
+                .child(IconButton::new(&icons::PLUS).label("Add a city").on_press(Settings::add_city).build(k)))];
+            for city in &cfg.locations {
+                let (show, remove) = (city.clone(), city.clone());
+                let used = if *city == cfg.location { text("Shown").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.6)) } else {
+                    Button::new("Show").variant(ButtonVariant::Ghost).on_press(move |s: &mut Settings| s.save(|c| c.location = show.clone())).build(k).label(format!("Show {city}"))
+                };
+                rows.push(row().key(format!("city-{city}")).w_full().min_h(40.0).gap(8.0).center_y()
+                    .child(text(city).font(cfg.font(14.0, 500.0)).color(fg.alpha(0.85)).grow(1.0).min_w(0.0).truncate())
+                    .child(used)
+                    .child(IconButton::new(&icons::TRASH).label(format!("Remove {city}")).on_press(move |s: &mut Settings| s.save(|c| c.remove_location(&remove))).build(k)));
+            }
+            rows.extend([
+                setting(s, "Unit", pick(s, k, layer, "unit", "Unit", &WeatherUnit::ALL, cfg.weather_unit, WeatherUnit::label, |c, v| c.weather_unit = v)),
+                toggle(s, k, "Alert before rain or snow", cfg.rain_alerts, |c| c.rain_alerts = !c.rain_alerts),
+            ]);
+            section(s, "weather", "Weather", rows)
+        }
         Section::Water => section(s, "water", "Water", vec![
             setting(s, &format!("Daily goal ({} glasses)", cfg.water_goal), slider(s, "water-goal", "Daily goal", (1.0, 20.0, 1.0), |c| c.water_goal as f32, |c, v| c.water_goal = v as u32)).key("water-goal-row"),
             toggle(s, k, "Hourly reminders", cfg.water_reminders, |c| c.water_reminders = !c.water_reminders),
@@ -550,6 +606,8 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
         Section::Pomodoro => section(s, "pomodoro", "Pomodoro", vec![
             setting(s, &format!("Focus ({} min)", cfg.pomodoro_focus), slider(s, "pomodoro-focus", "Focus minutes", (1.0, 120.0, 1.0), |c| c.pomodoro_focus as f32, |c, v| c.pomodoro_focus = v as u32)).key("pomodoro-focus-row"),
             setting(s, &format!("Break ({} min)", cfg.pomodoro_break), slider(s, "pomodoro-break", "Break minutes", (1.0, 60.0, 1.0), |c| c.pomodoro_break as f32, |c, v| c.pomodoro_break = v as u32)).key("pomodoro-break-row"),
+            setting(s, &match cfg.pomodoro_long_break { 0 => "Long break every 4th (off)".to_string(), m => format!("Long break every 4th ({m} min)") },
+                slider(s, "pomodoro-long-break", "Long break minutes", (0.0, 60.0, 1.0), |c| c.pomodoro_long_break as f32, |c, v| c.pomodoro_long_break = v as u32)).key("pomodoro-long-break-row"),
             toggle(s, k, "Sound when a phase or timer ends", cfg.timer_sound, |c| c.timer_sound = !c.timer_sound),
         ]),
         Section::Music => section(s, "music", "Music", vec![
@@ -665,6 +723,28 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                     .binds(|s| &mut s.nc_shelf, |c, v| c.nextcloud.shelf_folder = v.trim().into()).build(k))),
             }
             section(s, "nextcloud", "Nextcloud", rows)
+        }
+        Section::TrackedFolders => {
+            let mut list = col().key("tracked-folders-list").w_full().gap(6.0)
+                .child(row().key("add-folder").w_full().gap(8.0).center_y()
+                    .child(TextInput::new(&s.folder).label("Folder to track").placeholder("~/Downloads")
+                        .on_edit(|s: &mut Settings| &mut s.folder).on_change(|s: &mut Settings, _| s.folder_error = None)
+                        .on_submit(|s: &mut Settings, _| s.add_typed_folder()).build(k).grow(1.0))
+                    .child(IconButton::new(&icons::PLUS).label("Track folder").on_press(Settings::add_typed_folder).build(k))
+                    .child(Button::new("Choose…").on_press_tx(Settings::pick_folder).build(k)));
+            if let Some(e) = &s.folder_error { list = list.child(text(e).key("folder-error").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.8)).wrap()) }
+            for (i, folder) in cfg.shelf_folders.iter().enumerate() {
+                let name = folder.display().to_string();
+                let mut label = col().shrink().min_w(0.0).child(text(&name).font(cfg.font(14.0, 500.0)).color(fg.alpha(0.85)).truncate());
+                if s.away.contains(folder) { label = label.child(text("Can't be read now").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6))) }
+                list = list.child(row().key(format!("tracked-folder-{i}")).w_full().gap(8.0).center_y().justify_between().child(label)
+                    .child(IconButton::new(&icons::TRASH).label(format!("Stop tracking {name}"))
+                        .on_press(move |s: &mut Settings| s.save(|c| { if i < c.shelf_folders.len() { c.shelf_folders.remove(i); } })).build(k).key(format!("untrack-folder-{i}"))));
+            }
+            section(s, "tracked-folders", "Tracked folders", vec![
+                text(format!("A file that is new in one of these folders joins the Shelf once it is fully written, and stays where it is. Files already there, files that arrive while Ripple is closed, hidden files and subfolders don't. The Shelf keeps the newest {} and never syncs them with Nextcloud.", tabs::SHELF_TRACKED)).font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
+                stacked(s, "Add new files in these folders to the Shelf", list),
+            ])
         }
         Section::EventAlerts => section(s, "event-alerts", "Alerts", vec![
             setting(s, &match cfg.event_alert_minutes { 0 => "Alert before events: off".to_string(), m => format!("Alert {m} min before events") },
@@ -1010,7 +1090,7 @@ mod tests {
         let cfg = crate::config::import(&crate::config::export(&Config { location: "Oslo".into(), quiet_hours: true, ..Config::default() })).unwrap();
         s.load(cfg, &mut Tx::default());
         assert_eq!((store.get().location.as_str(), store.get().quiet_hours), ("Oslo", true));
-        assert_eq!((s.location.text.as_str(), s.page), ("Oslo", Page::Features), "the fields show it, the page stays");
+        assert_eq!((s.cfg.locations.as_slice(), s.page), (["Oslo".to_string()].as_slice(), Page::Features), "the rows show it, the page stays");
     }
 
     #[test]
@@ -1041,6 +1121,24 @@ mod tests {
         assert_eq!(store.get().hide_apps, [chrome, zoom.clone()]);
         click(&mut rt, "remove-hide-app-0");
         assert_eq!(store.get().hide_apps, [zoom]);
+    }
+
+    #[test]
+    fn folders_to_track_are_typed_once_each_and_removed() {
+        let store = Store::memory(Config::default());
+        let mut s = Settings::new(store.clone(), None, &[]);
+        let home = rune::dirs::home().unwrap();
+        for typed in ["~/Downloads", "~/Downloads/", " ", "Downloads"] { s.folder.replace_text(typed); s.add_typed_folder() }
+        assert_eq!(store.get().shelf_folders, [home.join("Downloads")]);
+        assert!(s.folder_error.is_some() && s.folder.text == "Downloads", "a relative path stays to be fixed");
+        s.page = Page::Tab(Tab::Shelf);
+        let mut rt = rune::Runtime::new(s, view, (720.0, 1200.0), rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        let (x, y) = rt.find("untrack-folder-0").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert!(store.get().shelf_folders.is_empty());
     }
 
     #[test]

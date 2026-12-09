@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 use crate::command::tokenize_args;
 use crate::config::QuickApp;
+use crate::desktop::{self, Switch};
 
 /// `WAYLAND_DISPLAY` as Ripple was started with it; set only in a Wayland session.
 static WAYLAND_DISPLAY: OnceLock<OsString> = OnceLock::new();
@@ -83,7 +84,7 @@ fn spawn(mut cmd: Command) {
 
 /// Text inside a PowerShell single-quoted string: PowerShell ends one at any of these quotes.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-fn ps_quote(text: &str) -> String {
+pub(crate) fn ps_quote(text: &str) -> String {
     text.chars().flat_map(|c| match c {
         '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => vec![c, c],
         c => vec![c],
@@ -841,7 +842,7 @@ pub fn watch_levels(on: impl Fn(Option<u8>, Option<u8>)) {
     }
     // One process for good: starting one per poll costs too much CPU at this rate.
     #[cfg(windows)]
-    let (program, args, from_stderr) = ("powershell", vec!["-NoProfile".to_string(), "-EncodedCommand".into(), ps_encode(&format!("{WINDOWS_AUDIO}{WINDOWS_LEVELS}"))], false);
+    let (program, args, from_stderr) = ("powershell", vec!["-NoProfile".to_string(), "-EncodedCommand".into(), ps_encode(&windows_levels(std::process::id()))], false);
     // AppleScript's `log` writes to stderr. Brightness is read beside each volume line.
     #[cfg(target_os = "macos")]
     let (program, args, from_stderr) = ("osascript", MAC_LEVELS.iter().flat_map(|line| ["-e".to_string(), line.to_string()]).collect::<Vec<_>>(), true);
@@ -993,18 +994,22 @@ public static class RippleAudio {
 '@ }
 "#;
 
-/// Prints "volume brightness" ten times a second, after `WINDOWS_AUDIO`; -1 for one it can't read.
+/// Prints "volume brightness" ten times a second until the process `ripple` quits; -1 for one it can't read.
+#[cfg(windows)]
+fn windows_levels(ripple: u32) -> String {
+    format!("$ripple = [Diagnostics.Process]::GetProcessById({ripple})\n{WINDOWS_AUDIO}{WINDOWS_LEVELS}")
+}
+
 #[cfg(windows)]
 const WINDOWS_LEVELS: &str = r#"
-while ($true) {
+do {
   $v = try { [RippleAudio]::Level() } catch { -1 }
   # WMI is slow: brightness every third pass; -1 keeps the last level.
   $i++
   $b = if ($i % 3) { -1 } else { try { [int](Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction Stop | Select-Object -First 1).CurrentBrightness } catch { -1 } }
-  # Ripple closed the pipe: quit rather than poll on as an orphan.
-  try { [Console]::Out.WriteLine("$v $b"); [Console]::Out.Flush() } catch { exit }
-  Start-Sleep -Milliseconds 100
-}
+  [Console]::Out.WriteLine("$v $b"); [Console]::Out.Flush()
+  # .NET hides a write to a closed pipe, so only Ripple's process tells when it quit.
+} while ($ripple -and -not $ripple.WaitForExit(100))
 "#;
 
 /// "volume brightness" from `WINDOWS_LEVELS`, or "volume" from `MAC_LEVELS`; anything outside 0-100 is None.
@@ -1050,10 +1055,13 @@ fn brightness() -> Option<u8> {
 
 /// A setting the Controls tab switches on and off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Toggle { Wifi, Bluetooth, Mute, KeepAwake }
+pub enum Toggle { Wifi, Bluetooth, Mute, KeepAwake, Desktop(Switch) }
 
 impl Toggle {
-    pub const ALL: [Toggle; 4] = [Toggle::Wifi, Toggle::Bluetooth, Toggle::Mute, Toggle::KeepAwake];
+    pub const ALL: [Toggle; 7] = [Toggle::Wifi, Toggle::Bluetooth, Toggle::Mute, Toggle::KeepAwake, Toggle::Desktop(Switch::Dark), Toggle::Desktop(Switch::NightLight), Toggle::Desktop(Switch::Quiet)];
+
+    /// Its place in `ALL`.
+    pub fn index(self) -> usize { Toggle::ALL.iter().position(|t| *t == self).expect("ALL holds every toggle") }
 }
 
 /// The Wi-Fi adapter's device name (`en0` on most Macs, another with extra adapters).
@@ -1081,6 +1089,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
             Toggle::Bluetooth => output("bluetoothctl", &["show"]).filter(|o| o.contains("Powered:")).map(|o| o.contains("Powered: yes")),
             Toggle::Mute => sink().map(|(_, muted)| muted),
             Toggle::KeepAwake => keep_awake(),
+            Toggle::Desktop(s) => desktop::read(s),
         }
     }
     #[cfg(target_os = "macos")]
@@ -1091,6 +1100,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
             Toggle::Bluetooth => output("blueutil", &["-p"]).map(|o| o == "1"),
             Toggle::Mute => output("osascript", &["-e", "output muted of (get volume settings)"]).map(|o| o == "true"),
             Toggle::KeepAwake => keep_awake(),
+            Toggle::Desktop(s) => desktop::read(s),
         }
     }
     #[cfg(windows)]
@@ -1099,6 +1109,7 @@ pub fn toggle(t: Toggle) -> Option<bool> {
             Toggle::Wifi | Toggle::Bluetooth => powershell_radios(&format!("{WINDOWS_RADIOS}(@($radios | Where-Object {{ \"$($_.Kind)\" -eq '{}' }}) | Select-Object -First 1).State", radio_kind(t))),
             Toggle::Mute => powershell(&format!("{WINDOWS_AUDIO}[RippleAudio]::Muted()")),
             Toggle::KeepAwake => return keep_awake(),
+            Toggle::Desktop(s) => return desktop::read(s),
         };
         match out.as_str() { "On" | "True" => Some(true), "Off" | "False" => Some(false), _ => None }
     }
@@ -1114,6 +1125,7 @@ pub fn set_toggle(t: Toggle, on: bool) {
             Toggle::Bluetooth => { output("bluetoothctl", &["power", word]); }
             Toggle::Mute => if output("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", bit]).is_none() { output("pactl", &["set-sink-mute", "@DEFAULT_SINK@", bit]); },
             Toggle::KeepAwake => set_keep_awake(on),
+            Toggle::Desktop(s) => desktop::set(s, on),
         }
     }
     #[cfg(target_os = "macos")]
@@ -1123,6 +1135,7 @@ pub fn set_toggle(t: Toggle, on: bool) {
             Toggle::Bluetooth => { output("blueutil", &["-p", if on { "1" } else { "0" }]); }
             Toggle::Mute => { output("osascript", &["-e", &format!("set volume output muted {on}")]); }
             Toggle::KeepAwake => set_keep_awake(on),
+            Toggle::Desktop(s) => desktop::set(s, on),
         }
     }
     #[cfg(windows)]
@@ -1131,6 +1144,7 @@ pub fn set_toggle(t: Toggle, on: bool) {
             Toggle::Wifi | Toggle::Bluetooth => powershell_radios(&format!("{WINDOWS_RADIOS}foreach ($r in @($radios | Where-Object {{ \"$($_.Kind)\" -eq '{}' }})) {{ Await ($r.SetStateAsync('{}')) ([Windows.Devices.Radios.RadioAccessStatus]) | Out-Null }}", radio_kind(t), if on { "On" } else { "Off" })),
             Toggle::Mute => powershell(&format!("{WINDOWS_AUDIO}[RippleAudio]::Mute(${on})")),
             Toggle::KeepAwake => return set_keep_awake(on),
+            Toggle::Desktop(s) => return desktop::set(s, on),
         };
     }
 }
@@ -1188,6 +1202,13 @@ fn powershell_radios(script: &str) -> String {
 
 #[cfg(windows)]
 fn radio_kind(t: Toggle) -> &'static str { if t == Toggle::Wifi { "WiFi" } else { "Bluetooth" } }
+
+/// Brightness gets a process of its own, so a slider never waits on another poller.
+#[cfg(windows)]
+pub(crate) fn powershell_brightness(script: &str) -> String {
+    static SERVER: PsSlot = std::sync::Mutex::new(None);
+    powershell_in(&SERVER, script)
+}
 
 /// `$radios`: the PC's Wi-Fi and Bluetooth radios, through WinRT, which switches them without admin rights.
 #[cfg(windows)]
@@ -2013,6 +2034,26 @@ mod tests {
         assert_eq!(powershell("$a = 'é'\nreturn @($a, 'b')"), "é\nb");
         assert_eq!(powershell("throw 'x'"), "");
         assert_eq!(powershell("@(1).Count -gt 0"), "True");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_levels_script_quits_when_ripple_does() {
+        use std::io::BufRead;
+        let mut ripple = command("powershell").args(["-NoProfile", "-Command", "Start-Sleep 120"]).stdin(Stdio::null()).spawn().unwrap();
+        let mut levels = command("powershell").args(["-NoProfile", "-EncodedCommand", &ps_encode(&windows_levels(ripple.id()))])
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let mut lines = std::io::BufReader::new(levels.stdout.take().unwrap()).lines();
+        let read = lines.by_ref().take(3).map_while(Result::ok).count();
+        ripple.kill().unwrap();
+        ripple.wait().unwrap();
+        drop(lines);
+        let quit = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            levels.try_wait().unwrap().is_some()
+        });
+        let _ = levels.kill();
+        assert_eq!((read, quit), (3, true), "it runs on while Ripple does, then quits");
     }
 
     #[test]

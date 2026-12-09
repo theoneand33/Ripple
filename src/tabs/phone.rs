@@ -112,7 +112,7 @@ impl Island {
         open.status = status;
         let ended = open.status.end.map(|_| outcome(open.receiving(), open.files, &open.status));
         if !received.is_empty() {
-            self.shelf_put(&received, |shelf| { shelf.retain(|f| !received.contains(f)); shelf.splice(0..0, received.iter().cloned()); });
+            self.shelf_put(&[], &received, |shelf| { shelf.retain(|f| !received.contains(f)); shelf.splice(0..0, received.iter().cloned()); });
         }
         if let Some(outcome) = ended { self.shelf.status = outcome; self.shelf.phone = Phone::Closed }
         changed

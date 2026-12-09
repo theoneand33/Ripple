@@ -8,6 +8,25 @@ pub struct Device {
     pub name: String,
     /// Percent; None when the device or the OS doesn't say. Earbuds give the lower of the two.
     pub battery: Option<u8>,
+    pub link: Link,
+}
+
+/// How a device's link to the computer behaves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Link {
+    /// Up until the device disconnects.
+    Steady,
+    /// A Bluetooth LE mouse or keyboard on Windows, which drops its link to sleep. This one is linked.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    Awake,
+    /// The same, still paired but without a link: asleep, or not used since Ripple started.
+    #[cfg_attr(not(any(windows, test)), allow(dead_code))]
+    Asleep,
+}
+
+impl Device {
+    /// Whether losing its link may only mean it went to sleep.
+    pub fn sleeps(&self) -> bool { self.link != Link::Steady }
 }
 
 /// The percents a low battery alerts at, each once per discharge.
@@ -51,7 +70,7 @@ pub fn connected() -> Vec<Device> {
 #[cfg(any(target_os = "linux", test))]
 fn parse_bluetoothctl(out: &str) -> Vec<Device> {
     out.lines().filter_map(|l| l.trim().strip_prefix("Device ")?.split_once(' '))
-        .map(|(address, name)| Device { address: address.into(), name: name.into(), battery: None })
+        .map(|(address, name)| Device { address: address.into(), name: name.into(), battery: None, link: Link::Steady })
         .collect()
 }
 
@@ -98,6 +117,7 @@ fn parse_profiler(json: &str) -> Vec<Device> {
             name: name.clone(),
             // Not the case's: it charges the earbuds, and is often away.
             battery: ["Main", "Left", "Right"].iter().filter_map(|part| percent(d[format!("device_batteryLevel{part}")].as_str()?)).min(),
+            link: Link::Steady,
         })
         .collect()
 }
@@ -111,36 +131,47 @@ fn parse_ioreg(out: &str) -> Vec<(String, u8)> {
     }).collect()
 }
 
-/// The devices connected now; none when the query fails. Blocks.
+/// The devices connected now, and the paired mice and keyboards that are asleep; none when the
+/// query fails. Blocks.
 #[cfg(windows)]
 pub fn connected() -> Vec<Device> { parse_pnp(&crate::system::powershell(PNP)) }
 
-/// Prints "address|percent|name" per connected device, the percent empty when unknown.
+/// Prints "address|link|percent|name" per device, the percent empty when unknown.
 /// A paired device keeps status OK while away; DEVPKEY_Device_IsConnected ({83DA6326…} 15) says
 /// whether it is linked now. The level ({104EA319…} 2) is on the device itself for Bluetooth LE
 /// (BTHLE), and on its hands-free service, a System device, for a classic headset (BTHENUM).
+/// An LE mouse or keyboard has an input device under the HID service (1812) with the address in its
+/// id ("HID\{00001812-…}_Dev_VID&…_aabbccddeeff&Col01\…"), looked up even if absent, as it may go with the link.
 #[cfg(windows)]
 const PNP: &str = r#"
 $nodes = @(Get-PnpDevice -Class Bluetooth,System -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -match '^BTH(ENUM|LE)\\' })
 $ids = @($nodes | Where-Object { $_.InstanceId -match '\\DEV_' } | ForEach-Object { $_.InstanceId })
 if ($ids.Count -eq 0) { return }
+$sleepers = @()
+if ($ids -match '^BTHLE\\') {
+  $sleepers = @(Get-PnpDevice -Class Mouse,Keyboard -ErrorAction SilentlyContinue |
+    ForEach-Object { if ($_.InstanceId -match '^HID\\\{00001812-.*_([0-9A-F]{12})[&\\]') { $Matches[1].ToUpper() } } | Select-Object -Unique)
+}
 $linked = @(Get-PnpDeviceProperty -InstanceId $ids -KeyName '{83DA6326-97A6-4088-9453-A1923F573B29} 15' -ErrorAction SilentlyContinue |
   Where-Object { $_.Data -eq $true } | ForEach-Object { $_.InstanceId.Split('\')[1].Substring(4).ToUpper() } | Select-Object -Unique)
-foreach ($address in $linked) {
+foreach ($address in @($ids | ForEach-Object { $_.Split('\')[1].Substring(4).ToUpper() } | Select-Object -Unique)) {
+  $link = if ($sleepers -notcontains $address) { 'steady' } elseif ($linked -contains $address) { 'awake' } else { 'asleep' }
+  if ($link -eq 'steady' -and $linked -notcontains $address) { continue }
   $own = @($nodes | Where-Object { $_.InstanceId -like "*$address*" })
   $name = @($own | Where-Object { $_.InstanceId -match '\\DEV_' })[0].FriendlyName
   $level = @(Get-PnpDeviceProperty -InstanceId @($own | ForEach-Object { $_.InstanceId }) -KeyName '{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2' -ErrorAction SilentlyContinue |
     Where-Object { $null -ne $_.Data } | ForEach-Object { $_.Data })[0]
-  "$address|$level|$name"
+  "$address|$link|$level|$name"
 }
 "#;
 
 #[cfg(any(windows, test))]
 fn parse_pnp(out: &str) -> Vec<Device> {
     out.lines().filter_map(|l| {
-        let mut parts = l.trim().splitn(3, '|');
-        let (address, level, name) = (parts.next()?, parts.next()?, parts.next()?);
-        Some(Device { address: address.into(), name: name.into(), battery: percent(level) })
+        let mut parts = l.trim().splitn(4, '|');
+        let (address, link, level, name) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+        let link = match link { "steady" => Link::Steady, "awake" => Link::Awake, "asleep" => Link::Asleep, _ => return None };
+        Some(Device { address: address.into(), name: name.into(), battery: percent(level), link })
     }).collect()
 }
 
@@ -151,7 +182,7 @@ fn percent(text: &str) -> Option<u8> { text.trim().trim_end_matches('%').trim_en
 mod tests {
     use super::*;
 
-    fn device(address: &str, name: &str, battery: Option<u8>) -> Device { Device { address: address.into(), name: name.into(), battery } }
+    fn device(address: &str, name: &str, battery: Option<u8>) -> Device { Device { address: address.into(), name: name.into(), battery, link: Link::Steady } }
 
     #[test]
     fn bluetoothctl_gives_names_and_levels() {
@@ -183,8 +214,39 @@ mod tests {
 
     #[test]
     fn pnp_lines_keep_a_name_with_a_bar_in_it() {
-        assert_eq!(parse_pnp("00A41C94297E|50|WH-CH720N\r\nF5A01BCA1E33||Desk | Mouse"), [device("00A41C94297E", "WH-CH720N", Some(50)), device("F5A01BCA1E33", "Desk | Mouse", None)]);
+        let mouse = Device { link: Link::Asleep, ..device("F5A01BCA1E33", "Desk | Mouse", None) };
+        assert_eq!(parse_pnp("00A41C94297E|steady|50|WH-CH720N\r\nF5A01BCA1E33|asleep||Desk | Mouse"), [device("00A41C94297E", "WH-CH720N", Some(50)), mouse]);
         assert!(parse_pnp("").is_empty());
+    }
+
+    /// The real script in the real PowerShell, over made-up devices: a runner has no Bluetooth.
+    #[cfg(windows)]
+    #[test]
+    fn the_pnp_script_tells_a_sleeping_mouse_from_a_device_that_left() {
+        const DEVICES: &str = r#"
+$all = @(
+  @('Bluetooth', 'BTHENUM\DEV_00A41C94297E\7&1&0&BLUETOOTHDEVICE_00A41C94297E', 'Headset', $true, $true, $null),
+  @('System', 'BTHENUM\{0000111E-0000-1000-8000-00805F9B34FB}_VID&0001054C_PID&0D58\7&1&0&00A41C94297E_C00000000', 'Headset Hands-Free AG', $true, $null, 50),
+  @('Bluetooth', 'BTHENUM\DEV_111111111111\7&1&0&BLUETOOTHDEVICE_111111111111', 'Speaker that left', $true, $false, $null),
+  @('Bluetooth', 'BTHLE\Dev_eb302f55d471\7&2&0&eb302f55d471', 'Sleeping mouse', $true, $false, 80),
+  @('Mouse', 'HID\{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02045e_PID&0916_REV&0100_eb302f55d471&Col01\9&1&0&0000', 'HID-compliant mouse', $false, $null, $null),
+  @('Bluetooth', 'BTHLE\Dev_d006d4050ed6\7&3&0&d006d4050ed6', 'Keyboard', $true, $true, $null),
+  @('Keyboard', 'HID\{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02046d_PID&b378_REV&0015_d006d4050ed6\9&2&0&0000', 'HID Keyboard Device', $true, $null, $null),
+  @('Bluetooth', 'BTHLE\Dev_222222222222\7&4&0&222222222222', 'LE earbuds that left', $true, $false, 70),
+  @('Mouse', 'HID\VID_046D&PID_C52B&MI_01&Col01\8&1&0&0000', 'USB mouse', $true, $null, $null)
+)
+function Get-PnpDevice { [CmdletBinding()] param([string[]]$Class, [switch]$PresentOnly)
+  $all | Where-Object { $Class -contains $_[0] -and ($_[3] -or -not $PresentOnly) } | ForEach-Object { [pscustomobject]@{ InstanceId = $_[1]; FriendlyName = $_[2] } } }
+function Get-PnpDeviceProperty { [CmdletBinding()] param([string[]]$InstanceId, [string]$KeyName)
+  $at = if ($KeyName -like '{83DA6326*') { 4 } else { 5 }
+  $all | Where-Object { $InstanceId -contains $_[1] } | ForEach-Object { [pscustomobject]@{ InstanceId = $_[1]; Data = $_[$at] } } }
+"#;
+        let out = crate::system::powershell(&format!("{DEVICES}{PNP}"));
+        assert_eq!(parse_pnp(&out), [
+            device("00A41C94297E", "Headset", Some(50)),
+            Device { link: Link::Asleep, ..device("EB302F55D471", "Sleeping mouse", Some(80)) },
+            Device { link: Link::Awake, ..device("D006D4050ED6", "Keyboard", None) },
+        ], "{out}");
     }
 
     #[test]

@@ -118,8 +118,14 @@ impl Island {
         let account = self.cfg.nextcloud.account();
         let nc = self.cfg.nextcloud.clone();
         let base = self.shelf_base().to_vec();
-        let files = self.cfg.shelf.clone();
+        let files = self.shelf_syncs();
         me.spawn(move || sync_shelf(&nc, &files, &base, &cache), move |s, out| s.nextcloud_shelf_synced(&account, out));
+    }
+
+    /// The Shelf files Nextcloud syncs. Not tracked ones: they came by themselves, so sending one
+    /// would upload it unasked, and taking a change made there would write over the original.
+    pub fn shelf_syncs(&self) -> Vec<PathBuf> {
+        self.cfg.shelf.iter().filter(|f| !self.cfg.shelf_tracked.contains(f)).cloned().collect()
     }
 
     /// What the Shelf's last sync with this account left on both sides.
@@ -138,12 +144,18 @@ impl Island {
     /// Puts `files` on the Shelf (dropped, renamed, compressed, extracted) where `place` says, then
     /// syncs. One not on it before is a new file, even at a path the sync record knows, not one
     /// Nextcloud since removed. One already on it keeps its record, so an edit is sent over its copy.
-    pub fn shelf_put(&mut self, files: &[PathBuf], place: impl FnOnce(&mut Vec<PathBuf>)) {
+    /// `from` are the Shelf files they were made from, if any: made from a tracked file, they count
+    /// as tracked too.
+    pub fn shelf_put(&mut self, files: &[PathBuf], from: &[PathBuf], place: impl FnOnce(&mut Vec<PathBuf>)) {
         let fresh: Vec<PathBuf> = files.iter().filter(|f| !self.cfg.shelf.contains(f)).cloned().collect();
         self.save(|c| {
             place(&mut c.shelf);
+            let tracked = from.iter().any(|f| c.shelf_tracked.contains(f));
+            c.shelf_tracked.retain(|f| !fresh.contains(f));
+            if tracked { c.shelf_tracked.extend(fresh.iter().cloned()) }
             c.nextcloud.shelf_record.retain(|e| !fresh.contains(&e.path));
         });
+        self.shelf.tracker.taken(&fresh);
         if self.shelf.sync.running { self.shelf.sync.dropped.extend(fresh) }
         self.nextcloud_shelf_sync();
     }
