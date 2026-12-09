@@ -224,6 +224,7 @@ fn load(s: &mut Island, tab: Tab) {
         Tab::Calendar => calendar::entered(s),
         Tab::Shelf => s.nextcloud_shelf_sync(),
         Tab::Plugins => s.plugins.scan(),
+        Tab::Clipboard => s.clipboard.qr = None,
         // Seen: a rung timer leaves the compact Island.
         Tab::Pomodoro => s.pomodoro.timer.rung = false,
         _ => {}
