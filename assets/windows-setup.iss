@@ -29,14 +29,15 @@ Source: "{#Exe}"; DestDir: "{app}"; DestName: "ripple.exe"; Flags: ignoreversion
 Source: "assets\icons\icon.ico"; DestDir: "{app}"; DestName: "ripple.ico"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Ripple"; Filename: "{app}\ripple.exe"; WorkingDir: "{app}"; IconFilename: "{app}\ripple.ico"
+; Not {app}: whatever Ripple starts runs in its folder, and Windows can't remove a folder in use.
+Name: "{autoprograms}\Ripple"; Filename: "{app}\ripple.exe"; WorkingDir: "{%USERPROFILE}"; IconFilename: "{app}\ripple.ico"
 
 [Registry]
 ; Launch at login, which Ripple itself turns on (system::set_auto_launch): only removed here.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "ripple"; Flags: uninsdeletevalue
 
 [Run]
-Filename: "{app}\ripple.exe"; Description: "{cm:LaunchProgram,Ripple}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\ripple.exe"; WorkingDir: "{%USERPROFILE}"; Description: "{cm:LaunchProgram,Ripple}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 // A running ripple.exe can't be deleted, and a stopped one stays locked until Windows has ended it.
