@@ -45,7 +45,7 @@ kept! {
     // Tabs and the Overview.
     tab_order, hidden_tabs, default_tab, open_default_tab, tab_linger, dashboard,
     // Appearance.
-    theme, auto_theme, day_theme, night_theme, bg_color, text_color, bg_image, island_border, glass,
+    theme, auto_theme, day_theme, night_theme, bg_color, text_color, bg_image, island_border, glass, bounce,
     island_scale, compact_opacity, large_opacity, position_mode, island_x, island_y,
     notch_mode, notch_auto_size, notch_mini, overlap_panels, reserve_space, hide_inactive, hide_from_capture,
     // When it rests, opens and hides.

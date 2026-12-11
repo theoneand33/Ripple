@@ -974,7 +974,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                             .cursor(Cursor::Grab)
                             .on_drag(move |s: &mut Settings, d: &mut Drag, tx| drag_tab(s, i, d, tx));
                         // Settles without overshoot: a bounce would wobble a row past its slot.
-                        let row = row.motion(rune::Spring::new(0.35, 0.1));
+                        let row = row.motion(cfg.spring(rune::Spring::new(0.35, 0.1)));
                         match s.dragging {
                             // The dragged row follows the pointer over its neighbours.
                             Some((from, dy)) if from == i => row.offset(0.0, dy).offset_motion(rune::Anim::INSTANT).raise().opacity(0.6).fill(fg.alpha(0.1)),
@@ -1042,6 +1042,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             style.push(setting(s, &format!("Opacity, compact ({}%)", cfg.compact_opacity.round()), slider(s, "compact-opacity", "Opacity when compact", (10.0, 100.0, 5.0), |c| c.compact_opacity, |c, v| c.compact_opacity = v)).key("compact-opacity-row"));
             style.push(setting(s, &format!("Opacity, open ({}%)", cfg.large_opacity.round()), slider(s, "large-opacity", "Opacity when open", (10.0, 100.0, 5.0), |c| c.large_opacity, |c, v| c.large_opacity = v)).key("large-opacity-row"));
             style.push(toggle(s, k, "Island border", cfg.island_border, |c| c.island_border = !c.island_border));
+            style.push(toggle(s, k, "Bounce when opening and closing", cfg.bounce, |c| c.bounce = !c.bounce));
             if island::liquid_glass() {
                 style.push(toggle(s, k, "Glass", cfg.glass, |c| c.glass = !c.glass));
             }

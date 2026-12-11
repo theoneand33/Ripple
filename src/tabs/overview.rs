@@ -378,7 +378,7 @@ fn placeholder(s: &Island, t: Tile, [x, y, w, h]: [f32; 4]) -> El {
     let radius = s.cfg.radius(18.0);
     el().key("tile-new").absolute(x, y).size(w, h).center().radius(radius)
         .fill(fg.alpha(0.05 * fg.a)).border(2.0, fg.alpha(0.5 * fg.a))
-        .motion(SPRING).transition(Transition::opacity()).a11y_hidden()
+        .motion(s.cfg.spring(SPRING)).transition(Transition::opacity()).a11y_hidden()
         .child(text(t.widget.name()).font(s.cfg.font(13.0, 700.0)).color(fg.alpha(0.7 * fg.a)).truncate())
 }
 
@@ -401,7 +401,7 @@ fn tile(s: &Island, i: usize, t: Tile, [x, y, w, h]: [f32; 4], layer: &mut Vec<E
     let name = t.widget.name();
     let mut tile = el().key(format!("tile-{:?}", t.widget)).role("group").label(name).absolute(x, y).size(w, h)
         .radius(radius).fill(card(fg)).clip_rounded(radius)
-        .motion(SPRING)
+        .motion(s.cfg.spring(SPRING))
         .transition(Transition::opacity())
         .child(body);
     if s.dashboard.edit {

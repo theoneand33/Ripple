@@ -2214,7 +2214,7 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     let mut island = glass(cfg, el().key("island").role("group").label("Ripple").hit(), bg)
         .absolute(left, top).size(w, h)
         .corners(radii).clip_corners(radii)
-        .motion(if tucked { TUCK } else if s.hiding() && s.mode == Mode::Quick { REVEAL } else if s.mode == Mode::Still { COLLAPSE } else { SPRING })
+        .motion(cfg.spring(if tucked { TUCK } else if s.hiding() && s.mode == Mode::Quick { REVEAL } else if s.mode == Mode::Still { COLLAPSE } else { SPRING }))
         // Large is always under the pointer, so the hover lift only tells the compact Island apart.
         // Hover passes are frequent: no bounce.
         .scale(if s.hovered && !large { HOVER_SCALE } else { 1.0 })
@@ -2326,7 +2326,7 @@ fn dock(s: &Island, [x, y, w, h]: [f32; 4]) -> El {
     // It grows out of the Island's edge, not its own centre.
     let enter = Transition::blur_replace();
     let edge = Effect { anchor: Vec2::new(0.5, if s.placement.top { 0.0 } else { 1.0 }), ..enter.insertion };
-    let zone = el().key("dock-zone").hit().absolute(x, y).size(w, h).motion(SPRING)
+    let zone = el().key("dock-zone").hit().absolute(x, y).size(w, h).motion(s.cfg.spring(SPRING))
         .transition(Transition { insertion: edge, removal: Effect { opacity: 0.0, ..edge }, ..enter })
         .on_hover_change(Island::hover_dock);
     if s.placement.top { zone.pt(gap) } else { zone.pb(gap) }.child(pill)
@@ -2362,7 +2362,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
     glass(cfg, bubble, cfg.bg()).hit().absolute(x, y).size(w, h).center().radius(cfg.radius(h / 2.0))
         .border(1.0, fg.alpha(0.12 * fg.a))
         .box_shadow(Shadow { x: 0.0, y: 0.0, blur: 24.0, spread: 0.0, color: Color::BLACK.alpha(0.12), inset: false })
-        .motion(SPRING).transition(Transition { removal: Effect { opacity: 0.0, ..enter.insertion }, ..enter })
+        .motion(cfg.spring(SPRING)).transition(Transition { removal: Effect { opacity: 0.0, ..enter.insertion }, ..enter })
         .hover(fg.alpha(0.1 * fg.a)).press_scale(0.95)
         .on_hover_change(move |s: &mut Island, hovered, tx| {
             s.bubble_hovered = hovered.then_some(kind);
@@ -2722,6 +2722,31 @@ mod tests {
 
     fn island(cfg: Config) -> Island {
         Island::new(Store::memory(cfg), Vec::new())
+    }
+
+    /// The Island's drawn height on each frame of the second and a half after it opens to Large,
+    /// and the height it opens to.
+    fn opening(bounce: bool, system_reduced_motion: bool) -> (Vec<f32>, f32) {
+        let mut rt = rune::Runtime::new(island(Config { standby: false, bounce, ..Config::default() }), view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+        rt.set_system_reduced_motion(system_reduced_motion);
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, _| s.set_mode(Mode::Large));
+        let heights = (0..90).map(|_| { rt.frame(1.0 / 60.0); rt.presented("island").unwrap().0[3] }).collect();
+        (heights, rt.state.rect()[3])
+    }
+
+    #[test]
+    fn bounce_off_opens_without_overshoot_and_reduced_motion_lands_at_once() {
+        let tallest = |h: &[f32]| h.iter().copied().fold(0.0, f32::max);
+        let (springy, large) = opening(true, false);
+        assert!(tallest(&springy) > large + 1.0, "the default overshoots: {} past {large}", tallest(&springy));
+        let (calm, large) = opening(false, false);
+        assert!(tallest(&calm) <= large + 0.5, "no overshoot: {} past {large}", tallest(&calm));
+        assert!(calm[2] < large - 1.0 && (calm[89] - large).abs() < 0.5, "still moves, and arrives: {calm:?}");
+        // The OS asking to reduce motion wins over Bounce on: Rune lands the change at once.
+        let (reduced, large) = opening(true, true);
+        assert!((reduced[0] - large).abs() < 0.5 && tallest(&reduced) <= large + 0.5, "{reduced:?}");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::Color;
+use rune::{Color, Spring};
 use rune::prefs::Prefs;
 use rune::tok::{Family, TextStyle};
 use rune_kit::syntax::{Syntax, SyntaxTheme};
@@ -568,6 +568,9 @@ pub struct Config {
     pub island_border: bool,
     /// The Island, its dock and bubbles are Liquid Glass. macOS 26 only (`island::liquid_glass`).
     pub glass: bool,
+    /// The Island and its panels overshoot and settle as they open, close and change. Off, they
+    /// take as long and stop without overshoot (`Config::spring`).
+    pub bounce: bool,
     /// The Island's size, in percent (80-200).
     pub island_scale: f32,
     /// The Island colour's opacity in percent, compact and open (Large).
@@ -756,6 +759,7 @@ impl Default for Config {
             hourly_breaks: false,
             island_border: false,
             glass: false,
+            bounce: true,
             island_scale: 100.0,
             compact_opacity: 100.0,
             large_opacity: 100.0,
@@ -963,6 +967,14 @@ impl Config {
     pub fn zoom(&self) -> f32 { self.island_scale / 100.0 }
 
     pub fn win95(&self) -> bool { self.theme == "win95" }
+
+    /// The spring the Island and its panels move on: `spring` as designed, or, with Bounce off,
+    /// one as long that settles without overshoot. The system's reduce-motion setting needs
+    /// nothing here: Rune reads it on every OS and lands this motion at once.
+    pub fn spring(&self, spring: Spring) -> Spring {
+        if self.bounce { spring } else { Spring { bounce: 0.0, ..spring } }
+    }
+
     pub fn bg(&self) -> Color { parse_color(&self.bg_color).unwrap_or(Color::BLACK) }
     pub fn text(&self) -> Color { parse_color(&self.text_color).unwrap_or(Color::WHITE) }
 
