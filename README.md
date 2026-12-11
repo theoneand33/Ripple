@@ -7,7 +7,7 @@ Dynamic Island, but for everyone.
 Ripple is a native desktop app for Windows, Linux, and macOS, written in Rust with [Rune](https://github.com/anomalyco/rune). It puts a Dynamic Island-style bar at the top of your screen with notifications, widgets, and an AI assistant, and stays compact until you hover over it or click it.
 
 [![License](https://img.shields.io/badge/License-MIT-green)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.11.0-blue)](Cargo.toml)
+[![Version](https://img.shields.io/github/v/release/theoneand33/Ripple?label=Version&color=blue)](https://github.com/theoneand33/Ripple/releases/latest)
 
 https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 
@@ -165,7 +165,7 @@ At runtime on Linux, Ripple uses `playerctl` for now playing and media keys, `bl
 ### Run
 
 ```bash
-git clone https://github.com/TopMyster/Ripple.git
+git clone https://github.com/theoneand33/Ripple.git
 cd Ripple
 cargo run
 ```
