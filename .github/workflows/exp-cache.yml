@@ -3,7 +3,7 @@ on:
   push:
     branches: [exp/windows-setup-stall]
 jobs:
-  du:
+  build:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -23,7 +23,9 @@ jobs:
           save-if: false
       - name: du
         shell: bash
+        continue-on-error: true
         run: |
+          set +e
           du -sh ~/.cargo/registry ~/.cargo/git ~/.cargo/bin target 2>/dev/null || true
           du -sh target/* target/*/* 2>/dev/null | sort -h | tail -25
           echo "--- largest deps"

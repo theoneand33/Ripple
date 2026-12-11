@@ -18,6 +18,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run download 48226338639 -R ${{ github.repository }} -n Ripple-Windows-v0.11.1 -D out
+      - name: Smoke run (Windows) like CI
+        shell: pwsh
+        run: |
+          Expand-Archive out/Ripple-Windows-v0.11.1.zip -DestinationPath rel
+          $plugin = rel/ripple.exe --test-plugin README.md --tick | Out-String
+          $p = Start-Process rel/ripple.exe -PassThru -RedirectStandardError smoke.log
+          Start-Sleep 15
+          if ($p.HasExited) { throw "exited" }
+          Stop-Process $p
+          Start-Sleep 2
+          Get-CimInstance Win32_Process | Where-Object { $_.Name -match "ripple|powershell" } | ForEach-Object { Write-Host "left $($_.ProcessId) parent $($_.ParentProcessId) $($_.Name) $($_.CommandLine.Length)" }
       - name: Loop
         shell: pwsh
         run: |
@@ -48,4 +59,6 @@ jobs:
             Invoke-Silently "$app\unins000.exe" "$env:RUNNER_TEMP\c$n.log"
             for ($i = 0; $i -lt 30 -and ((Test-Path $app) -or (Test-Path $shortcut)); $i++) { Start-Sleep 1 }
             T "left: $((Test-Path $app)) $((Test-Path $shortcut))"
+            $os = Get-CimInstance Win32_OperatingSystem
+            T "free MB $([int]($os.FreePhysicalMemory/1024)) procs $((Get-Process).Count) powershell $((Get-Process powershell -ErrorAction SilentlyContinue).Count) ripple $((Get-Process ripple -ErrorAction SilentlyContinue).Count)"
           }
