@@ -36,7 +36,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           N: ${{ matrix.n }}
         run: |
-          function Post($ctx, $d) { gh api "repos/${{ github.repository }}/statuses/${{ github.sha }}" -f state=pending -f context="$ctx" -f description="$d".Substring(0, [Math]::Min(139, "$d".Length)) | Out-Null }
+          function Post($ctx, $d) { gh api "repos/${{ github.repository }}/statuses/${{ github.sha }}" -f state=pending -f context="$ctx" -f "description=$("$d".Substring(0, [Math]::Min(139, "$d".Length)))" | Out-Null }
           $watch = {
             param($n, $repo, $sha, $tok)
             $env:GH_TOKEN = $tok
@@ -44,7 +44,7 @@ jobs:
               $os = Get-CimInstance Win32_OperatingSystem
               $top = (Get-Process | Sort-Object CPU -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Name):$([int]$_.CPU)s/$([int]($_.WS/1MB))M" }) -join " "
               $d = "$(Get-Date -Format HH:mm:ss) free $([int]($os.FreePhysicalMemory/1024))M procs $((Get-Process).Count) ps $((Get-Process powershell -EA 0).Count) rp $((Get-Process ripple -EA 0).Count) $top"
-              gh api "repos/$repo/statuses/$sha" -f state=pending -f context="watch-$n" -f description="$d".Substring(0, [Math]::Min(139, $d.Length)) | Out-Null
+              gh api "repos/$repo/statuses/$sha" -f state=pending -f context="watch-$n" -f "description=$($d.Substring(0, [Math]::Min(139, $d.Length)))" | Out-Null
               Start-Sleep 15
             }
           }
