@@ -210,3 +210,6 @@ Bug reports, fixes, features, documentation, themes, and ideas are all welcome. 
 ## License
 
 Ripple is open source under the [MIT License](LICENSE).
+
+## Credits 
+- [TopMyster](https://github.com/TopMyster) for original project
