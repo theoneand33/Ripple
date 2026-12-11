@@ -7,65 +7,39 @@ permissions:
   contents: read
   statuses: write
 jobs:
-  loop:
+  once:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        v: [A, B, C, D]
-        n: [1, 2, 3, 4, 5]
+        v: [E, F, G]
+        n: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - name: Get setup
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run download 48226338639 -R ${{ github.repository }} -n Ripple-Windows-v0.11.1 -D out
-      - name: Loop
+      - name: Start once
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           CTX: ${{ matrix.v }}${{ matrix.n }}
           V: ${{ matrix.v }}
         run: |
-          # A: CI flow. B: like A, but Ripple is stopped before each installer runs.
-          # C: installers only, Ripple never started. D: Ripple started from the menu and killed, no installer after the first.
-          function Post($d) { gh api "repos/${{ github.repository }}/statuses/${{ github.sha }}" -f state=pending -f context="$env:CTX" -f "description=$("$d".Substring(0, [Math]::Min(139, "$d".Length)))" | Out-Null }
-          $watch = {
-            param($ctx, $repo, $sha, $tok)
-            $env:GH_TOKEN = $tok
-            while ($true) {
-              $d = "$(Get-Date -Format HH:mm:ss) ps $((Get-Process powershell -EA 0).Count) rp $((Get-Process ripple -EA 0).Count)"
-              gh api "repos/$repo/statuses/$sha" -f state=pending -f context="w-$ctx" -f "description=$d" | Out-Null
-              Start-Sleep 20
-            }
+          # E: the zip's ripple.exe, started like a shortcut (no redirect). F: installed, started from the Start menu.
+          # G: the zip's ripple.exe with stderr redirected, as the "Smoke run (Windows)" step starts it.
+          function Post($d) { gh api "repos/${{ github.repository }}/statuses/${{ github.sha }}" -f state=pending -f context="$env:CTX" -f "description=$d" | Out-Null }
+          Expand-Archive out/Ripple-Windows-v0.11.1.zip -DestinationPath rel
+          Post "before $(Get-Date -Format HH:mm:ss)"
+          if ($env:V -eq 'E') { Start-Process rel/ripple.exe }
+          if ($env:V -eq 'G') { Start-Process rel/ripple.exe -RedirectStandardError smoke.log }
+          if ($env:V -eq 'F') {
+            $p = Start-Process (Get-Item out/Ripple-*-Setup-*.exe).FullName '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER' -PassThru
+            $p.WaitForExit(120000) | Out-Null
+            Post "installed $(Get-Date -Format HH:mm:ss)"
+            Start-Process "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Ripple.lnk"
           }
-          $w = Start-Process pwsh -ArgumentList "-NoProfile", "-EncodedCommand", ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("& { $watch } $env:CTX ${{ github.repository }} ${{ github.sha }} $env:GH_TOKEN"))) -PassThru -WindowStyle Hidden
-          $setup = (Get-Item out/Ripple-*-Setup-*.exe).FullName
-          $app = "$env:LOCALAPPDATA\Programs\Ripple"
-          $shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Ripple.lnk"
-          function T($m) { Write-Host "$(Get-Date -Format HH:mm:ss.fff) $m" }
-          function Invoke-Silently($exe) {
-            T "start $exe"
-            $p = Start-Process $exe '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER' -PassThru
-            if (-not $p.WaitForExit(120000)) { throw "$exe did not finish" }
-            T "exit $($p.ExitCode)"
-          }
-          function Start-FromMenu { if ($env:V -ne 'C') { Start-Process $shortcut; Start-Sleep 5; T "ripple $((Get-Process ripple -EA 0).Count)" } }
-          function Stop-Ripple { Get-Process ripple -EA 0 | Stop-Process -Force; Start-Sleep 1 }
-          if ($env:V -eq 'D') { Invoke-Silently $setup }
-          for ($n = 0; $n -lt 12; $n++) {
-            Post "$n $(Get-Date -Format HH:mm:ss)"
-            T "=== iteration $n"
-            if ($env:V -eq 'D') { Start-FromMenu; Stop-Ripple; Start-FromMenu; & taskkill /f /im ripple.exe; Start-Sleep 3; continue }
-            Invoke-Silently $setup
-            Start-FromMenu
-            if ($env:V -eq 'B') { Stop-Ripple }
-            Invoke-Silently $setup
-            Start-FromMenu
-            if ($env:V -eq 'B') { Stop-Ripple }
-            Invoke-Silently "$app\unins000.exe"
-            for ($i = 0; $i -lt 30 -and ((Test-Path $app) -or (Test-Path $shortcut)); $i++) { Start-Sleep 1 }
-            T "left: $((Test-Path $app)) $((Test-Path $shortcut))"
-          }
+          for ($i = 0; $i -lt 18; $i++) { Start-Sleep 5; Post "$(5 * ($i + 1))s alive $(Get-Date -Format HH:mm:ss) rp $((Get-Process ripple -EA 0).Count)" }
+          Get-Process ripple -EA 0 | Stop-Process -Force
           Post "done $(Get-Date -Format HH:mm:ss)"
-          Stop-Process $w
