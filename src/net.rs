@@ -286,7 +286,6 @@ pub fn ask_ai(service: &Service, prompt: &str, history: &[(String, String)], que
     let body = json!({
         "model": model,
         "messages": messages,
-        "temperature": 1,
         "stream": true,
     });
     let res = request.send(body.to_string()).map_err(|e| e.to_string())?;
@@ -577,10 +576,10 @@ mod tests {
         use crate::testserver::{Response, serve};
         let base = serve(|r| {
             let body: serde_json::Value = serde_json::from_str(&r.body).unwrap_or_default();
-            // A keyless (local) model gets no authorization header at all.
+            // A keyless (local) model gets no authorization header at all. No sampling settings: newer Gemini models refuse them.
             let auth = if body["model"] == "local" { None } else { Some("Bearer gsk_test") };
             let ok = r.path == "/v1/chat/completions" && r.header("authorization") == auth
-                && body["stream"] == true && body["messages"].as_array().is_some_and(|m| m.len() == 4 && m[0] == json!({ "role": "system", "content": "Be brief" }))
+                && body["stream"] == true && body.get("temperature").is_none() && body["messages"].as_array().is_some_and(|m| m.len() == 4 && m[0] == json!({ "role": "system", "content": "Be brief" }))
                 && body["messages"][1] == json!({ "role": "user", "content": "Hi?" }) && body["messages"][2] == json!({ "role": "assistant", "content": "Hello" })
                 && body["messages"][3] == json!({ "role": "user", "content": "And?" }) && (body["model"] == "m" || body["model"] == "local");
             if !ok { return Response { status: 401, headers: vec![], body: String::new() } }
