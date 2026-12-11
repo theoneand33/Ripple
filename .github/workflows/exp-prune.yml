@@ -1,0 +1,31 @@
+name: exp prune
+on:
+  push:
+    branches: [exp/windows-setup-stall]
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          save-if: false
+      - name: Build like CI, prune, build again
+        shell: bash
+        run: |
+          du -sh target
+          b() { cargo test --locked --no-run --message-format=json; cargo build --locked --message-format=json; cargo build --release --locked --target ${{ matrix.target }} --message-format=json; }
+          b > msgs.jsonl 2> first.err; grep -c Compiling first.err || true
+          du -sh target
+          node .github/prune-target.mjs target < msgs.jsonl
+          du -sh target
+          b > /dev/null 2> second.err; echo "recompiled after prune:"; grep Compiling second.err || echo none
