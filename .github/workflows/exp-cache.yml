@@ -1,0 +1,35 @@
+name: exp cache contents
+on:
+  push:
+    branches: [exp/windows-setup-stall]
+jobs:
+  du:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+        shell: bash
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+          save-if: false
+      - name: du
+        shell: bash
+        run: |
+          du -sh ~/.cargo/registry ~/.cargo/git ~/.cargo/bin target 2>/dev/null || true
+          du -sh target/* target/*/* 2>/dev/null | sort -h | tail -25
+          echo "--- largest deps"
+          find target -type f -size +20M -printf '%s %p\n' 2>/dev/null | sort -n | tail -30 | awk '{printf "%.0fM %s\n",$1/1048576,$2}' || true
+          echo "--- by extension"
+          find target -type f | sed -E 's/.*\.([A-Za-z0-9]+)$/\1/' | sort | uniq -c | sort -n | tail -12
+          for ext in rlib rmeta pdb lib dll exe d o a so dylib; do s=$(find target -type f -name "*.$ext" -exec du -k {} + 2>/dev/null | awk '{t+=$1} END {print t/1024}'); echo "$ext ${s}M"; done
+          ls target/*/build 2>/dev/null | wc -l
+          du -sh target/*/build target/*/deps target/*/*/build target/*/*/deps 2>/dev/null
