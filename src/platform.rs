@@ -391,7 +391,8 @@ fn x11_front() -> Result<Result<Option<Front>, &'static str>, Box<dyn std::error
 
 /// Brings forward the topmost window whose program or class names (no title: a document can be
 /// called anything) `wanted` accepts. False when there is none, or none can be asked for: on
-/// Wayland that takes GNOME or Plasma. Blocks; call it off the UI thread.
+/// Wayland that takes GNOME or Plasma. True once one is found, even when Windows refuses it focus:
+/// the app is running, so starting it again would only open a second copy. Blocks; call it off the UI thread.
 pub fn raise_window(wanted: impl Fn(&[String]) -> bool) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -406,19 +407,82 @@ pub fn raise_window(wanted: impl Fn(&[String]) -> bool) -> bool {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync};
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsIconic;
         let Some(hwnd) = app_windows().into_iter().find(|w| window_program(*w).is_some_and(|p| wanted(&[p]))) else { return false };
-        let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
-        // SAFETY: a stale handle only makes the calls fail. The user just pressed the Island, so Windows should allow it.
-        unsafe {
-            // A restored window is on screen even if Windows then refuses it focus.
-            let restored = IsIconic(hwnd) != 0 && ShowWindowAsync(hwnd, SW_RESTORE) != 0;
-            SetForegroundWindow(hwnd) != 0 || restored
-        }
+        // SAFETY: a stale handle only makes the call fail.
+        let minimized = unsafe { IsIconic(hwnd as _) } != 0;
+        bring_forward(minimized, |step| win_step(hwnd, step));
+        true
     }
     // Starting an app on macOS (`open -a`) already brings a running one forward.
     #[cfg(target_os = "macos")]
     { let _ = wanted; false }
+}
+
+/// One way to bring a found window forward. The foreground lock lets Windows refuse the plain
+/// request when Ripple isn't the app the user last gave input to, so others follow it.
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    /// Show a minimized window again; it is on screen even if focus is then refused.
+    Restore,
+    /// Ask for focus.
+    Foreground,
+    /// Ask again while sharing input with the window in front, whose thread may hand focus on.
+    AttachInput,
+    /// Ask again while Alt is held: a key press counts as input to Ripple, which lifts the lock.
+    AltKey,
+    /// Every way was refused: flash the window's taskbar button until the user picks it.
+    Flash,
+}
+
+/// Takes the steps in order, each until one brings the window forward. `take` performs one and
+/// says whether the window now has focus; Restore's and Flash's answers are ignored.
+#[cfg(any(windows, test))]
+fn bring_forward(minimized: bool, mut take: impl FnMut(Step) -> bool) {
+    if minimized { take(Step::Restore); }
+    if ![Step::Foreground, Step::AttachInput, Step::AltKey].into_iter().any(&mut take) { take(Step::Flash); }
+}
+
+#[cfg(windows)]
+fn win_step(hwnd: isize, step: Step) -> bool {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_MENU};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, FLASHW_TIMERNOFG, FLASHW_TRAY, FLASHWINFO, FlashWindowEx, GetForegroundWindow,
+        GetWindowThreadProcessId, SW_RESTORE, SetForegroundWindow, ShowWindowAsync,
+    };
+    let window = hwnd as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: a stale handle only makes the calls fail; the INPUTs and FLASHWINFO are sized and live for their call.
+    unsafe {
+        let focus = || SetForegroundWindow(window) != 0 && GetForegroundWindow() == window;
+        match step {
+            // Async: a hung app can't block Ripple.
+            Step::Restore => ShowWindowAsync(window, SW_RESTORE) != 0,
+            Step::Foreground => focus(),
+            Step::AttachInput => {
+                let (me, front) = (GetCurrentThreadId(), GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut()));
+                let attached = front != 0 && front != me && AttachThreadInput(me, front, 1) != 0;
+                BringWindowToTop(window);
+                let focused = focus();
+                if attached { AttachThreadInput(me, front, 0); }
+                focused
+            }
+            Step::AltKey => {
+                let alt = |flags| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VK_MENU, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } } };
+                let size = size_of::<INPUT>() as i32;
+                SendInput(1, &alt(0), size);
+                let focused = focus();
+                // Released after focus moves, so the menu bar of the app that was in front doesn't open.
+                SendInput(1, &alt(KEYEVENTF_KEYUP), size);
+                focused
+            }
+            Step::Flash => {
+                let info = FLASHWINFO { cbSize: size_of::<FLASHWINFO>() as u32, hwnd: window, dwFlags: FLASHW_TRAY | FLASHW_TIMERNOFG, uCount: 0, dwTimeout: 0 };
+                FlashWindowEx(&info) != 0
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -858,7 +922,24 @@ fn x11_sticky(window: u32) -> Result<(), Box<dyn std::error::Error>> {
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
-    use super::{mask, Rounded};
+    use super::{bring_forward, mask, Rounded, Step};
+
+    /// The steps taken for a window that accepts focus at `accepts`, or never.
+    fn steps(minimized: bool, accepts: Option<Step>) -> Vec<Step> {
+        let mut taken = Vec::new();
+        bring_forward(minimized, |step| { taken.push(step); Some(step) == accepts });
+        taken
+    }
+
+    #[test]
+    fn a_refused_window_is_restored_tried_every_way_then_flashed() {
+        use Step::*;
+        assert_eq!(steps(false, Some(Foreground)), [Foreground]);
+        assert_eq!(steps(true, Some(Foreground)), [Restore, Foreground], "a minimized window is shown first");
+        assert_eq!(steps(false, Some(AttachInput)), [Foreground, AttachInput]);
+        assert_eq!(steps(false, Some(AltKey)), [Foreground, AttachInput, AltKey]);
+        assert_eq!(steps(true, None), [Restore, Foreground, AttachInput, AltKey, Flash], "refused every way, it flashes");
+    }
 
     /// Whether pixel (x, y) is in the mask.
     fn covers(mask: &[[i32; 4]], x: i32, y: i32) -> bool {
