@@ -916,21 +916,22 @@ pub fn watch_output_level(active: impl Fn() -> bool, mut on: impl FnMut(Option<f
             // Asking is an XPC call: once a second while the tap runs.
             if tap.is_none() || tick % 30 == 0 {
                 let now = output_level_access();
-                // Allowed while the tap ran: start it again, so it hears with the new leave.
-                if asked == Some(AudioAccess::Unasked) && now == Some(AudioAccess::Allowed) { tap = None }
+                // Reopen on the new output or with the new permission.
+                if now != asked || tap.as_ref().is_some_and(Tap::stale) { tap = None }
                 asked = now;
             }
-            if matches!(asked, None | Some(AudioAccess::Denied)) || tap.as_ref().is_some_and(Tap::stale) { tap = None }
-            if tap.is_none() && matches!(asked, Some(AudioAccess::Allowed | AudioAccess::Unasked)) {
+            let can_start = matches!(asked, Some(AudioAccess::Allowed | AudioAccess::Unasked));
+            if tap.is_none() && can_start {
                 tap = Tap::start();
-                // Refused or failed: look again later, without spinning.
-                if tap.is_none() { std::thread::sleep(std::time::Duration::from_secs(10)) }
             }
             match (&tap, asked) {
                 (Some(tap), Some(AudioAccess::Allowed)) => { reading = true; on(Some(tap.take())) }
                 _ => if std::mem::take(&mut reading) { on(None) },
             }
-            if tap.is_none() { idle() } else { std::thread::sleep(std::time::Duration::from_millis(33)) }
+            // Clear any previous level before backing off after a failed start.
+            if tap.is_some() { std::thread::sleep(std::time::Duration::from_millis(33)) }
+            else if can_start { std::thread::sleep(std::time::Duration::from_secs(10)) }
+            else { idle() }
         }
     }
 }

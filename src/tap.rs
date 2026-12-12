@@ -153,6 +153,30 @@ pub struct Tap {
     peak: Arc<Peak>,
 }
 
+fn tap_description() -> Option<Retained<AnyObject>> {
+    // SAFETY: tap_api checked CATapDescription. Excluding no process taps every process.
+    // Leave playback unmuted (the default) and hide the tap from other apps.
+    unsafe {
+        let none: *mut AnyObject = msg_send![class!(NSArray), array];
+        let description: Allocated<AnyObject> = msg_send![class!(CATapDescription), alloc];
+        let description: Option<Retained<AnyObject>> = msg_send![description, initMonoGlobalTapButExcludeProcesses: none];
+        let description = description?;
+        let _: () = msg_send![&*description, setPrivate: true];
+        Some(description)
+    }
+}
+
+#[test]
+fn visualizer_description_is_private_without_starting_capture() {
+    if tap_api().is_none() { return }
+    objc2::rc::autoreleasepool(|_| {
+        let description = tap_description().unwrap();
+        // SAFETY: the BOOL getter on the CATapDescription created above.
+        let private: bool = unsafe { msg_send![&*description, isPrivate] };
+        assert!(private);
+    });
+}
+
 impl Tap {
     /// Starts a tap on the default output. The first start asks the user, unless they were asked.
     pub fn start() -> Option<Tap> {
@@ -160,16 +184,7 @@ impl Tap {
         let output = default_output()?;
         let output_uid = device_uid(output)?;
         objc2::rc::autoreleasepool(|_| {
-            // SAFETY: CATapDescription exists (tap_api checked); excluding no process taps every
-            // process. Unmuted (the default), so the sound still plays; private, so no other app sees it.
-            let description: Retained<AnyObject> = unsafe {
-                let none: *mut AnyObject = msg_send![class!(NSArray), array];
-                let description: Allocated<AnyObject> = msg_send![class!(CATapDescription), alloc];
-                let description: Option<Retained<AnyObject>> = msg_send![description, initMonoGlobalTapButExcludeProcesses: none];
-                let description = description?;
-                let _: () = msg_send![&*description, setPrivateTap: true];
-                description
-            };
+            let description = tap_description()?;
             let mut tap = 0;
             // SAFETY: a configured description; the new tap's id lands in `tap`.
             if unsafe { create_tap(Retained::as_ptr(&description).cast_mut(), &mut tap) } != 0 { return None }
