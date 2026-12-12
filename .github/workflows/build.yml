@@ -93,7 +93,7 @@ jobs:
             target/debug/ripple --window island --scene "$scene" --snap "out/smoke-scene-$scene.png"
           done
           target/debug/ripple --window settings --size 720x900 --snap out/smoke-scene-settings.png
-          for scene in tabs appearance features panel-ai panel-tasks; do
+          for scene in tabs appearance features panel-ai panel-tasks panel-music-refused; do
             target/debug/ripple --window settings --scene "$scene" --size 720x1400 --snap "out/smoke-scene-settings-$scene.png"
           done
 
@@ -121,6 +121,7 @@ jobs:
             <key>CFBundleVersion</key><string>${VERSION}</string>
             <key>LSUIElement</key><true/>
             <key>NSAppleEventsUsageDescription</key><string>Ripple reads and controls what Spotify and Music are playing.</string>
+            <key>NSAudioCaptureUsageDescription</key><string>Ripple's music visualizer follows how loud the sound is. Ripple records nothing.</string>
           </dict></plist>
           EOF
           codesign --force --deep --sign - "$APP"
