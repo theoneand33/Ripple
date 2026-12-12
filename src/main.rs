@@ -53,6 +53,8 @@ mod stocks;
 mod stremflix;
 mod system;
 mod t3;
+#[cfg(target_os = "macos")]
+mod tap;
 mod task;
 mod tabs;
 mod track;
@@ -988,6 +990,7 @@ fn settings_spec() -> AppSpec<Settings> {
                 s.away = vec!["/run/media/me/Camera/DCIM/100CANON".into()];
             }),
             ("panel-tasks", |s| s.page = Page::Tab(Tab::Tasks)),
+            ("panel-music-refused", |s| { s.page = Page::Tab(Tab::Overview); s.audio_access = Some(system::AudioAccess::Denied) }),
         ],
         ..AppSpec::new("Ripple Settings", (720.0, 720.0), || unreachable!("state comes from WindowSpec::state"), settings::view)
     }
