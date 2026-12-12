@@ -1,0 +1,14 @@
+[package]
+name = "ripple-tear"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "ripple-tear"
+path = "main.rs"
+
+[dependencies]
+tear-host = { git = "https://github.com/anomalyco/tear", rev = "e8c9fd336f85c892714818a180f191b2e4f6d444" }
+serde = { version = "1", features = ["derive"] }
+rune = { package = "rune-core", git = "https://github.com/anomalyco/rune", rev = "f64ce275d21d4396aa3864b34c89f2dc0f994724" }
