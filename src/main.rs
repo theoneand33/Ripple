@@ -995,11 +995,12 @@ fn settings_spec() -> AppSpec<Settings> {
 
 /// The hidden Settings window, on whichever app hosts the Island. `deferred` creates it on its
 /// first open instead of at launch: Wayland has no hidden toplevel, so a window created hidden
-/// still comes on screen, empty. Other platforms keep the hidden window.
+/// still comes on screen, empty. Other platforms keep the hidden window. Either way it stays
+/// hidden until opened: Rune shows a window created after launch whatever `visible` says.
 fn settings_window<S: 'static>(app: &mut App<S>, state: Settings, deferred: bool) -> (AppHandle<Settings>, WindowHandle) {
     let spec = WindowSpec::new("settings", settings_spec()).state(state);
     let spec = if deferred { spec.map_app(App::windowless) } else { spec };
-    let (settings, window) = app.window(spec.options(WindowOptions { visible: !deferred, min_size: Some((600.0, 400.0)), ..Default::default() }));
+    let (settings, window) = app.window(spec.options(WindowOptions { visible: false, min_size: Some((600.0, 400.0)), ..Default::default() }));
     // Headless, a scene's own apps stay.
     if !rune::is_headless() {
         let handle = settings.clone();
