@@ -697,7 +697,10 @@ pub struct Config {
     pub ai_model: String,
     /// The provider's API base, for a server elsewhere; empty means the provider's own `url`.
     pub ai_url: String,
-    pub api_key: String,
+    pub api_keys: std::collections::BTreeMap<String, String>,
+    /// Older settings had one key for whichever provider was selected.
+    #[serde(rename = "api_key", skip_serializing)]
+    pub legacy_api_key: String,
     /// Translate: the language texts are translated into.
     pub translate_to: Language,
     pub t3_devices: Vec<T3Device>,
@@ -837,7 +840,8 @@ impl Default for Config {
             ai_provider: "groq".into(),
             ai_model: PROVIDERS[0].model.into(),
             ai_url: String::new(),
-            api_key: String::new(),
+            api_keys: Default::default(),
+            legacy_api_key: String::new(),
             translate_to: Language::default(),
             t3_devices: Vec::new(),
             agent_dirs: Vec::new(),
@@ -895,6 +899,9 @@ impl Config {
         self.pomodoro_break = self.pomodoro_break.clamp(1, 60);
         self.pomodoro_long_break = self.pomodoro_long_break.min(60);
         if !SEARCH_ENGINES.iter().any(|e| e.0 == self.search_engine) { self.search_engine = "google".into() }
+        if !self.legacy_api_key.is_empty() {
+            self.api_keys.entry(self.ai_provider.clone()).or_insert(std::mem::take(&mut self.legacy_api_key));
+        }
         if !PROVIDERS.iter().any(|p| p.id == self.ai_provider) { self.ai_provider = PROVIDERS[0].id.into() }
         self.tidy_profiles();
         self
@@ -1014,6 +1021,19 @@ impl Config {
         PROVIDERS.iter().find(|p| p.id == self.ai_provider).unwrap_or(&PROVIDERS[0])
     }
 
+    pub fn api_key(&self) -> &str {
+        if self.provider().key_hint.is_empty() { return "" }
+        self.api_keys.get(&self.ai_provider).map_or("", |key| key.trim())
+    }
+
+    pub fn set_api_key(&mut self, key: &str) {
+        if key.trim().is_empty() {
+            self.api_keys.remove(&self.ai_provider);
+        } else if !self.provider().key_hint.is_empty() {
+            self.api_keys.insert(self.ai_provider.clone(), key.into());
+        }
+    }
+
     /// The chat completions base: the one set in Settings, else the provider's.
     pub fn ai_url(&self) -> String {
         let url = self.ai_url.trim().trim_end_matches('/');
@@ -1125,7 +1145,7 @@ impl Store {
         f(&mut inner.cfg);
         let Inner { cfg, prefs } = &mut *inner;
         if let Err(e) = prefs.set("settings", cfg) { eprintln!("Ripple: {e}") }
-        // The file holds the AI key and T3 tokens: the folder is the user's alone, as Electron's was.
+        // The file holds the AI keys and T3 tokens: the folder is the user's alone, as Electron's was.
         #[cfg(unix)]
         if let Some(dir) = prefs.path().and_then(|p| p.parent()) {
             use std::os::unix::fs::PermissionsExt;
@@ -1260,7 +1280,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("ripple-prefs-{}", std::process::id()));
         let store = Store(Arc::new(Mutex::new(Inner { cfg: Config::default(), prefs: Prefs::at(dir.join("prefs.json")) })));
-        store.update(|c| c.api_key = "secret".into());
+        store.update(|c| c.set_api_key("secret"));
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(mode, 0o700);
