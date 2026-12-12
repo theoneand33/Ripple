@@ -63,7 +63,7 @@ mod imp {
                     AMD if asleep => (Some(0.0), None),
                     AMD => (number(&device.join("gpu_busy_percent")).map(|b| b as f32),
                         number(&device.join("mem_info_vram_used")).zip(number(&device.join("mem_info_vram_total"))).and_then(|(u, t)| own_memory(u, t))),
-                    INTEL if asleep => (Some(0.0), None),
+                    INTEL if asleep => { self.idle.remove(&address); (Some(0.0), None) },
                     INTEL => (self.intel_busy(&address, &device), None),
                     _ => continue,
                 };
@@ -136,7 +136,20 @@ mod imp {
             cards.sort();
             let active = cards.iter().filter(|c| !c.2).map(|c| c.0.as_str()).collect::<Vec<_>>().join(",");
             let readings = if !active.is_empty() {
-                crate::system::output("nvidia-smi", &["-i", &active, "--query-gpu=pci.bus_id,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"])
+                let mut cmd = crate::system::command("nvidia-smi");
+                // Even a wedged driver must not leave a helper behind when Ripple exits.
+                use std::os::unix::process::CommandExt;
+                let parent = std::process::id();
+                // SAFETY: only system calls between fork and exec. Check for exit before prctl too.
+                unsafe {
+                    cmd.pre_exec(move || {
+                        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() as u32 != parent {
+                            return Err(std::io::Error::from_raw_os_error(libc::ECHILD))
+                        }
+                        Ok(())
+                    });
+                }
+                crate::system::command_output(cmd.args(["-i", &active, "--query-gpu=pci.bus_id,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"]))
                     .map(|out| nvidia_smi(&out)).unwrap_or_default()
             } else { HashMap::new() };
             cards.into_iter().filter_map(|(address, name, asleep)| {
@@ -176,9 +189,11 @@ mod imp {
             let [bus, busy, used, total] = f[..] else { return None };
             // nvidia-smi writes an eight-digit PCI domain; sysfs writes four.
             let (domain, rest) = bus.split_once(':')?;
-            let address = format!("{:0>4}:{}", &domain[domain.len().saturating_sub(4)..], rest).to_lowercase();
+            let domain = u16::from_str_radix(domain, 16).ok()?;
+            let address = format!("{domain:04x}:{rest}").to_lowercase();
+            let busy = busy.parse::<f32>().ok().filter(|v| (0.0..=100.0).contains(v))?;
             let memory = used.parse::<u64>().ok().zip(total.parse::<u64>().ok()).and_then(|(u, t)| own_memory(u << 20, t << 20));
-            Some((address, (busy.parse::<f32>().ok()?.clamp(0.0, 100.0), memory)))
+            Some((address, (busy, memory)))
         }).collect()
     }
 }
@@ -223,9 +238,9 @@ mod imp {
             let busy = busiest_engines(&values(self.engines));
             let used = values(self.memory);
             adapters().into_iter().filter_map(|(luid, name, total)| {
-                let busy = *busy.iter().find(|b| b.0 == luid)?;
+                let busy = busy.iter().find(|b| b.0 == luid)?.1;
                 let memory = used.iter().find(|(n, _)| adapter(n).is_some_and(|a| a == luid)).and_then(|u| own_memory(u.1 as u64, total));
-                Some(Gpu { name, busy: busy.1, memory })
+                Some(Gpu { name, busy, memory })
             }).collect()
         }
     }

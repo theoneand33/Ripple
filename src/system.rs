@@ -46,8 +46,12 @@ const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Trimmed stdout, or None when the program is missing, failed or ran past `TIMEOUT`.
 pub(crate) fn output(program: &str, args: &[&str]) -> Option<String> {
+    command_output(command(program).args(args))
+}
+
+pub(crate) fn command_output(cmd: &mut Command) -> Option<String> {
     use std::io::Read;
-    let mut child = command(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     // Read stdout on its own thread: a full pipe would otherwise block the child forever.
     let mut stdout = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -1515,7 +1519,7 @@ pub struct Monitor {
     sys: sysinfo::System,
     disks: sysinfo::Disks,
     nets: sysinfo::Networks,
-    gpus: crate::gpu::Reader,
+    gpus: Option<crate::gpu::Reader>,
     at: std::time::Instant,
 }
 
@@ -1523,7 +1527,7 @@ impl Monitor {
     pub fn new() -> Monitor {
         let mut sys = sysinfo::System::new();
         sys.refresh_cpu_usage();
-        Monitor { sys, disks: sysinfo::Disks::new_with_refreshed_list(), nets: sysinfo::Networks::new_with_refreshed_list(), gpus: crate::gpu::Reader::new(), at: std::time::Instant::now() }
+        Monitor { sys, disks: sysinfo::Disks::new_with_refreshed_list(), nets: sysinfo::Networks::new_with_refreshed_list(), gpus: None, at: std::time::Instant::now() }
     }
 
     /// `showing`: the System panel is on screen, so every process and the graphics cards are read
@@ -1571,7 +1575,7 @@ impl Monitor {
             up: (up as f64 / secs) as u64,
             top_cpu,
             top_mem,
-            gpus: if showing { self.gpus.read() } else { Vec::new() },
+            gpus: if showing { self.gpus.get_or_insert_with(crate::gpu::Reader::new).read() } else { self.gpus = None; Vec::new() },
         }
     }
 }
