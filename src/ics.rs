@@ -146,7 +146,14 @@ pub(crate) fn edited_task(ics: &str, text: &str, today: (i32, u32, u32)) -> Opti
     let fresh = new_task("", text, "", today);
     let line = |name: &str| fresh.lines().find(|l| l.split([':', ';']).next() == Some(name)).map(str::to_string);
     let (mut drop, mut add) = (Vec::new(), Vec::new());
-    for (name, changed) in [("SUMMARY", old.title != new.title), ("PRIORITY", old.priority != new.priority), ("DUE", old.due != new.due), ("RRULE", old.every != new.every)] {
+    // A remote edit can leave a stale month day that open_task ignores.
+    // Clear it on rescheduling so it cannot apply to a later short month.
+    let rescheduled = old.due != new.due || old.every != new.every;
+    for (name, changed) in [
+        ("SUMMARY", old.title != new.title), ("PRIORITY", old.priority != new.priority),
+        ("DUE", old.due != new.due), ("RRULE", old.every != new.every),
+        ("X-RIPPLE-MONTH-DAY", rescheduled || old.month_day != new.month_day),
+    ] {
         if !changed { continue }
         drop.push(name);
         add.extend(line(name));
@@ -170,6 +177,7 @@ pub(crate) fn open_task(ics: &str) -> Option<String> {
             // 1-4 high, 5 medium, 6-9 low; 0 none (RFC 5545 3.8.1.9).
             "PRIORITY" => task.priority = match value.trim().parse::<u8>() { Ok(1..=4) => 3, Ok(5) => 2, Ok(6..=9) => 1, _ => 0 },
             "DUE" => task.due = ics_time(value),
+            "X-RIPPLE-MONTH-DAY" => task.month_day = value.trim().parse().ok(),
             "RRULE" => task.every = Some(simple_rule(value).unwrap_or(Every::Custom)),
             _ => {}
         }
@@ -240,6 +248,7 @@ pub(crate) fn new_task(uid: &str, text: &str, stamp: &str, today: (i32, u32, u32
         None => {}
     }
     let freq = match task.every { Some(Every::Day) => Some("DAILY"), Some(Every::Week) => Some("WEEKLY"), Some(Every::Month) => Some("MONTHLY"), Some(Every::Custom) | None => None };
+    if let Some(day) = task.clipped_day() { extra += &format!("X-RIPPLE-MONTH-DAY:{day}\r\n") }
     if let Some(freq) = freq { extra += &format!("RRULE:FREQ={freq}\r\n") }
     format!("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Ripple//EN\r\nBEGIN:VTODO\r\nUID:{uid}\r\nDTSTAMP:{stamp}\r\nCREATED:{stamp}\r\nSUMMARY:{summary}\r\n{extra}STATUS:NEEDS-ACTION\r\nEND:VTODO\r\nEND:VCALENDAR\r\n")
 }
@@ -294,6 +303,12 @@ impl Schedule {
         (rest, schedule)
     }
 
+    /// Days covered after each start, including starts added by RDATE.
+    fn span(&self, first: Date) -> i64 {
+        let day = |(y, m, d)| days_from_civil(y, m, d);
+        self.until.map_or(0, |u| (day(u) - day(first)).max(0))
+    }
+
     /// Moved `days` later, as its event is.
     pub fn moved(mut self, days: i64) -> Schedule {
         self.until = self.until.map(|d| add_days(d, days));
@@ -343,7 +358,7 @@ pub fn event_starts(text: &str, from: Date, to: Date) -> Vec<Date> {
 pub fn event_days(text: &str, from: Date, to: Date) -> Vec<Date> {
     let Some((first, _, schedule)) = event_parts(text) else { return Vec::new() };
     let day = |d: Date| days_from_civil(d.0, d.1, d.2);
-    let len = schedule.until.map_or(0, |u| (day(u) - day(first)).max(0));
+    let len = schedule.span(first);
     let (lo, hi) = (day(from), day(to));
     let mut days: Vec<i64> = event_starts(text, add_days(from, -len), to).into_iter()
         .flat_map(|s| (day(s)..=day(s) + len).filter(|d| (lo..=hi).contains(d)))
@@ -355,7 +370,10 @@ pub fn event_days(text: &str, from: Date, to: Date) -> Vec<Date> {
 
 /// Whether an event may still be on `day` or after: it repeats, or an occurrence it names ends then or later.
 pub fn event_reaches(text: &str, day: Date) -> bool {
-    event_parts(text).is_some_and(|(first, _, s)| s.repeat.is_some() || s.until.unwrap_or(first) >= day || s.also.iter().any(|d| *d >= day))
+    let Some((first, _, s)) = event_parts(text) else { return false };
+    if s.repeat.is_some() || s.until.unwrap_or(first) >= day { return true }
+    let span = s.span(first);
+    s.also.iter().any(|&start| add_days(start, span) >= day)
 }
 
 /// Every event of an ICS file, as events' texts, that reaches `since` (`YYYY-MM-DD`). An
@@ -421,6 +439,9 @@ fn event_with(ics: &str, more_skip: &[Date], more_also: &[Date]) -> Option<Strin
     for (days, more) in [(&mut skip, more_skip), (&mut also, more_also)] {
         if series { days.extend(more); days.sort_unstable(); days.dedup() } else { days.clear() }
     }
+    // Skips refer to original occurrences. A different occurrence moved onto
+    // that date still covers it, even when the original was cancelled.
+    skip.retain(|day| !more_also.contains(day));
     let schedule = Schedule { until, repeat: repeat.map(|r| local_until(&r)), skip, also };
     let text = match time {
         None => format!("{y:04}-{m:02}-{d:02} {summary}{schedule}"),
@@ -514,6 +535,50 @@ mod tests {
         assert_eq!(event_starts(&series, (2026, 1, 1), (2026, 1, 22)), [(2026, 1, 1), (2026, 1, 3), (2026, 1, 9), (2026, 1, 22)]);
         let schedule = Schedule { until: Some((2026, 1, 3)), ..Schedule::default() };
         assert_eq!(schedule.moved(2).to_string(), " until:2026-01-05");
+    }
+
+    #[test]
+    fn added_starts_keep_their_full_span_at_the_feed_cutoff() {
+        let file = "BEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20260101\r\nDURATION:P2D\r\nRDATE;VALUE=DATE:20260110\r\nSUMMARY:Trip\r\nEND:VEVENT";
+        assert_eq!(feed_events(file, "2026-01-11").len(), 1);
+        assert!(feed_events(file, "2026-01-12").is_empty());
+    }
+
+    #[test]
+    fn cancelling_the_original_does_not_cancel_another_start_moved_onto_it() {
+        let file = "BEGIN:VEVENT\r\nUID:t\r\nDTSTART:20260101\r\nRRULE:FREQ=DAILY;COUNT=2\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:t\r\nRECURRENCE-ID:20260102\r\nSTATUS:CANCELLED\r\nEND:VEVENT\r\n\
+            BEGIN:VEVENT\r\nUID:t\r\nRECURRENCE-ID:20260101\r\nDTSTART:20260102\r\nEND:VEVENT";
+        assert_eq!(event_starts(&event(file).unwrap(), DAY, (2026, 1, 3)), [(2026, 1, 2)]);
+        let excluded = "BEGIN:VEVENT\r\nDTSTART:20260101\r\nRDATE:20260102\r\nEXDATE:20260102\r\nEND:VEVENT";
+        assert_eq!(event_starts(&event(excluded).unwrap(), DAY, (2026, 1, 3)), [DAY]);
+    }
+
+    #[test]
+    fn monthly_tasks_keep_their_day_through_february_and_sync() {
+        for year in [2026, 2028] {
+            for day in 28..=31 {
+                let first = (year, 1, day);
+                let text = format!("Rent due:{year}-01-{day}T09:30 every:month");
+                let feb = Task::parse(&text, first).next(first).unwrap().to_string();
+                let file = new_task("rent", &feb, "20260101T000000Z", first);
+                let synced = open_task(&file).unwrap();
+                assert_eq!(synced, feb);
+                let march = Task::parse(&synced, first).next((year, 2, 1)).unwrap();
+                assert_eq!(march.to_string(), text.replace("-01-", "-03-"));
+                let edited = edited_task(&file, "Rent due:2026-02-27 every:week", first).unwrap();
+                assert!(!edited.contains("X-RIPPLE-MONTH-DAY"));
+            }
+        }
+    }
+
+    #[test]
+    fn rescheduling_clears_a_month_day_left_by_a_remote_edit() {
+        let feb = new_task("rent", "Rent due:2026-02-28 every:month@31", "20260101T000000Z", DAY);
+        let remote = feb.replace("20260228", "20260320");
+        let edited = edited_task(&remote, "Rent due:2026-04-30 every:month", DAY).unwrap();
+        let task = Task::parse(&open_task(&edited).unwrap(), DAY);
+        assert_eq!(task.next(DAY).unwrap().to_string(), "Rent due:2026-05-30 every:month");
     }
 
     #[test]
