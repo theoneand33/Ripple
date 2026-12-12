@@ -205,3 +205,21 @@ Ripple is open source under the [MIT License](LICENSE).
 ## Credits
 
 - [TopMyster](https://github.com/TopMyster) for the original project
+
+## Screenshots
+
+*Windows, macOS and Linux — Download progress on the compact Island.*
+
+<img src="docs/screenshots/pill-download.webp" alt="Download ring at 42 percent" width="336">
+
+*Windows — Overview with music playing.*
+
+![Overview with playback controls](docs/screenshots/windows-overview-playing.webp)
+
+*macOS — Calendar with upcoming events.*
+
+![Calendar showing scheduled events](docs/screenshots/macos-calendar-events.webp)
+
+*Linux — Weather forecast.*
+
+![Weather tab with current conditions and the forecast](docs/screenshots/linux-weather.webp)
