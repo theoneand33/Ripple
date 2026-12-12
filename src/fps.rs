@@ -106,7 +106,7 @@ impl Quit {
         let mut quit = self.0.lock().unwrap_or_else(|e| e.into_inner());
         *quit = true;
         #[cfg(windows)]
-        etw::stop_session();
+        etw::stop_active();
     }
 
     /// Runs `start` unless Ripple is quitting; holds off `now` until it's done.
@@ -156,9 +156,9 @@ pub fn watch(wake: Wake, kicked: std::sync::mpsc::Receiver<Change>, quit: Quit, 
     { let _ = (wake, kicked, quit, on, refused); }
     #[cfg(any(windows, target_os = "linux"))]
     {
-        // One a crash or a forced quit left behind: it would keep games reporting presents to no one.
+        // Clean up after a crash only if no other Ripple owns the trace.
         #[cfg(windows)]
-        etw::stop_session();
+        if let Some(_owner) = etw::Owner::claim() { etw::stop_stale() }
         let mut source = os::Source::default();
         let (mut target, mut counting, mut shown, mut denied) = (None, false, false, false);
         loop {
@@ -275,7 +275,8 @@ mod etw {
     //! One real-time ETW session, "Ripple FPS", with the present providers on.
     use super::{Refusal, os::Presents};
     use std::sync::{Arc, Mutex};
-    use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
     use windows_sys::Win32::System::Diagnostics::Etw::*;
     use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
     use windows_sys::core::GUID;
@@ -314,8 +315,44 @@ mod etw {
         buf
     }
 
-    /// Stops the session by its name, whoever started it; nothing when there is none.
-    pub fn stop_session() {
+    // ETW session names are machine-wide. Keep a named handle for the session's
+    // lifetime so another Ripple can distinguish a live trace from a stale one.
+    pub struct Owner(HANDLE);
+
+    impl Owner {
+        pub fn claim() -> Option<Self> {
+            let name = wide(r"Global\Ripple FPS owner");
+            // SAFETY: default security, NUL-terminated name. The handle alone marks
+            // ownership and Windows closes it even if the process crashes.
+            unsafe {
+                let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+                if handle.is_null() { return None }
+                let owner = Self(handle);
+                (GetLastError() != ERROR_ALREADY_EXISTS).then_some(owner)
+            }
+        }
+    }
+
+    impl Drop for Owner {
+        fn drop(&mut self) {
+            // SAFETY: the single handle returned by CreateMutexW.
+            unsafe { CloseHandle(self.0); }
+        }
+    }
+
+    static ACTIVE: Mutex<Option<CONTROLTRACE_HANDLE>> = Mutex::new(None);
+
+    // Shutdown can race with the sampling thread dropping its session.
+    pub fn stop_active() {
+        let mut active = ACTIVE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(control) = active.take() {
+            let mut props = properties();
+            // SAFETY: the control handle from StartTraceW, stopped exactly once.
+            unsafe { ControlTraceW(control, std::ptr::null(), props.as_mut_ptr() as *mut _, EVENT_TRACE_CONTROL_STOP); }
+        }
+    }
+
+    pub fn stop_stale() {
         let mut props = properties();
         let name = wide(NAME);
         // SAFETY: a NUL-terminated name and a properties buffer sized as `properties` says.
@@ -332,7 +369,7 @@ mod etw {
 
     /// A running session and the thread that reads it. Dropping it stops both.
     pub struct Session {
-        control: CONTROLTRACE_HANDLE,
+        _owner: Owner,
         trace: PROCESSTRACE_HANDLE,
         reader: Option<std::thread::JoinHandle<()>>,
         shared: Arc<Shared>,
@@ -340,6 +377,7 @@ mod etw {
 
     impl Session {
         pub fn start(pid: u32) -> Result<Session, Refusal> {
+            let owner = Owner::claim().ok_or_else(|| Refusal::Failed("couldn't reserve the Ripple FPS trace".into()))?;
             let name = wide(NAME);
             let mut props = properties();
             let mut control = CONTROLTRACE_HANDLE { Value: 0 };
@@ -347,7 +385,7 @@ mod etw {
             let mut code = unsafe { StartTraceW(&mut control, name.as_ptr(), props.as_mut_ptr() as *mut _) };
             if code == ERROR_ALREADY_EXISTS {
                 // Left by a Ripple that didn't stop it.
-                stop_session();
+                stop_stale();
                 props = properties();
                 // SAFETY: as above.
                 code = unsafe { StartTraceW(&mut control, name.as_ptr(), props.as_mut_ptr() as *mut _) };
@@ -357,11 +395,12 @@ mod etw {
                 ERROR_ACCESS_DENIED => return Err(Refusal::Denied(super::WINDOWS_REFUSAL.into())),
                 code => return Err(Refusal::Failed(format!("Windows didn't start the trace session (error {code})"))),
             }
+            *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Some(control);
             let mut frequency = 0;
             // SAFETY: a valid out pointer.
             unsafe { QueryPerformanceFrequency(&mut frequency) };
             let shared = Arc::new(Shared { pid, frequency, presents: Mutex::default() });
-            let mut session = Session { control, trace: PROCESSTRACE_HANDLE { Value: u64::MAX }, reader: None, shared };
+            let mut session = Session { _owner: owner, trace: PROCESSTRACE_HANDLE { Value: u64::MAX }, reader: None, shared };
             for (provider, keywords) in [(DXGI, API_KEYWORD), (D3D9, API_KEYWORD), (DXGKRNL, PRESENT_KEYWORD)] {
                 // SAFETY: the session just started; the GUID outlives the call.
                 let code = unsafe { EnableTraceEx2(control, &provider, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION as u8, keywords, 0, 0, std::ptr::null()) };
@@ -400,11 +439,10 @@ mod etw {
 
     impl Drop for Session {
         fn drop(&mut self) {
-            let mut props = properties();
+            stop_active();
             // SAFETY: the handles this session opened; stopping it ends ProcessTrace, closing it
             // frees the trace once the reader is done, after which no callback reads `shared`.
             unsafe {
-                ControlTraceW(self.control, std::ptr::null(), props.as_mut_ptr() as *mut _, EVENT_TRACE_CONTROL_STOP);
                 if self.trace.Value != u64::MAX { CloseTrace(self.trace); }
             }
             if let Some(reader) = self.reader.take() { let _ = reader.join(); }
