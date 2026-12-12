@@ -367,6 +367,7 @@ pub mod accent {
     pub fn green() -> Color { hex("#30D158") }
     pub fn teal() -> Color { hex("#40C8E0") }
     pub fn pink() -> Color { hex("#FA586A") }
+    pub fn purple() -> Color { hex("#BF5AF2") }
 }
 
 /// A button tinted with an accent: the accent faint as fill, full as ink.

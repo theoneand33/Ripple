@@ -1412,6 +1412,8 @@ pub struct Stats {
     /// same name added up; empty unless sampled with `processes`.
     pub top_cpu: Vec<(String, f32)>,
     pub top_mem: Vec<(String, u64)>,
+    /// Each graphics card that can be read; empty unless sampled with `showing`.
+    pub gpus: Vec<crate::gpu::Gpu>,
 }
 
 /// The `n` largest of each name's summed values.
@@ -1513,6 +1515,7 @@ pub struct Monitor {
     sys: sysinfo::System,
     disks: sysinfo::Disks,
     nets: sysinfo::Networks,
+    gpus: crate::gpu::Reader,
     at: std::time::Instant,
 }
 
@@ -1520,11 +1523,12 @@ impl Monitor {
     pub fn new() -> Monitor {
         let mut sys = sysinfo::System::new();
         sys.refresh_cpu_usage();
-        Monitor { sys, disks: sysinfo::Disks::new_with_refreshed_list(), nets: sysinfo::Networks::new_with_refreshed_list(), at: std::time::Instant::now() }
+        Monitor { sys, disks: sysinfo::Disks::new_with_refreshed_list(), nets: sysinfo::Networks::new_with_refreshed_list(), gpus: crate::gpu::Reader::new(), at: std::time::Instant::now() }
     }
 
-    /// `processes` reads every process too, which costs more than the totals.
-    pub fn sample(&mut self, processes: bool) -> Stats {
+    /// `showing`: the System panel is on screen, so every process and the graphics cards are read
+    /// too, which costs more than the totals.
+    pub fn sample(&mut self, showing: bool) -> Stats {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
         // Re-list, so a mounted or unmounted disk is noticed.
@@ -1548,7 +1552,7 @@ impl Monitor {
             _ => nets.iter().filter(|(name, _)| !(*name == "lo" || *name == "lo0" || name.contains("Loopback"))).fold((0, 0), |(d, u), (_, n)| (d.max(n.received()), u.max(n.transmitted()))),
         };
         let (mut top_cpu, mut top_mem) = (Vec::new(), Vec::new());
-        if processes {
+        if showing {
             use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
             self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cpu().with_memory());
             let cores = self.sys.cpus().len().max(1) as f32;
@@ -1567,6 +1571,7 @@ impl Monitor {
             up: (up as f64 / secs) as u64,
             top_cpu,
             top_mem,
+            gpus: if showing { self.gpus.read() } else { Vec::new() },
         }
     }
 }

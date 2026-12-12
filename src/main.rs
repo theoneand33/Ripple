@@ -17,6 +17,7 @@ mod desktop;
 mod discord;
 mod downloads;
 mod games;
+mod gpu;
 mod hotkeys;
 mod icons;
 mod ics;
@@ -613,7 +614,9 @@ fn island_spec() -> AppSpec<Island> {
                 const GB: u64 = 1 << 30;
                 s.stats = Some(system::Stats { cpu: 7.0, mem_used: 29 * GB, mem_total: 48 * GB, disk_free: 810 * GB, disk_total: 990 * GB, down: 15_200, up: 3_100,
                     top_cpu: vec![("firefox".into(), 12.4), ("rust-analyzer".into(), 6.1), ("ripple".into(), 0.8)],
-                    top_mem: vec![("firefox".into(), 3 * GB + GB / 5), ("rust-analyzer".into(), 2 * GB), ("Slack".into(), 900 << 20)] });
+                    top_mem: vec![("firefox".into(), 3 * GB + GB / 5), ("rust-analyzer".into(), 2 * GB), ("Slack".into(), 900 << 20)],
+                    gpus: vec![gpu::Gpu { name: "NVIDIA GeForce RTX 4070".into(), busy: 64.0, memory: Some((5 * GB + GB / 2, 12 * GB)) },
+                        gpu::Gpu { name: "Intel UHD Graphics 770".into(), busy: 3.0, memory: None }] });
             }),
             ("agents", |s| {
                 s.mode = Mode::Large;
