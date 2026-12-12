@@ -6,7 +6,7 @@ publish = false
 
 [[bin]]
 name = "ripple-tear"
-path = "main.rs"
+path = "host.rs"
 
 [dependencies]
 tear-host = { git = "https://github.com/anomalyco/tear", rev = "e8c9fd336f85c892714818a180f191b2e4f6d444" }
