@@ -37,6 +37,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/t3.rs` | T3 Code client (HTTP, `/ws` RPC, `/mcp` sign-in) |
 | `src/screentime.rs` | Screen Time's counting and its own file: seconds per app per day, from readings of the app in front |
 | `src/presence.rs` | Whether someone is at the computer: idle time and the lock, per OS |
+| `src/screenshots.rs` | Screenshots the OS's own tool saves: the folders it saves into per OS, which new files there are screenshots, and their alert |
 | `src/shot.rs` | Screen capture: the part of the screen the user selects, as a PNG, per OS |
 | `src/markup.rs` | Marks drawn into a screenshot's pixels: arrows, boxes, labels, and blurs that keep nothing of what they cover. `tabs/markup.rs` is the tools |
 | `src/ocr.rs` | Text in an image: PP-OCRv6 models, downloaded on first use and run in pure Rust |

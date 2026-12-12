@@ -47,6 +47,7 @@ mod reminders;
 mod screentime;
 mod reserve;
 mod settings;
+mod screenshots;
 mod shot;
 mod sound;
 mod stocks;
@@ -872,6 +873,9 @@ fn island_spec() -> AppSpec<Island> {
             ("vpn", |s| { s.cfg.vpn_alerts = true; let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); }),
             ("vpn-live", |s| { s.cfg.vpn_alerts = true; let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); s.poll(4.0, &mut tx); }),
             ("vpn-off", |s| { s.cfg.vpn_alerts = true; let mut tx = rune::Tx::default(); s.set_vpn(Some(vpn_exit()), &mut tx); s.poll(4.0, &mut tx); s.set_vpn(None, &mut tx); }),
+            ("screenshot-alert", |s| { s.cfg.screenshot_alerts = true; s.screenshot_saved("Screenshot.png".into(), std::time::SystemTime::now(), Some(screenshot_thumb()), &mut rune::Tx::default()); }),
+            // A HEIC (macOS) or an image that can't be read: the icon stands in.
+            ("screenshot-unread", |s| { s.cfg.screenshot_alerts = true; s.screenshot_saved("Screenshot.heic".into(), std::time::SystemTime::now(), None, &mut rune::Tx::default()); }),
             ("notch", |s| { s.cfg.notch_mode = true; s.placement = island::Placement::of(&s.cfg, (1920.0, 1080.0)) }),
             ("notch-large", |s| { s.cfg.notch_mode = true; s.placement = island::Placement::of(&s.cfg, (1920.0, 1080.0)); s.mode = Mode::Large }),
             ("mini-notch", |s| { s.cfg.notch_mode = true; s.cfg.notch_mini = true; s.placement = island::Placement::of(&s.cfg, (1920.0, 1080.0)) }),
@@ -910,6 +914,17 @@ fn screen_time_scene(s: &mut Island) {
     let today = date::days_from_civil(s.today.0, s.today.1, s.today.2);
     for (program, minutes) in [("code", 164), ("Code", 12), ("firefox", 96), ("org.gnome.Nautilus", 17), ("An app with a remarkably long name", 9), ("", 3), ("mpv", 0)] { s.screen_time.log.put(today, program, minutes * 60 + 20) }
     for (program, minutes) in [("firefox", 1260), ("gimp", 75)] { s.screen_time.log.put(today - 1, program, minutes * 60) }
+}
+
+/// A scene's screenshot: a window on a desktop, in flat colours.
+fn screenshot_thumb() -> rune::Pixels {
+    let (w, h) = (96, 60);
+    let pixels = (0..w * h).flat_map(|i| {
+        let (x, y) = (i % w, i / w);
+        let window = (14..82).contains(&x) && (10..54).contains(&y);
+        if !window { [46, 84, 140, 255] } else if y < 17 { [60, 60, 66, 255] } else if (20..44).contains(&x) && (22..48).contains(&y) { [230, 120, 60, 255] } else { [236, 236, 240, 255] }
+    }).collect();
+    rune::Pixels::from_rgba(w, h, pixels)
 }
 
 /// A scene's VPN exit.

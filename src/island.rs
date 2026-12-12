@@ -71,6 +71,8 @@ pub enum Alert {
     Vpn,
     /// A VPN dropped.
     VpnOff,
+    /// The OS's own tool saved a screenshot; a click opens it.
+    Screenshot,
     /// A task fell due, an event starts, or a script's or agent's alert.
     Reminder,
     Camera,
@@ -91,7 +93,7 @@ impl Alert {
             Alert::Microphone => Some(accent::mic()),
             Alert::Reminder => Some(accent::orange()),
             Alert::Match => Some(accent::green()),
-            Alert::Volume | Alert::Brightness | Alert::CapsLock => None,
+            Alert::Volume | Alert::Brightness | Alert::CapsLock | Alert::Screenshot => None,
         }
     }
 
@@ -109,6 +111,7 @@ impl Alert {
             Alert::CapsLock => &icons::CAPS_LOCK,
             Alert::Reminder => &icons::BELL,
             Alert::Match => &icons::GAMEPAD,
+            Alert::Screenshot => &icons::IMAGE,
         }
     }
 
@@ -127,6 +130,7 @@ impl Alert {
             Alert::CapsLock => "caps-lock",
             Alert::Reminder => "reminder",
             Alert::Match => "match",
+            Alert::Screenshot => "screenshot",
         }
     }
 }
@@ -432,6 +436,7 @@ pub struct Island {
     pub calc: tabs::Calculator,
     pub rates: crate::calc::Rates,
     pub shelf: tabs::Shelf,
+    pub screenshots: crate::screenshots::Screenshots,
     pub tasks: tabs::Tasks,
     pub habits: tabs::Habits,
     pub calendar: tabs::Calendar,
@@ -595,6 +600,7 @@ impl Island {
             calc: tabs::Calculator::default(),
             rates: Default::default(),
             shelf: tabs::Shelf::default(),
+            screenshots: Default::default(),
             tasks: tabs::Tasks::default(),
             habits: tabs::Habits::default(),
             calendar: tabs::Calendar::default(),
@@ -792,7 +798,7 @@ impl Island {
     fn shown_until(&self, alert: Alert) -> Option<f64> { self.timed.iter().find(|t| t.0 == alert).map(|t| t.1) }
 
     /// Shows `alert` until `until`, in place of `replaces` (itself included) if one shows.
-    fn show_alert(&mut self, alert: Alert, until: f64, replaces: &[Alert]) {
+    pub(crate) fn show_alert(&mut self, alert: Alert, until: f64, replaces: &[Alert]) {
         self.timed.retain(|t| t.0 != alert && !replaces.contains(&t.0));
         self.timed.push((alert, until));
     }
@@ -859,6 +865,7 @@ impl Island {
             Alert::Volume | Alert::Brightness => String::new(),
             Alert::CapsLock => "Caps Lock".into(),
             Alert::Match => "Match found".into(),
+            Alert::Screenshot => "Screenshot".into(),
             // Fits the alert's width.
             Alert::Reminder => {
                 let title = self.reminder.as_str();
@@ -1361,7 +1368,13 @@ impl Island {
     /// points or more changes tab.
     pub fn drag(&mut self, d: &mut Drag, tx: &mut Tx) {
         if d.phase != Phase::Up || d.cancelled() { return }
-        if d.dx.abs() <= 8.0 && d.dy.abs() <= 8.0 { return self.toggle(tx) }
+        if d.dx.abs() <= 8.0 && d.dy.abs() <= 8.0 {
+            if self.mode != Mode::Large && let Some(path) = self.take_screenshot_alert() {
+                std::thread::spawn(move || system::open_file(&path));
+                return;
+            }
+            return self.toggle(tx);
+        }
         if self.mode != Mode::Large || tx.clock() < self.swipe_lock_until { return }
         if d.dx.abs() < 60.0 || d.dx.abs() <= d.dy.abs() { return }
         self.swipe_lock_until = tx.clock() + 0.8;
@@ -1390,6 +1403,7 @@ impl Island {
         if old.hour12 != self.cfg.hour12 { self.set_clock() }
         if old.hide_from_capture != self.cfg.hide_from_capture && let Some(w) = self.passthrough.window() { platform::hide_from_capture(w, self.cfg.hide_from_capture) }
         if !old.lyrics && self.cfg.lyrics { self.fetch_lyrics() }
+        if old.screenshot_alerts != self.cfg.screenshot_alerts { self.screenshots_track() }
         if old.auto_launch != self.cfg.auto_launch {
             let on = self.cfg.auto_launch;
             std::thread::spawn(move || system::set_auto_launch(on));
@@ -1573,7 +1587,12 @@ impl Island {
     /// The alert's Join button: opens the meeting and ends the alert.
     fn join(&mut self) {
         if let Some(link) = self.reminder_link.take() { system::open_external(&link) }
-        self.timed.retain(|t| t.0 != Alert::Reminder);
+        self.end_alert(Alert::Reminder);
+    }
+
+    /// Ends `alert` early, the way an action on it does.
+    pub(crate) fn end_alert(&mut self, alert: Alert) {
+        self.timed.retain(|t| t.0 != alert);
         self.set_mode(Mode::Still);
     }
 
@@ -1620,7 +1639,7 @@ impl Island {
 
     /// An alert shows on the compact Island, except over a playing teleprompter: a call turning
     /// the camera on mustn't take the script away.
-    fn alert_mode(&mut self) { if !self.prompting() { self.set_mode(Mode::Quick) } }
+    pub(crate) fn alert_mode(&mut self) { if !self.prompting() { self.set_mode(Mode::Quick) } }
 
     fn set_battery(&mut self, battery: Option<(u8, bool)>, tx: &mut Tx) -> bool {
         let (percent, charging) = battery.map_or((None, false), |(p, c)| (Some(p), c));
@@ -1890,7 +1909,7 @@ impl Island {
     }
 
     /// Asks for a poll at the next deadline any timer holds.
-    fn schedule(&self, tx: &mut Tx) {
+    pub(crate) fn schedule(&self, tx: &mut Tx) {
         let deadlines = [self.paused_until, self.download_done, tabs::deadline(self), self.intro_at, self.close_at, self.reveal_at];
         if let Some(due) = deadlines.into_iter().flatten().chain(self.timed.iter().map(|t| t.1)).reduce(f64::min) { tx.wake_at(due) }
     }
@@ -1932,6 +1951,7 @@ impl Island {
                 Alert::Volume | Alert::Brightness => self.mode != Mode::Large,
                 Alert::Camera | Alert::Microphone => { self.next_capture(tx); !self.capturing() }
                 Alert::Reminder => { (self.reminder_link, self.reminder_code) = (None, None); true }
+                Alert::Screenshot => { self.screenshots.shown = None; true }
                 _ => true,
             };
         }
@@ -2022,6 +2042,7 @@ impl Island {
         self.entered_tab();
         self.load_background();
         self.shelf_track();
+        self.screenshots_track();
         // Their tabs stay hidden until found.
         if self.cfg.t3_devices.is_empty() && !self.cfg.t3_detected { self.t3_detect() }
         // Unless entering the tab just did: two renewals at once would spend one refresh token twice.
@@ -2434,6 +2455,9 @@ fn glance(s: &Island, fg: Color) -> El {
     }
     let color = alert.and_then(Alert::color).unwrap_or(fg);
     let left = match alert {
+        // The screenshot itself, when it could be read.
+        Some(Alert::Screenshot) if let Some((_, Some(thumb))) = &s.screenshots.shown => el().key("thumb").a11y_hidden().size(30.0, 20.0)
+            .radius(cfg.radius(4.0)).clip_rounded(cfg.radius(4.0)).pixels_fit(thumb, SurfaceFit::Fill),
         Some(alert) => icon(alert.icon(), 20.0).color(color),
         None => text(&s.time).key("time").font(style.features("'tnum' 1")).color(color),
     };
@@ -3645,6 +3669,38 @@ mod tests {
         // A hidden Plugins tab stops their ticks, so their activities go with it.
         s.cfg.hidden_tabs.push(Tab::Plugins);
         assert!(s.activities().is_empty());
+    }
+
+    #[test]
+    fn a_saved_screenshot_alerts_and_a_click_opens_it() {
+        assert_eq!(Config::default().screenshot_alerts, cfg!(not(target_os = "macos")), "off on macOS only, where watching the Desktop asks for permission");
+        let mut s = island(Config { hide_inactive: true, screenshot_alerts: true, ..Config::default() });
+        let mut tx = Tx::default();
+        let shot = std::env::temp_dir().join("ripple-no-such-folder").join("Screenshot.png");
+        let now = std::time::SystemTime::now();
+        assert!(s.screenshot_saved(shot.clone(), now, None, &mut tx));
+        assert_eq!((s.alert(), s.alert_label(Alert::Screenshot).as_str(), s.mode), (Some(Alert::Screenshot), "Screenshot", Mode::Quick));
+        assert!(!s.hidden(), "it shows even when the Island hides");
+        assert_eq!(s.take_screenshot_alert().as_ref(), Some(&shot));
+        assert_eq!((s.alert(), s.mode), (None, Mode::Still), "opened, the alert ends rather than Large opening");
+        assert!(s.take_screenshot_alert().is_none(), "nothing left to open: a click opens Large again");
+
+        // Unopened, it ends by itself.
+        s.screenshot_saved(shot.clone(), now, None, &mut tx);
+        s.poll(5.0, &mut tx);
+        assert_eq!((s.alert(), s.mode), (None, Mode::Still));
+        assert!(s.take_screenshot_alert().is_none());
+
+        // Ripple's own Screen Text capture, which the Snipping Tool may save too, shows none.
+        s.screenshots.taking();
+        s.screenshots.taken();
+        assert!(!s.screenshot_saved(shot.clone(), std::time::SystemTime::now(), None, &mut tx));
+        // Nor does one while the user is in Large, or with the alerts off.
+        let mut s = island(Config { screenshot_alerts: true, ..Config::default() });
+        s.open_by_hand(Tab::Overview);
+        assert!(s.large_open() && !s.screenshot_saved(shot.clone(), now, None, &mut tx));
+        let mut s = island(Config { screenshot_alerts: false, ..Config::default() });
+        assert!(!s.screenshot_saved(shot, now, None, &mut tx));
     }
 
     #[test]

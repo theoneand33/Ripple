@@ -71,6 +71,12 @@ Ripple alerts you when a charger connects or the battery runs low, when a Blueto
 
 VPN alerts (off by default; Settings → Features) show when a VPN connects, changes exit or drops, and the compact Island shows its exit country and IP while it is up. Ripple looks these up on [ipinfo.io](https://ipinfo.io), or on a service you set, falling back to ipinfo.io.
 
+Click a screenshot alert to open the image in its default app. Ripple waits for the file to finish saving. Clipboard-only captures, Screen Text captures, Large Mode and quiet hours produce no alert. **Screenshot alerts** (Settings → Features) are on by default except on macOS, where watching the Desktop can ask for permission. Toggle the setting off and on after changing save folders. On Windows and Linux, any new image in a watched folder can trigger an alert.
+
+- Windows: the Screenshots folder (Pictures\Screenshots, or wherever it was moved), where Win+PrtScn and the Snipping Tool save. Ripple doesn't follow a folder set in the Snipping Tool's own settings, or OneDrive's "save screenshots to OneDrive". Windows 10's Snip & Sketch only copies to the clipboard, so it shows no alert.
+- macOS: the folder set in the Screenshot app's Options (Shift+Cmd+5), else the Desktop. Only files macOS marks as screen captures count, so other images saved there show none. The alert shows once macOS writes the file, after its floating thumbnail goes away.
+- Linux: Pictures/Screenshots, where GNOME and KDE Spectacle (Plasma 6) save, plus the folders Spectacle and Flameshot are set to save into. Older tools that save straight into Pictures (gnome-screenshot, Spectacle on Plasma 5 unless a folder is set), and tools that ask where to save each time, aren't covered. Ripple makes Pictures/Screenshots if it is missing, so the first screenshot isn't missed.
+
 When the computer goes offline, an Offline live activity shows until it is back (see [The three modes](#the-three-modes)).
 
 On Linux, Mirror notifications (Settings → Features) shows other apps' notifications as alerts. Windows and macOS don't allow this.
