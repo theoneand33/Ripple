@@ -49,6 +49,9 @@ impl Island {
             _ => (app, now),
         });
         let old = std::mem::replace(&mut self.calls.mic, app.and(mic));
+        if self.tab == crate::config::Tab::Call && !self.visible_tabs().contains(&self.tab) {
+            self.set_tab(self.first_tab());
+        }
         before != self.calls.detected || old != self.calls.mic
     }
 
@@ -149,6 +152,20 @@ mod tests {
         assert_eq!((super::current(&s), s.calls.mic.as_ref()), (Some((App::Browser, at(9))), None), "another app: another call, and no mute where none is offered");
         s.calls_set(None, None, at(12));
         assert!(super::current(&s).is_none() && super::live(&s).is_none() && !s.visible_tabs().contains(&Tab::Call));
+    }
+
+    #[test]
+    fn ending_the_open_call_returns_to_a_visible_tab_and_keeps_navigation_working() {
+        let mut s = island(Config { hidden_tabs: Vec::new(), default_tab: Tab::Search, ..Config::default() });
+        s.calls_set(Some(App::Zoom), None, Instant::now());
+        s.set_tab(Tab::Call);
+        s.calls_set(None, None, Instant::now());
+        assert_eq!(s.tab, Tab::Search);
+        let visible = s.visible_tabs();
+        let at = visible.iter().position(|tab| *tab == s.tab).unwrap();
+        let next = visible[at + 1];
+        s.move_tab(1);
+        assert_eq!(s.tab, next);
     }
 
     #[test]

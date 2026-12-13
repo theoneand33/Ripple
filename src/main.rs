@@ -783,6 +783,7 @@ fn island_spec() -> AppSpec<Island> {
             ("meeting-muted", |s| { meeting_scene(s, Some(true)); s.mode = Mode::Quick }),
             ("meeting-large", |s| { meeting_scene(s, Some(false)); s.mode = Mode::Large; s.tab = Tab::Call }),
             ("meeting-large-no-mute", |s| { meeting_scene(s, None); s.mode = Mode::Large; s.tab = Tab::Call }),
+            ("meeting-ended", |s| { meeting_scene(s, None); s.mode = Mode::Large; s.tab = Tab::Call; s.calls_set(None, None, std::time::Instant::now()); }),
             ("call-agents", |s| {
                 discord_scene(s);
                 s.agents.sessions = vec![agents::Session { key: "a".into(), agent: "claude".into(), working: true, ..Default::default() }];

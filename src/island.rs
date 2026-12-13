@@ -1021,7 +1021,7 @@ impl Island {
         self.cfg.tab_order.iter().copied().filter(|t| !self.cfg.hidden_tabs.contains(t) && tabs::has_content(self, *t)).collect()
     }
 
-    fn first_tab(&self) -> Tab {
+    pub(crate) fn first_tab(&self) -> Tab {
         let visible = self.visible_tabs();
         if visible.contains(&self.cfg.default_tab) { self.cfg.default_tab } else { visible.first().copied().unwrap_or(Tab::Search) }
     }
