@@ -404,6 +404,9 @@ pub struct Island {
     reminder_link: Option<String>,
     /// The reminder's verification code, for its Copy button.
     reminder_code: Option<String>,
+    /// A mirrored notification's buttons, pressed on its app's behalf.
+    reminder_actions: Option<crate::mirror::Actions>,
+    reply: rune::TextEdit,
     /// Reminders waiting for the Island to show them.
     reminders: Reminders,
     /// The hour of rain or snow already alerted (Unix seconds).
@@ -578,6 +581,8 @@ impl Island {
             reminder: String::new(),
             reminder_link: None,
             reminder_code: None,
+            reminder_actions: None,
+            reply: Default::default(),
             reminders: Reminders::default(),
             water_mark: None,
             rain_alerted: Default::default(),
@@ -828,8 +833,23 @@ impl Island {
     /// The alert showing carries a verification code to copy.
     fn copyable(&self) -> bool { self.alert() == Some(Alert::Reminder) && self.reminder_code.is_some() }
 
-    /// The alert showing has a button: an event's Join, a code's Copy, or a match's Show or Accept.
-    fn has_button(&self) -> bool { self.joinable() || self.copyable() || self.alert() == Some(Alert::Match) }
+    /// The buttons of the mirrored notification showing; a code's Copy goes first, alone, as it
+    /// expires in minutes. Two at most fit the compact Island.
+    fn shown_actions(&self) -> &[crate::mirror::Button] {
+        match &self.reminder_actions {
+            Some(a) if a.current() && self.alert() == Some(Alert::Reminder) && !self.copyable() && !self.joinable() => &a.buttons[..a.buttons.len().min(2)],
+            _ => &[],
+        }
+    }
+
+    /// The alert showing has a button: an event's Join, a code's Copy, a match's Show or Accept, or a notification's own.
+    fn has_button(&self) -> bool { self.joinable() || self.copyable() || self.alert() == Some(Alert::Match) || !self.shown_actions().is_empty() }
+
+    fn alert_buttons_width(&self) -> f32 {
+        if self.shown_actions().is_empty() { return if self.has_button() { 70.0 } else { 0.0 } }
+        // Gap, horizontal padding and label, for each visible button.
+        self.shown_actions().iter().map(|b| (if b.reply { 208.0 } else { 32.0 }) + estimate_width(&b.label, 12.0).min(ACTION_MAX_W)).sum::<f32>().ceil()
+    }
 
     /// The Island colour at the opacity set for the mode it is in.
     fn island_bg(&self) -> Color {
@@ -913,7 +933,7 @@ impl Island {
             Mode::Large => large.0,
             _ if matches!(self.alert(), Some(Alert::Volume | Alert::Brightness)) && !notch => 100.0, // just the ring
             _ if self.alert() == Some(Alert::BluetoothLow) && !notch => (68.0 + estimate_width(&self.bluetooth_low_label, 16.0)).ceil().max(176.0), // padding, icon and gap
-            _ if alerting => if notch { self.notch_glance_width() + if self.has_button() { 70.0 } else { 0.0 } } else if self.has_button() { 246.0 } else { 176.0 }, // fits icon + "Disconnected"
+            _ if alerting => self.alert_buttons_width() + if notch { self.notch_glance_width() } else { 176.0 },
             _ if track => self.now_playing_width(),
             _ if notch => if self.mode == Mode::Quick || self.cfg.show_info_idle || self.live().is_some() { self.notch_glance_width() } else { 210.0 },
             _ if let Some(live) = self.live() => (110.0 + estimate_width(&live, 15.0)).ceil().max(168.0), // "23:59" + ring + "24:59"
@@ -1468,8 +1488,9 @@ impl Island {
     }
 
     fn put_up(&mut self, alert: crate::reminders::Alert, now: f64) {
+        self.reply = Default::default();
         self.show_alert(Alert::Reminder, now + alert.secs, &[]);
-        (self.reminder, self.reminder_link, self.reminder_code) = (alert.title, alert.link, alert.code);
+        (self.reminder, self.reminder_link, self.reminder_code, self.reminder_actions) = (alert.title, alert.link, alert.code, alert.actions);
         if let Some(tab) = alert.tab { self.set_tab(tab) }
         if !self.large_open() { self.set_mode(Mode::Quick) }
     }
@@ -1484,7 +1505,7 @@ impl Island {
     /// Once a second: what waits shows as one alert, unless reminders are held or one from
     /// elsewhere shows.
     fn deliver(&mut self, now: f64) {
-        if self.holds_reminders() { return }
+        if self.holds_reminders() || (self.reminding() && !self.reply.text.is_empty()) { return }
         let mut reminders = std::mem::take(&mut self.reminders);
         reminders.retain(|r| self.stands(r));
         // One that ends this tick no longer shows: the poll after this second sweeps it.
@@ -1578,15 +1599,34 @@ impl Island {
     }
 
     /// The alert's Copy button: copies the code, and the alert says so before it ends. A meeting
-    /// batched with the code keeps the alert, its Join button now in Copy's place.
+    /// batched with the code, or the notification's own buttons, keep the alert, now in Copy's place.
     fn copy_code(&mut self, tx: &mut Tx) {
         let Some(code) = self.reminder_code.take() else { return };
         tx.copy(code);
-        if self.reminder_link.is_some() { return }
+        if self.reminder_link.is_some() || self.reminder_actions.is_some() { return }
         // Reminders arriving meanwhile wait for "Copied" to end, rather than bring back the code copied.
         self.reminders.ended();
         self.reminder = "Copied".into();
         self.show_alert(Alert::Reminder, tx.clock() + 1.5, &[]);
+    }
+
+    /// Retire the buttons immediately so a double click can't send the action twice.
+    fn act(&mut self, i: usize, tx: &mut Tx) {
+        let Some(button) = self.shown_actions().get(i) else { return };
+        if button.reply && self.reply.text.trim().is_empty() { return }
+        let response = button.reply.then(|| self.reply.text.clone());
+        self.reply = Default::default();
+        let Some(actions) = self.reminder_actions.take() else { return };
+        if let Some(me) = self.me.clone() {
+            std::thread::spawn(move || if let Err(why) = crate::mirror::act(&actions, i, response.as_deref()) { me.update(move |s, tx| s.unsent(why, tx)) });
+        }
+        self.reminders.ended();
+        self.show_alert(Alert::Reminder, tx.clock(), &[]);
+    }
+
+    fn unsent(&mut self, why: crate::mirror::Unsent, tx: &mut Tx) {
+        let title = match why { crate::mirror::Unsent::Gone => "Already dismissed", crate::mirror::Unsent::Unreachable => "Not sent" };
+        if self.reminding() { self.script_alert(title.into()) } else { self.remind(title.into(), tx.clock()) }
     }
 
     /// Once a second: the alerts `ripple notify` queued, to show like any reminder.
@@ -1601,21 +1641,21 @@ impl Island {
         let (title, code) = (notice.title(), notice.code());
         // An update (a download's progress, the next track) is news only when it brings a code.
         if title.is_empty() || (notice.update && code.is_none()) { return }
-        self.offer_script(title, code)
+        self.offer_script(title, code, notice.actions)
     }
 
     /// A script's or a plugin's alert, or Ripple's own news: it goes stale like a queued one.
     /// A code in its text gets a Copy button.
     pub fn script_alert(&mut self, title: String) {
         let code = crate::mirror::code(&title);
-        self.offer_script(title, code)
+        self.offer_script(title, code, None)
     }
 
-    fn offer_script(&mut self, title: String, code: Option<String>) {
+    fn offer_script(&mut self, title: String, code: Option<String>, actions: Option<crate::mirror::Actions>) {
         // The count keeps two equal texts offered in one millisecond two alerts.
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.offer(Reminder { source: Source::Script, id: format!("{}-{n}", crate::date::now_ms()), title, link: None, code })
+        self.offer(Reminder { source: Source::Script, id: format!("{}-{n}", crate::date::now_ms()), title, link: None, code, actions })
     }
 
     /// An alert shows on the compact Island, except over a playing teleprompter: a call turning
@@ -1909,6 +1949,11 @@ impl Island {
             self.next_second = now + 1.0;
             tx.wake_at(self.next_second);
             changed |= tabs::each_second(self, now);
+            if self.reminder_actions.as_ref().is_some_and(|a| !a.current() || !self.cfg.mirror_notifications) {
+                self.reminder_actions = None;
+                self.reply = Default::default();
+                changed = true;
+            }
             self.notifications();
             self.deliver(now);
             self.water_reminders(now);
@@ -1921,6 +1966,10 @@ impl Island {
         changed |= tabs::poll(self, now, tx);
         changed |= self.run_lyrics(now, tx);
 
+        // Allow time to finish a focused draft, then a minute after focus leaves.
+        if self.reply.focused && !self.reply.text.is_empty() && self.shown_actions().iter().any(|b| b.reply) {
+            self.show_alert(Alert::Reminder, now + 60.0, &[]);
+        }
         let due = |t: &mut Option<f64>| t.is_some_and(|d| now >= d) && { *t = None; true };
         let (ended, timed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.timed).into_iter().partition(|t| now >= t.1);
         self.timed = timed;
@@ -1931,7 +1980,7 @@ impl Island {
                 // Leaves Large alone, as `set_levels` did.
                 Alert::Volume | Alert::Brightness => self.mode != Mode::Large,
                 Alert::Camera | Alert::Microphone => { self.next_capture(tx); !self.capturing() }
-                Alert::Reminder => { (self.reminder_link, self.reminder_code) = (None, None); true }
+                Alert::Reminder => { self.reply = Default::default(); (self.reminder_link, self.reminder_code, self.reminder_actions) = (None, None, None); true }
                 _ => true,
             };
         }
@@ -2451,6 +2500,19 @@ fn glance(s: &Island, fg: Color) -> El {
             .child(text(s.alert_label(alert)).font(style).color(color))
             // The button shows the host: a shared event's link is someone else's, so the user sees where it goes.
             .child(alert_button(cfg, "join", format!("Join {}", crate::ics::link_host(s.reminder_link.as_deref().unwrap_or(""))), crate::ics::link_host(s.reminder_link.as_deref().unwrap_or(""))).on_press(Island::join)),
+        Some(alert) if !s.shown_actions().is_empty() => s.shown_actions().iter().enumerate().fold(
+            row().key("label").gap(8.0).center_y().child(text(s.alert_label(alert)).font(style).color(color)),
+            |r, (i, b)| {
+                let r = if b.reply {
+                    let input = rune::text_input(&s.reply, cfg.font(14.0, 400.0).lh(18.0)).key("notification-reply")
+                        .single_line().label("Reply").w(148.0).color(fg).placeholder("Reply…", fg.alpha(0.6))
+                        .on_edit(|s: &mut Island| &mut s.reply)
+                        .on_submit(move |s: &mut Island, tx| s.act(i, tx));
+                    r.child(el().w(168.0).h(26.0).radius(cfg.radius(13.0)).fill(fg.alpha(0.12)).center().child(input))
+                } else { r };
+                let send = sized_alert_button(cfg, ["action-0", "action-1"][i], b.label.clone(), &b.label, ACTION_MAX_W);
+                r.child(send.on_press_tx(move |s: &mut Island, tx| s.act(i, tx)))
+            }),
         Some(Alert::Match) if let Some(game) = &s.game => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(Alert::Match)).font(style).color(color))
             .child(alert_button(cfg, "answer", format!("{} {}", game.action(), game.game), game.action()).on_press(Island::answer_match)),
@@ -2503,9 +2565,16 @@ fn vpn_bubble(cfg: &Config, exit: &crate::vpn::Exit, h: f32) -> El {
 
 /// A green button at the alert's right end, labelled for screen readers with what it acts on.
 fn alert_button(cfg: &Config, key: &'static str, label: String, shown: &str) -> El {
+    sized_alert_button(cfg, key, label, shown, 130.0)
+}
+
+/// The widest a notification's button grows before its label is cut short, so two fit.
+const ACTION_MAX_W: f32 = 80.0;
+
+fn sized_alert_button(cfg: &Config, key: &'static str, label: String, shown: &str, max_w: f32) -> El {
     el().key(key).role("button").label(label).focusable(true).h(26.0).px(12.0).center()
         .radius(cfg.radius(13.0)).fill(accent::green()).hover(accent::green().alpha(0.8)).press_scale(0.96)
-        .child(text(shown).font(cfg.font(12.0, 700.0)).color(Color::BLACK).max_w(130.0).truncate().a11y_hidden())
+        .child(text(shown).font(cfg.font(12.0, 700.0)).color(Color::BLACK).max_w(max_w).truncate().a11y_hidden())
 }
 
 /// Blue while downloading; once done, the text colour (white on the default Island, readable on a light theme).
@@ -2730,7 +2799,7 @@ mod tests {
         s.script_alert("Deploy done".into());
         s.script_alert("Deploy done".into());
         // Offered at 1970: stale by the time it may show.
-        s.offer(Reminder { source: Source::Script, id: "0".into(), title: "Old news".into(), link: None, code: None });
+        s.offer(Reminder { source: Source::Script, id: "0".into(), title: "Old news".into(), link: None, code: None, actions: None });
         s.poll(1.0, &mut Tx::default());
         assert!(!s.reminding(), "quiet");
         s.cfg.quiet_hours = false;
@@ -2744,13 +2813,13 @@ mod tests {
 
     #[test]
     fn a_mirrored_notification_with_a_code_offers_to_copy_it() {
-        let notice = || crate::mirror::Notice { app: "Messages".into(), summary: "Bank".into(), body: "Your verification code is 482913".into(), update: false };
+        let notice = || crate::mirror::Notice { app: "Messages".into(), summary: "Bank".into(), body: "Your verification code is 482913".into(), update: false, actions: None };
         let mut s = island(Config { standby: false, ..Config::default() });
         s.mirror(notice());
         s.poll(1.0, &mut Tx::default());
         assert!(!s.reminding(), "mirroring is off until the user turns it on");
         s.cfg.mirror_notifications = true;
-        s.mirror(crate::mirror::Notice { app: "Files".into(), summary: "Copying".into(), body: "40%".into(), update: true });
+        s.mirror(crate::mirror::Notice { app: "Files".into(), summary: "Copying".into(), body: "40%".into(), update: true, actions: None });
         s.mirror(notice());
         s.poll(2.0, &mut Tx::default());
         assert_eq!((s.alert(), s.reminder.as_str(), s.reminder_code.as_deref(), s.has_button()), (Some(Alert::Reminder), "Bank", Some("482913"), true), "alone: an update without a code is no news");
@@ -2768,6 +2837,45 @@ mod tests {
         assert!(s.copyable(), "the code's button first");
         s.copy_code(&mut tx);
         assert_eq!((s.reminder.as_str(), s.copyable(), s.joinable()), ("2 alerts", false, true), "then the meeting's Join");
+    }
+
+    #[test]
+    fn reply_text_belongs_to_one_alert_and_empty_replies_stay_open() {
+        let mut s = island(Config { standby: false, mirror_notifications: true, ..Config::default() });
+        let message = || crate::reminders::Alert::new("Ana".into(), None).with_actions(Some(crate::mirror::Actions::reply_example()));
+        s.show_reminder(message(), 0.0);
+        let mut tx = Tx::default();
+        s.act(0, &mut tx);
+        assert!(s.has_button());
+        s.reply.insert("draft");
+        s.show_reminder(message(), 1.0);
+        assert!(s.reply.text.is_empty());
+        s.reply.insert("draft");
+        s.poll(25.0, &mut tx);
+        assert!(s.reply.text.is_empty());
+        assert!(!s.has_button());
+    }
+
+    #[test]
+    fn a_mirrored_notification_retires_its_buttons_after_one_press() {
+        let actions = || crate::mirror::Actions::for_app("org.example.Chat", &[("Reply", "app.reply"), ("Mark read", "app.mark-read"), ("Mute", "app.mute")]);
+        let mut s = island(Config { standby: false, mirror_notifications: true, ..Config::default() });
+        let before = s.size().0;
+        s.mirror(crate::mirror::Notice { app: "Chat".into(), summary: "Ana".into(), body: "Lunch?".into(), update: false, actions: actions() });
+        s.poll(1.0, &mut Tx::default());
+        let labels: Vec<_> = s.shown_actions().iter().map(|b| b.label.as_str()).collect();
+        assert_eq!((s.reminder.as_str(), labels), ("Ana", vec!["Reply", "Mark read"]), "two fit");
+        assert!(s.size().0 > before, "the alert widens for them");
+        let mut tx = Tx::default();
+        s.act(1, &mut tx);
+        assert!(!s.has_button(), "no second press");
+        s.poll(30.0, &mut tx);
+        assert_eq!(s.alert(), None, "and ends");
+        s.mirror(crate::mirror::Notice { app: "Bank".into(), summary: "Bank".into(), body: "Your code is 482913".into(), update: false, actions: actions() });
+        s.poll(31.0, &mut tx);
+        assert!(s.copyable() && s.shown_actions().is_empty(), "a code's Copy goes first, alone");
+        s.copy_code(&mut tx);
+        assert_eq!(s.shown_actions().len(), 2, "then the notification's own buttons");
     }
 
     #[test]
