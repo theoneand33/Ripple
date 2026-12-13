@@ -3800,6 +3800,18 @@ mod tests {
         assert_eq!(s.cfg.nextcloud.shelf_record, [rec("/on")]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_file_whose_name_is_not_unicode_still_saves() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b"/tmp/\xff.txt"));
+        let mut s = island(Config { standby: false, ..Config::default() });
+        s.drop_files(&[odd.clone(), "/a".into()], &mut Tx::default());
+        s.save(|c| c.standby = true);
+        let saved = s.store.saved().expect("the settings saved");
+        assert_eq!((saved.shelf, saved.standby), (vec![odd, "/a".into()], true));
+    }
+
     #[test]
     fn a_desktop_drag_opens_the_shelf_until_it_ends_elsewhere() {
         let mut s = island(Config { standby: false, ..Config::default() });
