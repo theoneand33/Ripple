@@ -136,6 +136,15 @@ impl Passthrough {
 
     pub fn window(&self) -> Option<&WindowHandle> { self.window.as_ref() }
 
+    /// A passive shortcut grab sends FocusOut even though X still names this window as focused.
+    #[cfg(target_os = "linux")]
+    pub fn still_focused_on_x11(&self) -> bool {
+        use x11rb::protocol::xproto::ConnectionExt;
+        let (Some(window), Some((conn, _))) = (&self.window, &self.x11) else { return false };
+        let Ok(Some(id)) = window.with_raw_handle(x11_window) else { return false };
+        conn.get_input_focus().is_ok_and(|cookie| cookie.reply().is_ok_and(|r| r.focus == id))
+    }
+
     /// A new native window: whatever was applied to the old one is gone.
     pub fn set_window(&mut self, window: WindowHandle) {
         self.window = Some(window);
