@@ -1413,10 +1413,10 @@ pub struct Stats {
     pub down: u64,
     pub up: u64,
     /// The apps using the most CPU (percent of all cores) and memory (bytes), processes of the
-    /// same name added up; empty unless sampled with `processes`.
+    /// same name added up.
     pub top_cpu: Vec<(String, f32)>,
     pub top_mem: Vec<(String, u64)>,
-    /// Each graphics card that can be read; empty unless sampled with `showing`.
+    /// Each graphics card that can be read.
     pub gpus: Vec<crate::gpu::Gpu>,
 }
 
@@ -1519,7 +1519,7 @@ pub struct Monitor {
     sys: sysinfo::System,
     disks: sysinfo::Disks,
     nets: sysinfo::Networks,
-    gpus: Option<crate::gpu::Reader>,
+    gpus: crate::gpu::Reader,
     at: std::time::Instant,
 }
 
@@ -1527,12 +1527,10 @@ impl Monitor {
     pub fn new() -> Monitor {
         let mut sys = sysinfo::System::new();
         sys.refresh_cpu_usage();
-        Monitor { sys, disks: sysinfo::Disks::new_with_refreshed_list(), nets: sysinfo::Networks::new_with_refreshed_list(), gpus: None, at: std::time::Instant::now() }
+        Monitor { sys, disks: sysinfo::Disks::new_with_refreshed_list(), nets: sysinfo::Networks::new_with_refreshed_list(), gpus: crate::gpu::Reader::new(), at: std::time::Instant::now() }
     }
 
-    /// `showing`: the System panel is on screen, so every process and the graphics cards are read
-    /// too, which costs more than the totals.
-    pub fn sample(&mut self, showing: bool) -> Stats {
+    pub fn sample(&mut self) -> Stats {
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
         // Re-list, so a mounted or unmounted disk is noticed.
@@ -1555,16 +1553,13 @@ impl Monitor {
             (d, u, 1..) => (d, u),
             _ => nets.iter().filter(|(name, _)| !(*name == "lo" || *name == "lo0" || name.contains("Loopback"))).fold((0, 0), |(d, u), (_, n)| (d.max(n.received()), u.max(n.transmitted()))),
         };
-        let (mut top_cpu, mut top_mem) = (Vec::new(), Vec::new());
-        if showing {
-            use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
-            self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cpu().with_memory());
-            let cores = self.sys.cpus().len().max(1) as f32;
-            let name = |p: &sysinfo::Process| { let n = p.name().to_string_lossy(); n.strip_suffix(".exe").unwrap_or(&n).to_string() };
-            let procs = self.sys.processes().values();
-            top_cpu = top(procs.clone().map(|p| (name(p), p.cpu_usage() / cores)), 3);
-            top_mem = top(procs.map(|p| (name(p), p.memory())), 3);
-        }
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+        self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cpu().with_memory());
+        let cores = self.sys.cpus().len().max(1) as f32;
+        let name = |p: &sysinfo::Process| { let n = p.name().to_string_lossy(); n.strip_suffix(".exe").unwrap_or(&n).to_string() };
+        let procs = self.sys.processes().values();
+        let top_cpu = top(procs.clone().map(|p| (name(p), p.cpu_usage() / cores)), 3);
+        let top_mem = top(procs.map(|p| (name(p), p.memory())), 3);
         Stats {
             cpu: self.sys.global_cpu_usage(),
             mem_used: self.sys.used_memory(),
@@ -1575,7 +1570,7 @@ impl Monitor {
             up: (up as f64 / secs) as u64,
             top_cpu,
             top_mem,
-            gpus: if showing { self.gpus.get_or_insert_with(crate::gpu::Reader::new).read() } else { self.gpus = None; Vec::new() },
+            gpus: self.gpus.read(),
         }
     }
 }

@@ -565,6 +565,8 @@ pub struct Config {
     pub eye_breaks: bool,
     /// A reminder to get up once an hour.
     pub hourly_breaks: bool,
+    /// Seconds between readings while System is open, including its Overview panel.
+    pub hardware_refresh: f32,
     pub island_border: bool,
     /// The Island, its dock and bubbles are Liquid Glass. macOS 26 only (`island::liquid_glass`).
     pub glass: bool,
@@ -754,6 +756,7 @@ impl Default for Config {
             mirror_notifications: false,
             eye_breaks: false,
             hourly_breaks: false,
+            hardware_refresh: 2.0,
             island_border: false,
             glass: false,
             island_scale: 100.0,
@@ -883,6 +886,7 @@ impl Config {
         self.island_y = self.island_y.clamp(0.0, 1000.0);
         self.tab_linger = self.tab_linger.clamp(0.0, 10.0);
         self.safe_zone = self.safe_zone.clamp(0.0, 60.0);
+        self.hardware_refresh = if self.hardware_refresh.is_finite() { self.hardware_refresh.clamp(0.5, 5.0) } else { 2.0 };
         self.island_scale = if self.island_scale.is_finite() { self.island_scale.clamp(80.0, 200.0) } else { 100.0 };
         for o in [&mut self.compact_opacity, &mut self.large_opacity] { *o = if o.is_finite() { o.clamp(10.0, 100.0) } else { 100.0 } }
         // A file from before `locations` has only the one city.
@@ -1356,6 +1360,9 @@ mod tests {
     #[test]
     fn old_files_fill_missing_fields_with_defaults() {
         let cfg: Config = serde_json::from_str(r#"{"standby": false}"#).unwrap();
+        assert_eq!(cfg.hardware_refresh, 2.0);
+        assert_eq!(Config { hardware_refresh: 0.0, ..cfg.clone() }.normalized().hardware_refresh, 0.5);
+        assert_eq!(Config { hardware_refresh: 10.0, ..cfg.clone() }.normalized().hardware_refresh, 5.0);
         assert!(!cfg.standby && cfg.battery_alerts && cfg.default_tab == Tab::Overview);
         assert!(serde_json::to_string(&Config::default()).unwrap().contains(r#""default_tab":2"#), "tabs save as their numbers");
     }
