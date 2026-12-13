@@ -744,7 +744,7 @@ fn microphone_fallback() -> bool {
 fn recorders(identify: bool) -> Option<Vec<Recorder>> {
     #[cfg(target_os = "linux")]
     {
-        let json = |what: &str| output("pactl", &["-f", "json", "list", what]);
+        let json = |what: &str| output("env", &["LC_ALL=C.UTF-8", "pactl", "-f", "json", "list", what]);
         json("source-outputs").zip(json("sources")).and_then(|(streams, sources)| pulse_recorders(&streams, &sources, std::process::id(), identify))
     }
     #[cfg(target_os = "macos")]
