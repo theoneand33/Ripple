@@ -207,10 +207,16 @@ mod tests {
         let mut s = island(Config { hidden_tabs: Vec::new(), discord_id: "1".into(), discord_secret: "s".into(), ..Config::default() });
         s.calls_set(Some(App::Discord), None, Instant::now());
         assert_eq!(super::live(&s).map(|l| l.key), Some("meeting"), "Discord's API knows of no call: the one found shows");
+        s.set_tab(Tab::Call);
         let member = crate::discord::Member { id: "1".into(), name: "Ada".into(), avatar: None, speaking: false, muted: false, deafened: false };
         s.discord_set(Ok(crate::discord::Voice { channel: Some(crate::discord::Channel { id: "c".into(), name: "General".into(), members: vec![member] }), mute: false, deaf: false }));
         assert_eq!(super::live(&s).map(|l| l.key), Some("call"), "Discord's own activity, once");
         assert!(super::current(&s).is_none() && !s.visible_tabs().contains(&Tab::Call));
+        assert_eq!(s.tab, Tab::Discord, "Discord takes over the open Call tab without waiting for a microphone poll");
+        let visible = s.visible_tabs();
+        let next = visible[visible.iter().position(|t| *t == s.tab).unwrap() + 1];
+        s.move_tab(1);
+        assert_eq!(s.tab, next, "navigation keeps working immediately after takeover");
         s.cfg.hidden_tabs.push(Tab::Discord);
         assert!(super::live(&s).is_none(), "hiding Discord also hides its call");
     }

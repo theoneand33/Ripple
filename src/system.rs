@@ -804,7 +804,7 @@ mod core_audio {
 }
 
 /// The apps whose streams record from a source, given `pactl -f json list source-outputs` and
-/// `pactl -f json list sources`: each by its binary, else the name it gives. A corked (paused)
+/// `pactl -f json list sources`: each by its binary, or its app name for a generic host. A corked (paused)
 /// stream, one reading a sink's monitor (a visualiser, a loopback carrying playback) and Ripple's
 /// own don't count. None when either isn't the JSON expected.
 #[cfg(any(target_os = "linux", test))]
@@ -823,8 +823,8 @@ fn pulse_recorders(streams: &str, sources: &str, own_pid: u32, identify: bool) -
         .map(|s| {
             if !identify { return Recorder::default() }
             let p = &s["properties"];
-            let app = p["application.process.binary"].as_str().or_else(|| p["application.name"].as_str()).unwrap_or_default();
-            (app.to_string(), s["source"].as_u64().map(|id| id.to_string()))
+            let app = crate::audio::pulse_identity(p).map(|(id, _)| id).unwrap_or_default();
+            (app, s["source"].as_u64().map(|id| id.to_string()))
         })
         .collect())
 }
@@ -2381,6 +2381,24 @@ mod tests {
         assert_eq!(identify(r#"[{"source":50,"properties":{"application.name":"Firefox"}}]"#), Some(vec![("Firefox".into(), Some("50".into()))]), "no binary: its name");
         assert_eq!(identify("[]"), Some(vec![]));
         assert_eq!(identify("Unknown option -f"), None, "old pactl falls back");
+    }
+
+    #[test]
+    fn hosted_recorders_use_the_apps_identity_for_call_detection() {
+        use crate::calls::{self, App};
+        let sources = r#"[{"index":50,"name":"alsa_input.usb-mic"}]"#;
+        for (binary, name, expected, app) in [
+            ("electron", "Slack", "Slack", App::Slack),
+            ("node", "teams-for-linux", "teams-for-linux", App::Teams),
+            ("firefox", "Slack", "firefox", App::Browser),
+        ] {
+            let streams = serde_json::json!([{"source":50,"properties":{
+                "application.process.binary":binary,"application.name":name
+            }}]).to_string();
+            let recording = pulse_recorders(&streams, sources, 1, true).unwrap();
+            assert_eq!(recording, vec![(expected.into(), Some("50".into()))]);
+            assert_eq!(calls::detect(&recording), Some((app, Some("50"))));
+        }
     }
 
     #[test]

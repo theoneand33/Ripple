@@ -81,6 +81,9 @@ pub fn mic_muted(id: &str, set: Option<bool>) -> Option<bool> { os::mic_muted(id
 // PulseAudio, and PipeWire through pipewire-pulse: both answer `pactl`.
 
 #[cfg(any(target_os = "linux", test))]
+pub(crate) use pulse::identity as pulse_identity;
+
+#[cfg(any(target_os = "linux", test))]
 mod pulse {
     use super::{App, Output};
     use serde_json::Value;
@@ -94,7 +97,7 @@ mod pulse {
     /// An app's id and the name to show. The binary is the same for all its streams, while some name
     /// theirs after a library (Discord has "WEBRTC VoiceEngine" and "Chromium"): a name that doesn't
     /// mention the binary isn't the app's.
-    fn identity(p: &Value) -> Option<(String, String)> {
+    pub(crate) fn identity(p: &Value) -> Option<(String, String)> {
         let binary = text(&p["application.process.binary"]).filter(|b| !HOSTS.iter().any(|h| b.starts_with(h)));
         let name = text(&p["application.name"]).or_else(|| text(&p["node.name"]));
         let Some(binary) = binary else { return name.or_else(|| text(&p["media.name"])).map(|n| (n.into(), n.into())) };
