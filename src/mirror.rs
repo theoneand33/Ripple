@@ -4,9 +4,8 @@
 //! Linux reads them off the session bus as a D-Bus monitor; Windows and macOS give unpackaged
 //! apps no way to read other apps' notifications, so there `watch` returns at once.
 //!
-//! A monitor only listens, and apps take `ActionInvoked` only from the notification server that
-//! owns `org.freedesktop.Notifications`, so a button works only where something other than that
-//! signal carries the press to the app:
+//! A monitor only listens. Apps can require signals to come from the real notification
+//! server, so use only the server's own methods or actions exported by the app:
 //! - GNotification (`org.gtk.Notifications`, which GNOME Shell serves): the shell itself
 //!   activates the app's own exported action (`org.freedesktop.Application.ActivateAction` at the
 //!   app's object path). Address the original sender, never a name supplied in the payload.
@@ -212,10 +211,10 @@ const PATH: &str = "/org/freedesktop/Notifications";
 
 #[cfg(target_os = "linux")]
 fn server(conn: &zbus::blocking::Connection) -> Option<(String, Daemon)> {
-    // Query before BecomeMonitor, after which the connection cannot send anything.
-    let reply = conn.call_method(Some(SERVER), PATH, Some(SERVER), "GetServerInformation", &()).ok()?;
+    // Don't start a daemon just because the user enabled mirroring.
+    let sender = name_owner(conn, SERVER)?;
+    let reply = conn.call_method(Some(sender.as_str()), PATH, Some(SERVER), "GetServerInformation", &()).ok()?;
     let (name, _, _, _) = reply.body().deserialize::<(String, String, String, String)>().ok()?;
-    let sender = reply.header().sender()?.to_string();
     let daemon = match name.as_str() {
         "mako" => Daemon::Mako,
         "Plasma" => {
@@ -227,6 +226,13 @@ fn server(conn: &zbus::blocking::Connection) -> Option<(String, Daemon)> {
         _ => return None,
     };
     Some((sender, daemon))
+}
+
+#[cfg(target_os = "linux")]
+fn name_owner(conn: &zbus::blocking::Connection, name: &str) -> Option<String> {
+    let reply = conn.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus",
+        Some("org.freedesktop.DBus"), "GetNameOwner", &(name,)).ok()?;
+    reply.body().deserialize::<String>().ok()
 }
 
 #[cfg(target_os = "linux")]
@@ -290,9 +296,7 @@ impl Stream {
             // The monitor cannot send. Pin the portal's app id to its current unique
             // owner so a restarted app cannot receive an old conversation's draft.
             let conn = zbus::blocking::Connection::session().ok()?;
-            let reply = conn.call_method(Some("org.freedesktop.DBus"), "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"), "GetNameOwner", &(app,)).ok()?;
-            reply.body().deserialize::<String>().ok()
+            name_owner(&conn, app)
         })
     }
 
@@ -350,19 +354,22 @@ impl Stream {
                 let portal = interface == PORTAL;
                 let key = if portal { Key::Portal(app.clone(), id) } else { Key::Gtk(sender.clone(), id) };
                 self.retire(&key);
+                let message = portal && text("category") == "im.received";
                 let mut buttons: Vec<_> = match fields.get("buttons").map(|v| plain(v)) {
-                    Some(zbus::zvariant::Value::Array(list)) => list.iter().filter_map(|v| gtk_button(v, portal && text("category") == "im.received")).collect(),
+                    Some(zbus::zvariant::Value::Array(list)) => list.iter().filter_map(|v| gtk_button(v, message)).collect(),
                     _ => Vec::new(),
                 };
                 let sender = if portal {
-                    // Other portal notifications can already be mirrored via Notify or GTK.
-                    if !buttons.iter().any(|b| b.reply) { return None }
+                    // Plasma handles these natively. Other backends can forward them
+                    // through Notify or GTK, where we already pick up ordinary buttons.
+                    let native = header.destination().is_some_and(|d| d.as_str() == "org.freedesktop.impl.portal.desktop.plasmanotify");
+                    if !native && !buttons.iter().any(|b| b.reply) { return None }
                     buttons.sort_by_key(|b| !b.reply);
                     // A single input must have exactly one recipient.
                     if buttons.get(1).is_some_and(|b| b.reply) { return None }
-                    owner(&app)?
-                } else { sender };
-                let actions = Actions::new(Route::App { sender, app: app.clone() }, buttons);
+                    if buttons.is_empty() { None } else { owner(&app) }
+                } else { Some(sender) };
+                let actions = sender.and_then(|sender| Actions::new(Route::App { sender, app: app.clone() }, buttons));
                 self.replace(key, actions.as_ref());
                 Some(Notice { summary: text("title"), body: text("body"), update: false, actions, app })
             }

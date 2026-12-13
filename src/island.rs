@@ -1528,6 +1528,9 @@ impl Island {
 
     /// Whether what a waiting reminder is about is still so.
     fn stands(&self, r: &Reminder) -> bool {
+        // A replacement can arrive while the first notification is still queued.
+        // Keep a code copyable even after the desktop popup times out.
+        if let Some(actions) = &r.actions && (!self.cfg.mirror_notifications || (!actions.current() && r.code.is_none())) { return false }
         match r.source {
             Source::Task => self.task_due(&r.id),
             Source::Event => self.event_due(&r.id),
@@ -1612,10 +1615,12 @@ impl Island {
 
     /// Retire the buttons immediately so a double click can't send the action twice.
     fn act(&mut self, i: usize, tx: &mut Tx) {
+        if !self.cfg.mirror_notifications { return }
         let Some(button) = self.shown_actions().get(i) else { return };
         if button.reply && self.reply.text.trim().is_empty() { return }
-        let response = button.reply.then(|| self.reply.text.clone());
-        self.reply = Default::default();
+        let send_text = button.reply;
+        let mut draft = std::mem::take(&mut self.reply);
+        let response = send_text.then(|| std::mem::take(&mut draft.text));
         let Some(actions) = self.reminder_actions.take() else { return };
         if let Some(me) = self.me.clone() {
             std::thread::spawn(move || if let Err(why) = crate::mirror::act(&actions, i, response.as_deref()) { me.update(move |s, tx| s.unsent(why, tx)) });
