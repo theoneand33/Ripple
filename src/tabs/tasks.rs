@@ -333,7 +333,7 @@ pub fn view(s: &Island) -> El {
         let mut line = row().key(format!("task-{key}")).w_full().px(12.0).py(8.0).gap(10.0).center_y()
             .radius(s.cfg.radius(16.0)).fill(super::card(fg))
             .transition(Transition::opacity().combined(Transition::scale(0.97)))
-            .child(checkbox(s, "done", &format!("Done: {}", task.title), s.tasks.ticked.is_some_and(|t| t.0 == key)).on_press_tx(move |s: &mut Island, tx| tick(s, key, tx)))
+            .child(checkbox(s, "done", &format!("Done: {}", task.title), s.tasks.ticked.is_some_and(|t| t.0 == key)).on_press(move |s: &mut Island, tx: &mut Tx| tick(s, key, tx)))
             .child(body);
         if editing { line = line.border(1.5, fg.alpha(0.6 * fg.a)) }
         if task.priority > 0 {
@@ -353,7 +353,7 @@ pub fn view(s: &Island) -> El {
         .child(col().key("task-scroll").w_full().grow(1.0).min_h(0.0).scrolls().child(list));
     if let Some(menu) = s.link_menu(FIELD) { tab = tab.child(crate::links::menu_view(s, FIELD, menu)) }
     tab
-        .child(input.child(button(s, "add-task", if editing { "Save" } else { "Add" }, true).on_press_tx(add_task)))
+        .child(input.child(button(s, "add-task", if editing { "Save" } else { "Add" }, true).on_press(add_task)))
         .child(controls(s))
 }
 

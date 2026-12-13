@@ -154,8 +154,8 @@ pub fn view(s: &Island) -> El {
         // Not while it is read: the text is copied when that ends, blurred since or not.
         actions = actions
             .child(tool(s, "markup-start", &icons::PENCIL, "Mark up screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).disabled(!idle).focusable(idle).opacity(if idle { 1.0 } else { 0.4 }).on_press(Island::markup_start))
-            .child(tool(s, "screenshot-copy", &icons::COPY, "Copy screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).on_press_tx(Island::screenshot_copy))
-            .child(tool(s, "screenshot-save", &icons::DOWNLOAD, "Save screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).on_press_tx(Island::screenshot_save));
+            .child(tool(s, "screenshot-copy", &icons::COPY, "Copy screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).on_press(Island::screenshot_copy))
+            .child(tool(s, "screenshot-save", &icons::DOWNLOAD, "Save screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).on_press(Island::screenshot_save));
     }
     let mut root = col().key("screen-text").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(12.0);
     if !s.screen_text.qr.is_empty() {
@@ -174,7 +174,7 @@ fn qr_card(s: &Island, i: usize, says: &str) -> El {
         .child(icon(&icons::QR_CODE, 18.0).color(fg.alpha(0.55 * fg.a)).a11y_hidden())
         .child(col().key("qr-scroll").grow(1.0).min_w(0.0).max_h(57.0).scrolls()
             .child(text(says).key("qr-says").font(s.cfg.font(14.0, 500.0).lh(19.0)).color(fg).w_full().wrap_anywhere()))
-        .child(pill(s, &format!("qr-copy-{i}"), "Copy").on_press_tx(move |s: &mut Island, tx| s.qr_copy(i, tx)));
+        .child(pill(s, &format!("qr-copy-{i}"), "Copy").on_press(move |s: &mut Island, tx: &mut Tx| s.qr_copy(i, tx)));
     if crate::qr::link(says).is_some() { card = card.child(pill(s, &format!("qr-open-{i}"), "Open").on_press(move |s: &mut Island| s.qr_open(i))) }
     card
 }
