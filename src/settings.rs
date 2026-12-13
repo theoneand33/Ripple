@@ -652,7 +652,7 @@ fn sections(tab: Tab) -> &'static [Section] {
         Tab::Stocks => &[Section::Sure],
         Tab::Discord => &[Section::Discord],
         Tab::Pomodoro => &[Section::Pomodoro],
-        Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Calculator | Tab::Habits | Tab::ScreenTime | Tab::Clocks | Tab::Colors | Tab::ScreenText | Tab::Teleprompter | Tab::Agents | Tab::Controls => &[],
+        Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Calculator | Tab::Habits | Tab::ScreenTime | Tab::Clocks | Tab::Colors | Tab::ScreenText | Tab::Teleprompter | Tab::Agents | Tab::Controls | Tab::Call => &[],
     }
 }
 
@@ -1089,6 +1089,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             sections.extend(profile_note(s, "Standby, hiding, closing and quiet hours are"));
             sections.push(section(s, "features", "Alerts and standby", vec![
                 toggle(s, k, "Low battery alerts", cfg.battery_alerts, |c| c.battery_alerts = !c.battery_alerts),
+                toggle(s, k, "Call and meeting controls", cfg.call_controls, |c| c.call_controls = !c.call_controls),
                 toggle(s, k, "VPN alerts", cfg.vpn_alerts, |c| c.vpn_alerts = !c.vpn_alerts),
                 stacked(s, "VPN lookup URL (ipinfo.io when empty or down)", TextInput::new(&s.vpn_lookup).width(None).label("VPN lookup URL").placeholder("https://ipinfo.io/json")
                     .binds(|s| &mut s.vpn_lookup, |c, v| c.vpn_lookup = v.into()).build(k)),

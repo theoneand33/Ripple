@@ -20,6 +20,7 @@ fn app_of(c: &Config) -> Option<App> {
 pub struct Discord {
     /// The user's voice, or why it can't show; None until the watcher first reports.
     pub voice: Option<Result<Voice, String>>,
+    pub since: Option<f64>,
     /// Loaded avatars by URL.
     avatars: HashMap<String, Image>,
     /// Avatars asked for, loaded or not: each is fetched once, failed ones included.
@@ -48,6 +49,11 @@ impl Island {
     }
 
     pub fn discord_set(&mut self, voice: Result<Voice, String>) {
+        let channel = voice.as_ref().ok().and_then(|v| v.channel.as_ref());
+        let previous = self.discord.voice.as_ref().and_then(|v| v.as_ref().ok()).and_then(|v| v.channel.as_ref());
+        if channel.map(|c| &c.id) != previous.map(|c| &c.id) {
+            self.discord.since = channel.map(|_| crate::date::wall());
+        }
         let urls: Vec<String> = voice.iter().flat_map(|v| &v.channel).flat_map(|c| &c.members)
             .filter_map(|m| m.avatar.clone()).filter(|u| self.discord.requested.insert(u.clone())).collect();
         self.discord.voice = Some(voice);
@@ -78,10 +84,14 @@ fn voice(s: &Island) -> Result<&Voice, &str> {
     }
 }
 
+pub fn in_call(s: &Island) -> bool {
+    s.discord.since.is_some() && !s.cfg.discord_id.trim().is_empty() && !s.cfg.discord_secret.trim().is_empty()
+}
+
 /// The call the user is in, as a live activity: who speaks, green; red while muted or deafened.
 /// Shown only with the Discord tab, which its bubble opens.
 pub fn live(s: &Island) -> Option<Live> {
-    if !s.visible_tabs().contains(&crate::config::Tab::Discord) { return None }
+    if !in_call(s) || s.cfg.hidden_tabs.contains(&crate::config::Tab::Discord) { return None }
     let Some(Ok(v)) = &s.discord.voice else { return None };
     let channel = v.channel.as_ref()?;
     let speaking = channel.members.iter().find(|m| m.speaking);
@@ -90,8 +100,14 @@ pub fn live(s: &Island) -> Option<Live> {
         else if speaking.is_some() { ("call-speaking", &icons::HEADPHONES, accent::green()) }
         else { ("call", &icons::HEADPHONES, accent::indigo()) };
     let state = if v.deaf { ", deafened" } else if v.mute { ", muted" } else { "" };
-    let spoken = format!("In {} on Discord{state}{}", channel.name, speaking.map_or(String::new(), |m| format!(", {} speaking", m.name)));
-    Some(Live { key, glyph, tint, label: clip(speaking.map_or(&channel.name, |m| &m.name), 12), spoken, progress: None })
+    let duration = elapsed(s);
+    let spoken = format!("{duration}In {} on Discord{state}{}", channel.name, speaking.map_or(String::new(), |m| format!(", {} speaking", m.name)));
+    let label = format!("{duration}{}", clip(speaking.map_or(&channel.name, |m| &m.name), if duration.is_empty() { 12 } else { 7 }));
+    Some(Live { key, glyph, tint, label, spoken, progress: None })
+}
+
+fn elapsed(s: &Island) -> String {
+    s.discord.since.filter(|_| s.cfg.call_controls).map_or_else(String::new, |since| format!("{} · ", crate::calls::duration(crate::date::wall() - since)))
 }
 
 /// A member's picture in a circle, ringed green while they speak.
@@ -154,7 +170,7 @@ pub fn view(s: &Island) -> El {
     };
     let title = v.channel.as_ref().map_or("Discord", |c| c.name.as_str());
     let mut header = row().key("discord-header").w_full().min_h(28.0).gap(8.0).center_y()
-        .child(text(title).font(s.cfg.font(17.0, 700.0)).color(fg).truncate().min_w(0.0))
+        .child(text(format!("{}{title}", elapsed(s))).font(s.cfg.font(17.0, 700.0).features("'tnum' 1")).color(fg).truncate().min_w(0.0))
         .child(text(&s.discord.status).key("discord-status").role("status").font(s.cfg.font(12.0, 400.0)).color(muted).grow(1.0).min_w(0.0).align(rune::Align::End).truncate())
         .child(mute(s, v, 28.0))
         .child(deafen(s, v, 28.0));

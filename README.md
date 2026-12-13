@@ -65,6 +65,24 @@ https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 
 You can reorder and hide tabs in Settings.
 
+### Calls and meetings
+
+Click the call timer or its bubble for controls. **Settings → Features → Call and meeting controls** is on by default. Turning it off keeps Discord's existing voice integration.
+
+| App | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Zoom | Mic | Mic | Mic |
+| Microsoft Teams | Mic | Mic | Mic in browser or teams-for-linux |
+| Slack huddles | Mic | Mic | Mic |
+| Google Meet and other browser meetings | Mic | Mic | Mic |
+| FaceTime | — | Mic | — |
+| Discord with voice integration | Mute, deafen, leave | Mute, deafen, leave | Mute, deafen, leave |
+| Discord without voice integration | Mic | Mic | Mic |
+
+**Mic** means mute or unmute the input in use. It affects every app using that mic and stays set after the call. The meeting's own mute button can show a different state. Ripple shows only the timer if it can't identify one input with a writable mute. Use the meeting app for camera controls and to hang up outside Discord. Teams [retired its desktop control API](https://mc.merill.net/message/MC1266901), and [Zoom's SDK can't control an existing desktop client](https://devforum.zoom.us/t/interfacing-with-the-zoom-desktop-app-macos-and-windows-through-the-sdk/42910).
+
+The timer starts when Ripple detects a known app using a mic through Windows audio sessions, Core Audio (macOS 14.2+) or `pactl` with JSON support (PulseAudio 16+ or PipeWire with PulseAudio compatibility). Web calls appear as **Browser**, including Teams on the web. A mic test or dictation can look like a call. An unrecognized helper or a call that releases the mic can go undetected. Detection runs locally without opening the mic or camera, recording audio, or reading window titles or meeting names.
+
 ### Alerts
 
 Ripple alerts you when a charger connects or the battery runs low, when a Bluetooth device connects, disconnects or runs low (20%, 10% and 5%), and when an app starts using your camera or microphone. On Windows, a Bluetooth LE mouse or keyboard stays connected while asleep, so switching one off shows no alert.

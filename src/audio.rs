@@ -75,6 +75,9 @@ pub fn set_muted(app: &str, muted: bool) {
 /// Makes an output the default. An app the user sent to another output stays there.
 pub fn set_output(id: &str) { os::set_output(id) }
 
+/// The recording device's OS mute, shared by all apps using it. Always read back after a change.
+pub fn mic_muted(id: &str, set: Option<bool>) -> Option<bool> { os::mic_muted(id, set) }
+
 // PulseAudio, and PipeWire through pipewire-pulse: both answer `pactl`.
 
 #[cfg(any(target_os = "linux", test))]
@@ -166,11 +169,20 @@ mod os {
 
     /// The server moves every stream along but those the user moved to a sink themselves.
     pub fn set_output(id: &str) { pactl(&["set-default-sink", id]); }
+
+    pub fn mic_muted(id: &str, set: Option<bool>) -> Option<bool> {
+        if let Some(muted) = set { pactl(&["set-source-mute", id, if muted { "1" } else { "0" }])?; }
+        match pactl(&["get-source-mute", id])?.trim() { "Mute: yes" => Some(true), "Mute: no" => Some(false), _ => None }
+    }
 }
+
+#[cfg(windows)]
+pub(crate) use os::id_of as endpoint_id;
 
 #[cfg(windows)]
 mod os {
     use windows::Win32::Foundation::{PROPERTYKEY, S_OK};
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, ERole, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eCommunications, eConsole, eMultimedia, eRender};
     use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, STGM_READ};
     use windows::core::{GUID, HRESULT, HSTRING, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, Result};
@@ -208,7 +220,7 @@ mod os {
         unsafe { let all = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?; (0..all.GetCount()?).map(|i| all.Item(i)).collect() }
     }
 
-    fn id_of(device: &IMMDevice) -> Result<String> {
+    pub(crate) fn id_of(device: &IMMDevice) -> Result<String> {
         // SAFETY: the id is a string COM allocated, read once and freed.
         unsafe { let id = device.GetId()?; let text = id.to_string(); CoTaskMemFree(Some(id.0 as *const _)); Ok(text?) }
     }
@@ -290,6 +302,15 @@ mod os {
 
     pub fn set_muted(app: &str, muted: bool) { each(app, |v| unsafe { v.SetMute(muted, std::ptr::null()) }) }
 
+    pub fn mic_muted(id: &str, set: Option<bool>) -> Option<bool> {
+        // SAFETY: COM interfaces stay on this thread; the ID came from the capture session's device.
+        with_com(|devices| unsafe {
+            let mic = devices.GetDevice(&HSTRING::from(id))?.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?;
+            if let Some(muted) = set { mic.SetMute(muted, std::ptr::null())? }
+            mic.GetMute()
+        }).ok().map(|m| m.as_bool())
+    }
+
     pub fn set_output(id: &str) {
         let _ = with_com(|devices| {
             // SAFETY: COM calls on interfaces COM handed back, with a string that outlives them.
@@ -319,6 +340,7 @@ mod os {
         fn AudioObjectGetPropertyDataSize(object: u32, address: *const Address, qualifier_size: u32, qualifier: *const c_void, size: *mut u32) -> i32;
         fn AudioObjectGetPropertyData(object: u32, address: *const Address, qualifier_size: u32, qualifier: *const c_void, size: *mut u32, data: *mut c_void) -> i32;
         fn AudioObjectSetPropertyData(object: u32, address: *const Address, qualifier_size: u32, qualifier: *const c_void, size: u32, data: *const c_void) -> i32;
+        fn AudioObjectIsPropertySettable(object: u32, address: *const Address, settable: *mut u8) -> i32;
     }
 
     /// kAudioObjectSystemObject.
@@ -367,6 +389,21 @@ mod os {
             let utf8: *const std::ffi::c_char = msg_send![&*name, UTF8String];
             (!utf8.is_null()).then(|| std::ffi::CStr::from_ptr(utf8).to_string_lossy().into_owned())
         })
+    }
+
+    /// kAudioDevicePropertyMute on the input side, when the device has one Ripple may set.
+    pub fn mic_muted(id: &str, set: Option<bool>) -> Option<bool> {
+        let device = id.parse().ok()?;
+        let mute = at(b"mute", b"inpt");
+        let mut settable = 0u8;
+        // SAFETY: a read into one byte, the size of a Boolean.
+        if unsafe { AudioObjectIsPropertySettable(device, &mute, &mut settable) } != 0 || settable == 0 { return None }
+        if let Some(muted) = set {
+            let value = u32::from(muted);
+            // SAFETY: a write of 4 bytes, the size the call is given.
+            unsafe { AudioObjectSetPropertyData(device, &mute, 0, std::ptr::null(), 4, (&raw const value).cast()); }
+        }
+        number(device, &mute).map(|m| m != 0)
     }
 
     pub fn set_output(id: &str) {

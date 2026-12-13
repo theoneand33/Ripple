@@ -138,7 +138,7 @@ pub enum Bubble {
     Phone,
     Pomodoro,
     Download,
-    /// A Discord voice call.
+    /// A call or meeting: Discord's, or one found from the app recording the microphone.
     Call,
     /// Coding agents working, or one waiting on the user.
     Agents,
@@ -153,8 +153,8 @@ pub enum Bubble {
 
 impl Bubble {
     /// The tab a press opens, when the activity has one.
-    fn tab(self) -> Option<Tab> {
-        match self { Bubble::Phone => Some(Tab::Shelf), Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(Tab::Discord), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
+    fn tab(self, s: &Island) -> Option<Tab> {
+        match self { Bubble::Phone => Some(Tab::Shelf), Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(if tabs::discord_live(s).is_some() { Tab::Discord } else { Tab::Call }), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
     }
 }
 
@@ -449,6 +449,7 @@ pub struct Island {
     pub clocks: tabs::Clocks,
     pub rain: tabs::RainMap,
     pub discord: tabs::Discord,
+    pub calls: tabs::Calls,
     pub screen_time: tabs::ScreenTime,
     /// Wakes the watcher of the app in front, which sleeps while nothing needs it.
     front_kick: Option<std::sync::mpsc::Sender<()>>,
@@ -609,6 +610,7 @@ impl Island {
             clocks: tabs::Clocks::default(),
             rain: tabs::RainMap::default(),
             discord: tabs::Discord::default(),
+            calls: tabs::Calls::default(),
             screen_time: tabs::ScreenTime::new(store.dir().as_deref()),
             front_kick: None,
             controls: tabs::Controls::default(),
@@ -746,7 +748,7 @@ impl Island {
         phone.into_iter().chain([
             (self.pomodoro.active(), Bubble::Pomodoro),
             (self.download.is_some(), Bubble::Download),
-            (tabs::discord_live(self).is_some(), Bubble::Call),
+            (tabs::call_live(self).is_some(), Bubble::Call),
             (tabs::agents_live(self).is_some(), Bubble::Agents),
             (self.offline, Bubble::Offline),
         ].into_iter()
@@ -761,7 +763,7 @@ impl Island {
             Bubble::Phone => tabs::phone_live(self).map(|l| l.label),
             Bubble::Pomodoro => Some(self.pomodoro.live_label()),
             Bubble::Download => self.download.map(|d| d.label()),
-            Bubble::Call => tabs::discord_live(self).map(|l| l.label),
+            Bubble::Call => tabs::call_live(self).map(|l| l.label),
             Bubble::Agents => tabs::agents_live(self).map(|l| l.label),
             Bubble::Offline => Some("Offline".into()),
             Bubble::Plugin(i) => tabs::plugin_live(self, *i).map(|l| l.label),
@@ -1114,7 +1116,7 @@ impl Island {
         tx.blur();
         self.set_mode(Mode::Large);
         if let Bubble::Plugin(i) = kind { self.plugins.open = i }
-        if let Some(tab) = kind.tab().filter(|t| self.visible_tabs().contains(t)) {
+        if let Some(tab) = kind.tab(self).filter(|t| self.visible_tabs().contains(t)) {
             self.set_tab(tab);
         }
         // The bubble is gone in Large, so its hover is too; the Island closes unless the pointer reaches it.
@@ -1151,7 +1153,9 @@ impl Island {
     pub fn toggle(&mut self, tx: &mut Tx) {
         tx.blur();
         let closing = self.mode == Mode::Large;
+        let call = !closing && self.alert().is_none() && !self.shows_track() && self.activities().first() == Some(&Bubble::Call);
         self.set_mode(if closing { Mode::Quick } else { Mode::Large });
+        if call && let Some(tab) = Bubble::Call.tab(self) { self.set_tab(tab) }
         if closing { self.give_focus_back() }
     }
 
@@ -2041,8 +2045,13 @@ impl Island {
         every(10000, move || { let b = crate::bluetooth::connected(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_bluetooth(b, tx))); });
         let h = me.clone();
         every(3000, move || { let c = system::camera_in_use(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(Some(c), None, tx))); });
-        let h = me.clone();
-        every(3000, move || { let m = system::microphone_in_use(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(None, Some(m), tx))); });
+        let (h, store) = (me.clone(), self.store.clone());
+        every(3000, move || {
+            let (m, recording) = system::microphone(store.get().call_controls);
+            let (call, input) = crate::calls::detect(&recording).unzip();
+            let muted = input.flatten().and_then(|id| Some((id.to_owned(), crate::audio::mic_muted(id, None)?)));
+            h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(None, Some(m), tx) | s.calls_set(call, muted, crate::date::wall())));
+        });
         let h = me.clone();
         std::thread::spawn(move || system::watch_drags(|active| h.update(move |s, _| s.desktop_drag(active))));
         let h = me.clone();
@@ -2340,7 +2349,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Phone => ("bubble-phone".into(), tabs::phone_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Pomodoro => ("bubble-pomodoro".to_string(), tabs::pomodoro_bubble(&s.pomodoro, h * 0.6)),
         Bubble::Download => ("bubble-download".into(), s.download.map_or_else(el, |d| download_ring(s, d, h * 0.6))),
-        Bubble::Call => ("bubble-call".into(), tabs::discord_live(s).map_or_else(el, |l| l.bubble(h))),
+        Bubble::Call => ("bubble-call".into(), tabs::call_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Agents => ("bubble-agents".into(), tabs::agents_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Offline => ("bubble-offline".into(), icon(&icons::WIFI_OFF, h * 0.45).color(accent::red())),
         Bubble::Plugin(i) => (format!("bubble-plugin-{i}"), tabs::plugin_live(s, i).map_or_else(el, |l| l.bubble(h))),
@@ -2352,7 +2361,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Phone => "Phone transfer open: open the Shelf".into(),
         Bubble::Pomodoro => "Pomodoro: open its tab".to_string(),
         Bubble::Download => "Downloading: open Ripple".into(),
-        Bubble::Call => "Discord call: open its tab".into(),
+        Bubble::Call => tabs::call_live(s).map_or_else(|| "Call".into(), |l| format!("{}: open its tab", l.spoken)),
         Bubble::Agents => "Coding agents: open their tab".into(),
         Bubble::Offline => "Offline: open Controls".into(),
         Bubble::Plugin(i) => format!("{}: open its plugin", s.plugins.list.get(i).map_or("Plugin", |p| p.name.as_str())),
@@ -2462,7 +2471,7 @@ fn glance(s: &Island, fg: Color) -> El {
             Bubble::Download => s.download.map_or_else(el, |d| row().key("download").gap(6.0).center_y()
                 .child(download_ring(s, d, 18.0))
                 .child(text(d.label()).font(style.features("'tnum' 1")).color(download_color(s)).a11y_hidden())),
-            Bubble::Call => tabs::discord_live(s).map_or_else(el, |l| l.view(style)),
+            Bubble::Call => tabs::call_live(s).map_or_else(el, |l| l.view(style.features("'tnum' 1"))),
             Bubble::Agents => tabs::agents_live(s).map_or_else(el, |l| l.view(style)),
             Bubble::Offline => row().key("offline").gap(6.0).center_y()
                 .child(icon(&icons::WIFI_OFF, 16.0).color(accent::red()))
@@ -3585,6 +3594,18 @@ mod tests {
     }
 
     #[test]
+    fn pressing_the_call_timer_opens_its_controls() {
+        let mut s = island(Config { hide_inactive: true, ..Config::default() });
+        s.calls_set(Some(crate::calls::App::Zoom), None, crate::date::wall());
+        assert!(!s.hidden());
+        assert_eq!(s.activities(), [Bubble::Call]);
+        s.toggle(&mut Tx::default());
+        assert_eq!((s.mode, s.tab), (Mode::Large, Tab::Call));
+        s.calls_set(None, None, crate::date::wall());
+        assert!(s.activities().is_empty());
+    }
+
+    #[test]
     fn a_discord_call_and_working_agents_are_live_activities() {
         let mut s = island(Config { hide_inactive: true, discord_id: "1".into(), discord_secret: "s".into(), ..Config::default() });
         let mut tx = Tx::default();
@@ -3593,9 +3614,11 @@ mod tests {
         let call = |speaking, mute| Ok(crate::discord::Voice { channel: Some(crate::discord::Channel { id: "c".into(), name: "General".into(), members: vec![member(speaking)] }), mute, deaf: false });
         s.discord_set(call(false, false));
         assert!(!s.hidden(), "a call shows even when the Island hides");
-        assert_eq!(s.live().as_deref(), Some("General"));
+        assert!(s.live().unwrap().ends_with(" · General"));
+        let since = s.discord.since;
         s.discord_set(call(true, false));
-        assert_eq!(s.live().as_deref(), Some("Ada"), "the speaker shows");
+        assert!(s.live().unwrap().ends_with(" · Ada"), "the speaker shows");
+        assert_eq!(s.discord.since, since);
         assert_eq!(tabs::discord_live(&s).map(|l| l.key), Some("call-speaking"));
         s.discord_set(call(true, true));
         assert_eq!(tabs::discord_live(&s).map(|l| l.key), Some("call-muted"));
@@ -3736,6 +3759,7 @@ mod tests {
         let t3 = crate::config::T3Device { name: "t".into(), url: "u".into(), token: "t".into(), detected: false };
         let mut s = island(Config { hidden_tabs: Vec::new(), t3_devices: vec![t3], discord_id: "1".into(), discord_secret: "s".into(), ..Config::default() });
         s.mode = Mode::Large;
+        s.calls_set(Some(crate::calls::App::Zoom), None, crate::date::wall());
         assert_eq!(s.visible_tabs().len(), Tab::ALL.len());
         let [x, _, w, _] = s.dock_rect().unwrap();
         assert!(x >= 4.0 && x + w <= s.placement.canvas_w - 4.0, "dock spans {x}..{}", x + w);
