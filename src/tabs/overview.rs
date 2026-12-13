@@ -832,7 +832,7 @@ fn media(s: &Island, w: f32, h: f32) -> El {
         .transition(Transition::blur_replace())
         .child(head);
     if let Some((position, length)) = track.progress.filter(|_| roomy) {
-        let clock = |t: u32| format!("{}:{:02}", t / 60, t % 60);
+        let clock = |t: u32| super::pomodoro::clock_label(f64::from(t));
         let time = |t: String| text(t).font(s.cfg.font(12.0, 600.0).features("'tnum' 1")).color(muted);
         body = body.child(row().key("track-progress").role("progressbar").label(format!("{} of {}", clock(position), clock(length))).w_full().gap(10.0).center_y()
             .child(time(clock(position)).a11y_hidden())
@@ -855,6 +855,17 @@ mod tests {
     use super::*;
 
     fn tile(w: u8, h: u8) -> Tile { Tile { widget: Widget::Clock, w, h } }
+
+    #[test]
+    fn track_progress_shows_hours_for_long_tracks() {
+        use crate::{config::{Config, Store}, system::Track};
+        let mut s = Island::new(Store::memory(Config::default()), Vec::new());
+        s.set_track(Some(Track { playing: true, progress: Some((3599, 4512)), ..Default::default() }), &mut Tx::default());
+        let mut rt = rune::Runtime::new(s, |s, _| media(s, WIDTH, span(3, CELL.1)), crate::island::CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(1.0 / 60.0);
+        let progress = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("track-progress")).unwrap();
+        assert_eq!(progress.label.as_deref(), Some("59:59 of 1:15:12"));
+    }
 
     #[test]
     fn widgets_size_to_their_tile() {

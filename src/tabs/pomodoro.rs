@@ -370,6 +370,13 @@ mod tests {
     fn pomodoro(focus: u32, rest: u32) -> Pomodoro { Pomodoro::new(Lengths::of(&Config { pomodoro_focus: focus, pomodoro_break: rest, ..Config::default() })) }
 
     #[test]
+    fn clock_labels_show_hours_only_past_an_hour() {
+        assert_eq!(clock_label(4512.0), "1:15:12");
+        assert_eq!(clock_label(3600.0), "1:00:00");
+        assert_eq!((clock_label(3599.0), clock_label(245.0), clock_label(0.0)), ("59:59".into(), "4:05".into(), "0:00".into()));
+    }
+
+    #[test]
     fn new_lengths_wait_for_a_phase_under_way() {
         let lengths = |focus, rest| pomodoro(focus, rest).lengths;
         let mut p = Pomodoro::new(Lengths::of(&Config::default()));
