@@ -13,6 +13,7 @@ use crate::icons;
 use crate::hotkeys::{self, Hotkey};
 use crate::island::{self, Host};
 use crate::platform::Screen;
+use crate::system::{self, AudioAccess};
 use crate::tabs;
 
 /// A sidebar entry: the app-wide pages, then one per tab that has settings.
@@ -130,6 +131,8 @@ pub struct Settings {
     found: RefCell<Option<Vec<(String, El)>>>,
     /// How the last export or import went.
     transfer: Option<String>,
+    /// Whether the visualizer may hear the output, where the OS asks (`system::output_level_access`).
+    pub audio_access: Option<AudioAccess>,
 }
 
 impl Settings {
@@ -181,6 +184,7 @@ impl Settings {
             query: edit(""),
             found: RefCell::new(None),
             transfer: None,
+            audio_access: system::output_level_access(),
             screens: screens.iter().map(|s| s.name.clone()).collect(),
             open: None,
             dragging: None,
@@ -206,6 +210,7 @@ impl Settings {
     /// Shows the saved settings, the Island's own changes too (the sun's theme, a found device).
     pub fn refresh(&mut self) {
         self.cfg = self.store.get();
+        self.audio_access = system::output_level_access();
         // A theme rewrites both colours, and a profile the image too; the fields show what it set unless one is being typed in.
         for (edit, value) in [(&mut self.bg_color, &self.cfg.bg_color), (&mut self.text_color, &self.cfg.text_color), (&mut self.bg_image, &self.cfg.bg_image)] {
             if !edit.focused && edit.text != *value { edit.replace_text(value) }
@@ -701,9 +706,21 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                 slider(s, "pomodoro-long-break", "Long break minutes", (0.0, 60.0, 1.0), |c| c.pomodoro_long_break as f32, |c, v| c.pomodoro_long_break = v as u32)).key("pomodoro-long-break-row"),
             toggle(s, k, "Sound when a phase or timer ends", cfg.timer_sound, |c| c.timer_sound = !c.timer_sound),
         ]),
-        Section::Music => section(s, "music", "Music", vec![
-            toggle(s, k, "Synced lyrics (from LRCLIB)", cfg.lyrics, |c| c.lyrics = !c.lyrics),
-        ]),
+        Section::Music => {
+            let mut rows = vec![toggle(s, k, "Synced lyrics (from LRCLIB)", cfg.lyrics, |c| c.lyrics = !c.lyrics)];
+            let label = "Visualizer follows the sound";
+            let note = |t: &str| text(t).font(cfg.font(13.0, 400.0)).color(fg.alpha(0.6));
+            match s.audio_access {
+                None => {}
+                Some(AudioAccess::Allowed) => rows.push(setting(s, label, note("Allowed"))),
+                Some(AudioAccess::Unasked) => rows.push(setting(s, label, note("Asked when music plays"))),
+                Some(AudioAccess::Denied) => rows.extend([
+                    setting(s, label, Button::new("Open System Settings").on_press(|_: &mut Settings| system::open_output_level_settings()).build(k).label("Allow system audio recording")),
+                    text("Turn Ripple on under System Audio Recording Only; the bars follow the sound from the next song. Ripple only measures how loud the output is, and records nothing.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
+                ]),
+            }
+            section(s, "music", "Music", rows)
+        }
         Section::Contributions => section(s, "contributions", "Contribution graphs", vec![
             setting(s, "GitHub user", TextInput::new(&s.github_user).label("GitHub user").placeholder("octocat").width(Some(200.0))
                 .binds(|s| &mut s.github_user, |c, v| c.github_user = v.trim().into()).build(k)),
