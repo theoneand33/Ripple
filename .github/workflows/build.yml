@@ -55,6 +55,9 @@ jobs:
         shell: bash
 
       - uses: Swatinem/rust-cache@v2
+        env:
+          # Compress new main caches more tightly without dropping debug or release dependencies.
+          ZSTD_CLEVEL: '6'
         with:
           key: ${{ matrix.target }}
           # PR caches only serve re-runs of that PR; saving them costs 12-60s per job.
@@ -189,33 +192,6 @@ jobs:
           if ($p.HasExited) { throw "Ripple exited with code $($p.ExitCode)" }
           Stop-Process $p
 
-      # Install, start from the Start menu, update while it runs, then uninstall while it runs.
-      - name: Smoke run (Windows setup)
-        if: matrix.platform == 'windows'
-        shell: pwsh
-        run: |
-          $setup = (Get-Item out/Ripple-*-Setup-*.exe).FullName
-          $app = "$env:LOCALAPPDATA\Programs\Ripple"
-          $shortcut = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Ripple.lnk"
-          function Invoke-Silently($exe) {
-            $p = Start-Process $exe '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER' -PassThru
-            if (-not $p.WaitForExit(120000)) { throw "$exe did not finish" }
-            if ($p.ExitCode -ne 0) { throw "$exe exited with code $($p.ExitCode)" }
-          }
-          function Start-FromMenu {
-            Start-Process $shortcut
-            Start-Sleep 5
-            if (-not (Get-Process ripple -ErrorAction SilentlyContinue | Where-Object Path -eq "$app\ripple.exe")) { throw "The Start menu shortcut did not start Ripple" }
-          }
-          Invoke-Silently $setup
-          Start-FromMenu
-          Invoke-Silently $setup
-          Start-FromMenu
-          Invoke-Silently "$app\unins000.exe"
-          # The uninstaller finishes from a copy of itself, so its files can outlast it briefly.
-          for ($i = 0; $i -lt 30 -and ((Test-Path $app) -or (Test-Path $shortcut)); $i++) { Start-Sleep 1 }
-          if ((Test-Path $app) -or (Test-Path $shortcut)) { throw "Uninstalling left files behind" }
-
       - name: Smoke run (Linux)
         if: matrix.platform == 'linux'
         run: |
@@ -246,4 +222,53 @@ jobs:
         with:
           name: smoke-${{ matrix.os-label }}
           path: out/smoke-*
+          if-no-files-found: ignore
+
+      # A second Windows cache during a dependency update can evict Linux.
+      # Cargo needs the libraries again, but not the MSVC linker side files.
+      - name: Trim Windows build cache
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem target -File -Recurse -Include *.pdb,*.ilk)
+          $bytes = [long]($files | Measure-Object Length -Sum).Sum
+          Write-Host "Excluding $bytes bytes of linker output from the cache"
+          $files | Remove-Item -Force
+
+  # GitHub has lost contact with the runner during setup. Use a fresh runner
+  # and separate steps so a disconnect identifies the phase and only setup needs a rerun.
+  windows-setup:
+    name: Smoke run (Windows setup)
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+          sparse-checkout: .github
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: Ripple-Windows-v*
+          merge-multiple: true
+          path: out
+
+      - name: Install and launch from the Start menu
+        run: ./.github/windows-setup.ps1 install
+
+      - name: Update while running and launch again
+        run: ./.github/windows-setup.ps1 update
+
+      - name: Uninstall while running
+        run: ./.github/windows-setup.ps1 uninstall
+
+      - name: Upload setup logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-Windows-setup
+          path: out/smoke-*.log
           if-no-files-found: ignore
