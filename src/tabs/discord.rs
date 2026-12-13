@@ -20,7 +20,7 @@ fn app_of(c: &Config) -> Option<App> {
 pub struct Discord {
     /// The user's voice, or why it can't show; None until the watcher first reports.
     pub voice: Option<Result<Voice, String>>,
-    pub since: Option<f64>,
+    pub since: Option<std::time::Instant>,
     /// Loaded avatars by URL.
     avatars: HashMap<String, Image>,
     /// Avatars asked for, loaded or not: each is fetched once, failed ones included.
@@ -52,7 +52,7 @@ impl Island {
         let channel = voice.as_ref().ok().and_then(|v| v.channel.as_ref());
         let previous = self.discord.voice.as_ref().and_then(|v| v.as_ref().ok()).and_then(|v| v.channel.as_ref());
         if channel.map(|c| &c.id) != previous.map(|c| &c.id) {
-            self.discord.since = channel.map(|_| crate::date::wall());
+            self.discord.since = channel.map(|_| std::time::Instant::now());
         }
         let urls: Vec<String> = voice.iter().flat_map(|v| &v.channel).flat_map(|c| &c.members)
             .filter_map(|m| m.avatar.clone()).filter(|u| self.discord.requested.insert(u.clone())).collect();
@@ -107,7 +107,7 @@ pub fn live(s: &Island) -> Option<Live> {
 }
 
 fn elapsed(s: &Island) -> String {
-    s.discord.since.filter(|_| s.cfg.call_controls).map_or_else(String::new, |since| format!("{} · ", crate::calls::duration(crate::date::wall() - since)))
+    s.discord.since.filter(|_| s.cfg.call_controls).map_or_else(String::new, |since| format!("{} · ", crate::calls::duration(since.elapsed().as_secs_f64())))
 }
 
 /// A member's picture in a circle, ringed green while they speak.

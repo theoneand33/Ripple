@@ -1161,7 +1161,7 @@ fn main() {
 fn meeting_scene(s: &mut Island, muted: Option<bool>) {
     s.cfg.call_controls = true;
     s.cfg.hidden_tabs.retain(|t| *t != Tab::Call);
-    s.calls_set(Some(calls::App::Zoom), muted.map(|m| ("demo".into(), m)), date::wall() - 754.0);
+    s.calls_set(Some(calls::App::Zoom), muted.map(|m| ("demo".into(), m)), std::time::Instant::now() - std::time::Duration::from_secs(754));
 }
 
 /// A Discord call for the scenes: four in General, one speaking, one muted and deafened.

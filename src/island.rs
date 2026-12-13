@@ -2047,10 +2047,11 @@ impl Island {
         every(3000, move || { let c = system::camera_in_use(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(Some(c), None, tx))); });
         let (h, store) = (me.clone(), self.store.clone());
         every(3000, move || {
+            let sampled = std::time::Instant::now();
             let (m, recording) = system::microphone(store.get().call_controls);
             let (call, input) = crate::calls::detect(&recording).unzip();
             let muted = input.flatten().and_then(|id| Some((id.to_owned(), crate::audio::mic_muted(id, None)?)));
-            h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(None, Some(m), tx) | s.calls_set(call, muted, crate::date::wall())));
+            h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(None, Some(m), tx) | s.calls_set(call, muted, sampled)));
         });
         let h = me.clone();
         std::thread::spawn(move || system::watch_drags(|active| h.update(move |s, _| s.desktop_drag(active))));
@@ -3596,12 +3597,12 @@ mod tests {
     #[test]
     fn pressing_the_call_timer_opens_its_controls() {
         let mut s = island(Config { hide_inactive: true, ..Config::default() });
-        s.calls_set(Some(crate::calls::App::Zoom), None, crate::date::wall());
+        s.calls_set(Some(crate::calls::App::Zoom), None, std::time::Instant::now());
         assert!(!s.hidden());
         assert_eq!(s.activities(), [Bubble::Call]);
         s.toggle(&mut Tx::default());
         assert_eq!((s.mode, s.tab), (Mode::Large, Tab::Call));
-        s.calls_set(None, None, crate::date::wall());
+        s.calls_set(None, None, std::time::Instant::now());
         assert!(s.activities().is_empty());
     }
 
@@ -3759,7 +3760,7 @@ mod tests {
         let t3 = crate::config::T3Device { name: "t".into(), url: "u".into(), token: "t".into(), detected: false };
         let mut s = island(Config { hidden_tabs: Vec::new(), t3_devices: vec![t3], discord_id: "1".into(), discord_secret: "s".into(), ..Config::default() });
         s.mode = Mode::Large;
-        s.calls_set(Some(crate::calls::App::Zoom), None, crate::date::wall());
+        s.calls_set(Some(crate::calls::App::Zoom), None, std::time::Instant::now());
         assert_eq!(s.visible_tabs().len(), Tab::ALL.len());
         let [x, _, w, _] = s.dock_rect().unwrap();
         assert!(x >= 4.0 && x + w <= s.placement.canvas_w - 4.0, "dock spans {x}..{}", x + w);

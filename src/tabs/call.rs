@@ -1,6 +1,8 @@
 //! A call or meeting: its length as a live activity, and here the controls that work for its app.
 //! Discord's own calls, which its API reports, keep their live activity and the Discord tab.
 
+use std::time::Instant;
+
 use rune::{El, col, el, icon, row, text};
 
 use super::{Live, accent, discord, empty};
@@ -10,16 +12,37 @@ use crate::island::Island;
 
 #[derive(Default)]
 pub struct Calls {
-    /// The call app recording the microphone, and since when (wall-clock seconds).
-    pub detected: Option<(App, f64)>,
+    /// The call app recording the microphone, and since when (monotonic time).
+    pub detected: Option<(App, Instant)>,
     /// The input actually in use and its OS mute. Never unmute automatically on loss of detection.
     mic: Option<(String, bool)>,
+    mute_pending: bool,
+    /// Polls started before a mute finished can contain the old state.
+    mute_finished: Option<Instant>,
+}
+
+impl Calls {
+    fn begin_mute(&mut self) -> Option<(String, bool)> {
+        if self.mute_pending { return None }
+        let mic = self.mic.clone()?;
+        self.mute_pending = true;
+        Some(mic)
+    }
+
+    fn finish_mute(&mut self, read: Option<bool>, finished: Instant) {
+        self.mute_pending = false;
+        self.mute_finished = Some(finished);
+        self.mic = self.mic.take().and_then(|(id, _)| read.map(|muted| (id, muted)));
+    }
 }
 
 impl Island {
     /// A poll's finding: the call app recording the microphone (None for none), and the
-    /// microphone's mute. A call goes on while the same app records; its length counts from `now`.
-    pub fn calls_set(&mut self, app: Option<App>, mic: Option<(String, bool)>, now: f64) -> bool {
+    /// microphone's mute. `now` is captured before querying the OS, so older polls cannot
+    /// overwrite a completed mute. A call goes on while the same app records.
+    pub fn calls_set(&mut self, app: Option<App>, mic: Option<(String, bool)>, now: Instant) -> bool {
+        // Keep the call and input together until the command has read back its result.
+        if self.calls.mute_pending || self.calls.mute_finished.is_some_and(|finished| now <= finished) { return false }
         let before = self.calls.detected;
         self.calls.detected = app.map(|app| match self.calls.detected {
             Some((was, since)) if was == app => (app, since),
@@ -32,26 +55,23 @@ impl Island {
     /// Mutes or unmutes the microphone for every app, then reads back what the OS made of it.
     fn call_mute(&mut self) {
         let Some(call) = current(self) else { return };
-        let Some((id, muted)) = self.calls.mic.clone() else { return };
         let Some(me) = self.me.clone() else { return };
+        let Some((id, muted)) = self.calls.begin_mute() else { return };
         me.spawn(move || {
-            let read = calls::set_muted(call.0, &id, !muted);
-            (id, read)
-        }, move |s, (id, read)| {
-            if current(s) == Some(call) && s.calls.mic.as_ref().is_some_and(|m| m.0 == id) {
-                s.calls.mic = read.map(|on| (id, on));
-            }
+            calls::set_muted(call.0, &id, !muted)
+        }, move |s, read| {
+            s.calls.finish_mute(read, Instant::now());
         });
     }
 }
 
 /// The call this tab shows: the one found, unless it is Discord's and Discord's API shows it.
-pub fn current(s: &Island) -> Option<(App, f64)> {
+pub fn current(s: &Island) -> Option<(App, Instant)> {
     if !s.cfg.call_controls { return None }
     s.calls.detected.filter(|(app, _)| *app != App::Discord || !discord::in_call(s))
 }
 
-fn length(since: f64) -> String { calls::duration(crate::date::wall() - since) }
+fn length(since: Instant) -> String { calls::duration(since.elapsed().as_secs_f64()) }
 
 /// The call as a live activity: Discord's, else the one found, with its length; red while muted.
 pub fn live(s: &Island) -> Option<Live> {
@@ -104,6 +124,7 @@ pub fn view(s: &Island) -> El {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
     use crate::calls::App;
     use crate::config::{Config, Store, Tab};
     use crate::island::Island;
@@ -114,31 +135,60 @@ mod tests {
     fn a_found_call_keeps_its_start_while_its_app_records_and_shows_its_tab() {
         let mut s = island(Config { hidden_tabs: Vec::new(), ..Config::default() });
         assert!(!s.visible_tabs().contains(&Tab::Call), "no call, no tab");
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
         let mic = |on| Some(("42".into(), on));
-        assert!(s.calls_set(Some(App::Zoom), mic(false), 100.0));
-        assert!(!s.calls_set(Some(App::Zoom), mic(false), 103.0), "the same call");
-        assert_eq!(super::current(&s), Some((App::Zoom, 100.0)));
+        assert!(s.calls_set(Some(App::Zoom), mic(false), at(0)));
+        assert!(!s.calls_set(Some(App::Zoom), mic(false), at(3)), "the same call");
+        assert_eq!(super::current(&s), Some((App::Zoom, at(0))));
         assert!(s.visible_tabs().contains(&Tab::Call));
         assert_eq!(super::live(&s).map(|l| l.key), Some("meeting"));
-        s.calls_set(Some(App::Zoom), mic(true), 106.0);
+        s.calls_set(Some(App::Zoom), mic(true), at(6));
         assert_eq!(super::live(&s).map(|l| l.key), Some("meeting-muted"));
-        s.calls_set(Some(App::Browser), None, 109.0);
-        assert_eq!((super::current(&s), s.calls.mic.as_ref()), (Some((App::Browser, 109.0)), None), "another app: another call, and no mute where none is offered");
-        s.calls_set(None, None, 112.0);
+        s.calls_set(Some(App::Browser), None, at(9));
+        assert_eq!((super::current(&s), s.calls.mic.as_ref()), (Some((App::Browser, at(9))), None), "another app: another call, and no mute where none is offered");
+        s.calls_set(None, None, at(12));
         assert!(super::current(&s).is_none() && super::live(&s).is_none() && !s.visible_tabs().contains(&Tab::Call));
+    }
+
+    #[test]
+    fn mute_serializes_commands_and_rejects_stale_polls() {
+        let mut s = island(Config::default());
+        let start = Instant::now();
+        let mic = |muted| Some(("42".into(), muted));
+        s.calls_set(Some(App::Zoom), mic(false), start);
+        assert_eq!(s.calls.begin_mute(), mic(false));
+        assert_eq!(s.calls.begin_mute(), None, "only one command can run");
+        assert!(!s.calls_set(None, None, start + Duration::from_secs(1)));
+        let finished = start + Duration::from_secs(2);
+        s.calls.finish_mute(Some(true), finished);
+        assert!(!s.calls_set(Some(App::Zoom), mic(false), start));
+        assert!(!s.calls_set(Some(App::Zoom), mic(false), start + Duration::from_secs(1)), "a poll begun during the command is also stale");
+        assert_eq!(s.calls.mic, mic(true), "an old read cannot undo the command result");
+        assert_eq!(s.calls.begin_mute(), mic(true), "the next command uses the readback");
+        s.calls.finish_mute(None, finished);
+        assert!(s.calls.mic.is_none(), "a failed command leaves mute unknown");
+        assert!(s.calls_set(Some(App::Zoom), mic(true), finished + Duration::from_secs(1)));
+        assert!(s.calls_set(None, None, finished + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn call_length_uses_monotonic_elapsed_time() {
+        let since = Instant::now() - Duration::from_secs(3723);
+        assert_eq!(super::length(since), "1:02:03");
     }
 
     #[test]
     fn the_setting_turns_found_calls_off() {
         let mut s = island(Config { call_controls: false, ..Config::default() });
-        s.calls_set(Some(App::Teams), None, 1.0);
+        s.calls_set(Some(App::Teams), None, Instant::now());
         assert!(super::live(&s).is_none());
     }
 
     #[test]
     fn discords_own_call_wins_over_finding_discord_recording() {
         let mut s = island(Config { hidden_tabs: Vec::new(), discord_id: "1".into(), discord_secret: "s".into(), ..Config::default() });
-        s.calls_set(Some(App::Discord), None, 1.0);
+        s.calls_set(Some(App::Discord), None, Instant::now());
         assert_eq!(super::live(&s).map(|l| l.key), Some("meeting"), "Discord's API knows of no call: the one found shows");
         let member = crate::discord::Member { id: "1".into(), name: "Ada".into(), avatar: None, speaking: false, muted: false, deafened: false };
         s.discord_set(Ok(crate::discord::Voice { channel: Some(crate::discord::Channel { id: "c".into(), name: "General".into(), members: vec![member] }), mute: false, deaf: false }));
