@@ -698,16 +698,15 @@ mod os {
 
         /// Reads presentation completions for `period`, then the rate.
         pub fn sample(&mut self, period: Duration) -> Option<Rate> {
-            let (d, (id, window)) = (self.display.as_ref()?, self.subscription?);
+            self.subscription?;
             let end = Instant::now() + period;
             loop {
-                while let Ok(Some(event)) = d.conn.poll_for_event() {
+                while let Ok(Some(event)) = self.display.as_ref()?.conn.poll_for_event() {
                     if let Event::PresentCompleteNotify(e) = event {
-                        if record_present(&mut self.frames, id, window, &e) {
-                            self.epoch.get_or_insert((e.ust.saturating_mul(1000), Instant::now()));
-                        }
+                        self.record(&e, Instant::now());
                     }
                 }
+                let d = self.display.as_ref()?;
                 if d.conn.flush().is_err() { break }
                 let left = end.saturating_duration_since(Instant::now());
                 if left.is_zero() { break }
@@ -718,17 +717,25 @@ mod os {
                 if unsafe { libc::poll(&mut fd, 1, left.as_millis().max(1) as i32) } < 0 { break }
                 if fd.revents & (libc::POLLHUP | libc::POLLERR) != 0 { break }
             }
-            let (ust, received) = self.epoch?;
-            self.frames.rate(ust.saturating_add(received.elapsed().as_nanos() as u64))
+            self.rate(Instant::now())
         }
-    }
 
-    /// Only displayed pixmaps count: MSC notifications and skipped swaps are not frames.
-    fn record_present(frames: &mut Frames, id: u32, window: u32, e: &present::CompleteNotifyEvent) -> bool {
-        if e.event == id && e.window == window && e.kind == present::CompleteKind::PIXMAP && e.mode != present::CompleteMode::SKIP {
-            frames.push(e.ust.saturating_mul(1000));
-            true
-        } else { false }
+        /// Only displayed pixmaps count: MSC notifications and skipped swaps are not frames.
+        fn record(&mut self, e: &present::CompleteNotifyEvent, received: Instant) {
+            if self.subscription != Some((e.event, e.window)) || e.kind != present::CompleteKind::PIXMAP || e.mode == present::CompleteMode::SKIP { return }
+            let at = e.ust.saturating_mul(1000);
+            self.frames.push(at);
+            // A buffered batch can advance past the clock established by its first event.
+            // Move the clock forward to catch up, never backward when delivery is delayed.
+            if self.epoch.is_none_or(|(ust, local)| at > ust.saturating_add(received.duration_since(local).as_nanos() as u64)) {
+                self.epoch = Some((at, received));
+            }
+        }
+
+        fn rate(&mut self, now: Instant) -> Option<Rate> {
+            let (ust, received) = self.epoch?;
+            self.frames.rate(ust.saturating_add(now.duration_since(received).as_nanos() as u64))
+        }
     }
 
     #[cfg(test)]
@@ -737,25 +744,47 @@ mod os {
 
         #[test]
         fn completions_keep_server_timing_when_delivered_in_a_batch() {
-            let mut frames = Frames::default();
+            let mut source = Source { subscription: Some((1, 2)), ..Default::default() };
+            let received = Instant::now();
             let mut event = present::CompleteNotifyEvent { event: 1, window: 2, kind: present::CompleteKind::PIXMAP, mode: present::CompleteMode::FLIP, ..Default::default() };
             for i in 0..=200 {
                 event.ust = 5_000_000 + i * 10_000;
-                record_present(&mut frames, 1, 2, &event);
+                source.record(&event, received);
             }
-            assert_eq!(frames.rate(7 * super::super::SECOND), Some(Rate { fps: 100, low: Some(100) }));
-            let count = frames.times.len();
+            assert_eq!(source.rate(received), Some(Rate { fps: 100, low: Some(100) }));
+            assert_eq!(source.rate(received + Duration::from_millis(1500)), None, "a buffered batch must not keep a stopped game alive");
+            let count = source.frames.times.len();
             event.ust += 1000;
             event.kind = present::CompleteKind::NOTIFY_MSC;
-            record_present(&mut frames, 1, 2, &event);
+            source.record(&event, received);
             event.kind = present::CompleteKind::PIXMAP;
             event.mode = present::CompleteMode::SKIP;
-            record_present(&mut frames, 1, 2, &event);
+            source.record(&event, received);
             event.mode = present::CompleteMode::COPY;
-            record_present(&mut frames, 3, 2, &event);
-            record_present(&mut frames, 1, 3, &event);
-            assert_eq!(frames.times.len(), count);
-            assert_eq!(frames.rate(9 * super::super::SECOND), None);
+            event.event = 3;
+            source.record(&event, received);
+            (event.event, event.window) = (1, 3);
+            source.record(&event, received);
+            assert_eq!(source.frames.times.len(), count);
+            assert_eq!(source.rate(received + Duration::from_secs(2)), None);
+        }
+
+        #[test]
+        fn later_delayed_batches_do_not_rewind_the_clock() {
+            let mut source = Source { subscription: Some((1, 2)), ..Default::default() };
+            let received = Instant::now();
+            let mut event = present::CompleteNotifyEvent { event: 1, window: 2, kind: present::CompleteKind::PIXMAP, mode: present::CompleteMode::FLIP, ..Default::default() };
+            for i in 0..=200 {
+                event.ust = 5_000_000 + i * 10_000;
+                source.record(&event, received);
+            }
+            for i in 1..=200 {
+                event.ust = 7_000_000 + i * 10_000;
+                source.record(&event, received + Duration::from_secs(5));
+            }
+            assert_eq!(source.rate(received + Duration::from_secs(5)), None, "late delivery must not revive stale frames");
+            assert_eq!(source.rate(received + Duration::from_secs(13)), None);
+            assert!(source.frames.times.is_empty(), "history expires on the aligned server clock");
         }
     }
 }
