@@ -366,9 +366,10 @@ impl Settings {
         held.retain(|h| !self.refused.iter().any(|r| r.0 == h.0));
         let mut new = Hotkey::wanted(&cfg);
         new.retain(|n| !held.iter().any(|h| h.0 == n.0));
+        let fps_refused = self.fps_refused.take().filter(|_| self.cfg.fps_counter == cfg.fps_counter);
         self.store.update(|c| *c = cfg);
         let fresh = Settings::new(self.store.clone(), self.island.clone(), &[]);
-        *self = Settings { screens: std::mem::take(&mut self.screens), installed: std::mem::take(&mut self.installed), away: std::mem::take(&mut self.away), page: self.page, ..fresh };
+        *self = Settings { fps_refused, screens: std::mem::take(&mut self.screens), installed: std::mem::take(&mut self.installed), away: std::mem::take(&mut self.away), page: self.page, ..fresh };
         self.save(|_| {});
         if let Some(island) = &self.island { island.hold_hotkeys(new) }
         self.transfer = Some("Imported".into());
@@ -1253,6 +1254,16 @@ mod tests {
         s.load(cfg, &mut Tx::default());
         assert_eq!((store.get().location.as_str(), store.get().quiet_hours), ("Oslo", true));
         assert_eq!((s.cfg.locations.as_slice(), s.page), (["Oslo".to_string()].as_slice(), Page::Features), "the rows show it, the page stays");
+    }
+
+    #[test]
+    fn importing_preferences_keeps_a_refusal_until_the_counter_is_toggled() {
+        let mut s = Settings::new(Store::memory(Config { fps_counter: true, ..Config::default() }), None, &[]);
+        s.fps_refused = Some(crate::fps::WINDOWS_REFUSAL.into());
+        s.load(Config { fps_counter: true, location: "Oslo".into(), ..Config::default() }, &mut Tx::default());
+        assert_eq!(s.fps_refused.as_deref(), Some(crate::fps::WINDOWS_REFUSAL));
+        s.load(Config::default(), &mut Tx::default());
+        assert_eq!(s.fps_refused, None);
     }
 
     #[test]

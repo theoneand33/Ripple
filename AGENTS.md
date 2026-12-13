@@ -24,7 +24,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/track.rs` | Tracked folders: finds files new in a folder once they are fully written, one thread per folder. Read-only |
 | `src/downloads.rs` | Download progress from each OS, shown as a live activity |
 | `src/vpn.rs` | VPN tunnels up now, and the exit IP and country (the user's lookup URL, else ipinfo.io), shown as an alert and a live activity |
-| `src/fps.rs` | FPS counter: frame times of the game in front (ETW on Windows, X Damage on Linux), its frames per second and 1% low |
+| `src/fps.rs` | FPS counter: frame times of the game in front (ETW on Windows, X Present on Linux), its frames per second and 1% low |
 | `src/games.rs` | Match found: known games asking for attention (Windows shell hook, X11/XWayland), League's ready check |
 | `src/stremflix.rs` | Stremflix-rs's local API: Continue Watching and playback |
 | `src/nextcloud.rs` | Notes API, CalDAV, WebDAV, and the merge that keeps local edits. `tabs/sync.rs` starts syncs and applies their outcome |
