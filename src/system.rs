@@ -855,8 +855,8 @@ pub fn watch_levels(on: impl Fn(Option<u8>, Option<u8>)) {
 /// Calls `on` with the default audio output's peak level (0 to 1) about 30 times a second while
 /// `active()`, and with None when readings stop; idle otherwise, so nothing holds the output open
 /// between songs. Blocks for good; run it on its own thread. Never calls `on` where the level
-/// can't be read: on macOS, which lets an app hear the output only through a screen-recording
-/// grant, and on Linux without `parec`.
+/// can't be read: on macOS before 14.2 or without the user's leave (`output_level_access`), and
+/// on Linux without `parec`.
 pub fn watch_output_level(active: impl Fn() -> bool, mut on: impl FnMut(Option<f32>)) {
     let idle = || std::thread::sleep(std::time::Duration::from_millis(500));
     // The monitor of the default sink as 8 kHz mono, read 33 ms at a time. A monitor stream doesn't
@@ -899,8 +899,69 @@ pub fn watch_output_level(active: impl Fn() -> bool, mut on: impl FnMut(Option<f
             std::thread::sleep(std::time::Duration::from_millis(33));
         }
     }
+    // A Core Audio tap on everything playing, started only while `active()`: the first start
+    // is when macOS asks the user. Levels are passed on only once they allow it; until then (the
+    // prompt is up) and after a refusal the bars keep their canned motion.
     #[cfg(target_os = "macos")]
-    { let _ = (active, &mut on, idle); }
+    {
+        use crate::tap::Tap;
+        let (mut tap, mut asked, mut reading): (Option<Tap>, Option<AudioAccess>, bool) = (None, None, false);
+        for tick in 0u64.. {
+            if !active() {
+                (tap, asked) = (None, None);
+                if std::mem::take(&mut reading) { on(None) }
+                idle();
+                continue
+            }
+            // Asking is an XPC call: once a second while the tap runs.
+            if tap.is_none() || tick % 30 == 0 {
+                let now = output_level_access();
+                // Reopen on the new output or with the new permission.
+                if now != asked || tap.as_ref().is_some_and(Tap::stale) { tap = None }
+                asked = now;
+            }
+            let can_start = matches!(asked, Some(AudioAccess::Allowed | AudioAccess::Unasked));
+            if tap.is_none() && can_start {
+                tap = Tap::start();
+            }
+            match (&tap, asked) {
+                (Some(tap), Some(AudioAccess::Allowed)) => { reading = true; on(Some(tap.take())) }
+                _ => if std::mem::take(&mut reading) { on(None) },
+            }
+            // Clear any previous level before backing off after a failed start.
+            if tap.is_some() { std::thread::sleep(std::time::Duration::from_millis(33)) }
+            else if can_start { std::thread::sleep(std::time::Duration::from_secs(10)) }
+            else { idle() }
+        }
+    }
+}
+
+/// Whether Ripple may hear the system's audio output for the visualizer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// Elsewhere only Settings scenes name it, and only as refused.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub enum AudioAccess { Allowed, Denied, Unasked }
+
+/// Whether the output's level needs the user's leave and whether they gave it (macOS 14.2 and
+/// later, as a bundled app); None where no leave is asked. Never asks.
+pub fn output_level_access() -> Option<AudioAccess> {
+    #[cfg(target_os = "macos")]
+    return crate::tap::access();
+    #[cfg(not(target_os = "macos"))]
+    None
+}
+
+/// Opens the OS's settings where the visualizer's refused access is given.
+pub fn open_output_level_settings() {
+    #[cfg(target_os = "macos")]
+    crate::tap::open_settings();
+}
+
+/// The loudest sample in 32-bit float PCM, from 0 to 1. NaN and out-of-range samples (a
+/// clipping mix) count as silence and full scale.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn float_peak(pcm: &[f32]) -> f32 {
+    pcm.iter().map(|s| s.abs()).filter(|s| !s.is_nan()).fold(0.0, f32::max).min(1.0)
 }
 
 /// The loudest sample in signed 16-bit little-endian PCM, from 0 to 1.
@@ -2003,6 +2064,14 @@ Get-StartApps -EA SilentlyContinue | ForEach-Object {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn float_peak_is_the_loudest_sample_within_full_scale() {
+        assert_eq!(float_peak(&[]), 0.0);
+        assert_eq!(float_peak(&[0.1, -0.5, 0.25]), 0.5);
+        assert_eq!(float_peak(&[f32::NAN, 0.2]), 0.2);
+        assert_eq!(float_peak(&[-1.7]), 1.0);
+    }
 
     #[test]
     fn pcm_peak_is_the_loudest_sample() {

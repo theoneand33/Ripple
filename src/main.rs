@@ -53,6 +53,8 @@ mod stocks;
 mod stremflix;
 mod system;
 mod t3;
+#[cfg(target_os = "macos")]
+mod tap;
 mod task;
 mod tabs;
 mod track;
@@ -163,6 +165,7 @@ fn island_spec() -> AppSpec<Island> {
         on_key: Some(Island::key),
         scenes: &[
             ("quick", |s| { s.cfg.standby = true; s.mode = Mode::Quick }),
+            ("quick-no-bounce", |s| { s.cfg.bounce = false; s.cfg.standby = true; s.mode = Mode::Quick }),
             ("charging", |s| { s.cfg.standby = true; s.mode = Mode::Quick; (s.percent, s.charging) = (Some(80), true) }),
             ("volume", |s| { let tx = &mut rune::Tx::default(); s.set_levels(Some(40), None, tx); s.set_levels(Some(70), None, tx); }),
             ("brightness", |s| { let tx = &mut rune::Tx::default(); s.set_levels(None, Some(40), tx); s.set_levels(None, Some(85), tx); }),
@@ -798,6 +801,13 @@ fn island_spec() -> AppSpec<Island> {
                 let mut tx = rune::Tx::default();
                 s.set_track(Some(system::Track { name: "A Long Mix".into(), artist: "Artist".into(), playing: true, progress: Some((3912, 4512)), ..Default::default() }), &mut tx);
             }),
+            ("overview-length", |s| {
+                s.show_track_length = true;
+                s.mode = Mode::Large;
+                s.tab = Tab::Overview;
+                let mut tx = rune::Tx::default();
+                s.set_track(Some(system::Track { name: "Song".into(), artist: "Artist".into(), playing: true, progress: Some((89, 200)), ..Default::default() }), &mut tx);
+            }),
             ("overview-lyrics", |s| {
                 s.cfg.lyrics = true;
                 s.mode = Mode::Large;
@@ -951,6 +961,7 @@ fn settings_spec() -> AppSpec<Settings> {
         scenes: &[
             ("tabs", |s| s.page = Page::Tabs),
             ("appearance", |s| s.page = Page::Appearance),
+            ("appearance-no-bounce", |s| { s.page = Page::Appearance; s.cfg.bounce = false }),
             ("appearance-sun", |s| { s.page = Page::Appearance; s.cfg.auto_theme = true }),
             ("features", |s| s.page = Page::Features),
             ("features-quiet", |s| { s.page = Page::Features; s.cfg.quiet_hours = true; s.cfg.quiet_fullscreen = true }),
@@ -994,6 +1005,7 @@ fn settings_spec() -> AppSpec<Settings> {
                 s.away = vec!["/run/media/me/Camera/DCIM/100CANON".into()];
             }),
             ("panel-tasks", |s| s.page = Page::Tab(Tab::Tasks)),
+            ("panel-music-refused", |s| { s.page = Page::Tab(Tab::Overview); s.audio_access = Some(system::AudioAccess::Denied) }),
         ],
         ..AppSpec::new("Ripple Settings", (720.0, 720.0), || unreachable!("state comes from WindowSpec::state"), settings::view)
     }
