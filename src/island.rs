@@ -2656,8 +2656,9 @@ pub fn visualizer(playing: bool, meter: Option<&Meter>, fg: Color) -> El {
         let pill = el().key("pill").size(3.0, PILL).radius(1.5).fill(fg);
         let pill = match meter {
             _ if !playing => pill.absolute(0.0, PILL * rest),
-            // Readings come about 30 times a second; the spring glides between them.
-            Some(m) => pill.live_offset(m.bars[i].smooth(Spring::new(0.08, 0.0))),
+            // A new key drops the looping animation when the first audio reading arrives.
+            // Otherwise its offset keeps overriding the meter, even during silence.
+            Some(m) => pill.key("metered-pill").live_offset(m.bars[i].smooth(Spring::new(0.08, 0.0))),
             // Each period the bar snaps full and falls 70% down its clip, the way a level meter decays.
             None => pill.looping(LoopSpec::slide(period, [0.0, 0.0], [0.0, 0.7]).easing(Easing::EASE_OUT)),
         };
@@ -2708,6 +2709,24 @@ pub fn next_player(s: &mut Island) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_levels_take_over_from_the_looping_visualizer() {
+        let meter = Meter::default();
+        let mut rt = rune::Runtime::new(None::<Meter>, |m, _| visualizer(true, m.as_ref(), accent::pink()),
+            (25.0, 24.0), rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(1.0 / 60.0);
+        rt.update(|m, _| *m = Some(meter.clone()));
+        for offset in [12.0, 0.0] {
+            for bar in &meter.bars { bar.set([0.0, offset]); }
+            for _ in 0..40 { rt.frame(1.0 / 60.0); }
+            let pills: Vec<_> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with("pill"))).collect();
+            assert_eq!(pills.len(), 4);
+            for pill in pills {
+                assert!((pill.rect[1] - (5.0 + offset)).abs() < 0.5, "offset {offset}, rect {:?}", pill.rect);
+            }
+        }
+    }
 
     #[test]
     fn bars_jump_with_the_level_and_fall_slowly() {
