@@ -1711,7 +1711,9 @@ impl Island {
     /// stays until it rests.
     fn set_app_state(&mut self, state: fn(&mut Island) -> &mut bool, on: bool) -> bool {
         // Hovered or focused, the focused-window check may read Ripple itself; keep the last reading.
-        if on == *state(self) || self.hovered || self.focused { return false }
+        // A hidden Island can inherit focus when the last app closes. It isn't being used,
+        // so let the next reading clear the rule that hid it.
+        if on == *state(self) || self.hovered || (self.focused && !self.put_away()) { return false }
         let before = self.rest();
         let resting = self.mode == before && !self.large_by_hand;
         *state(self) = on;
@@ -3169,6 +3171,25 @@ mod tests {
         s.set_mode(Mode::Large);
         s.set_hide_app(true);
         assert_eq!(s.mode, Mode::Large);
+    }
+
+    #[test]
+    fn closing_the_app_hidden_for_brings_the_island_back_when_the_island_gets_focus() {
+        let tx = &mut Tx::default();
+        let mut s = island(Config { hide_apps: vec![crate::config::QuickApp { name: "XTerm".into(), launch: "xterm".into() }], ..Config::default() });
+        s.set_hide_app(true);
+        assert!(s.hidden());
+        // The app closed and the window manager handed focus to the Island, the only window left.
+        s.window_focus(true, tx);
+        s.set_hide_app(false);
+        assert!(!s.hidden(), "no app is in front now");
+        // Held open by hand, the Island keeps the reading it had.
+        s.window_focus(false, tx);
+        s.set_hide_app(true);
+        s.set_mode(Mode::Large);
+        s.window_focus(true, tx);
+        s.set_hide_app(false);
+        assert!(s.hide_app, "the focused-window check reads Ripple itself while it is used");
     }
 
     #[test]
