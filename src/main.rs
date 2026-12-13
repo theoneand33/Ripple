@@ -946,6 +946,7 @@ fn settings_spec() -> AppSpec<Settings> {
         fonts: FONTS,
         families: FAMILIES,
         scenes: &[
+            ("hardware-refresh", |s| { s.page = Page::General; s.cfg.hardware_refresh = 0.5 }),
             ("tabs", |s| s.page = Page::Tabs),
             ("appearance", |s| s.page = Page::Appearance),
             ("appearance-sun", |s| { s.page = Page::Appearance; s.cfg.auto_theme = true }),
