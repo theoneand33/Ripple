@@ -341,6 +341,7 @@ pub struct Island {
     pub charging: bool,
     pub weather: Weather,
     pub track: Option<Track>,
+    pub show_track_length: bool,
     /// The visualizer's bars, driven by the audio output's level.
     pub meter: Meter,
     /// The output's level has been read, so the bars follow it instead of a canned motion.
@@ -543,6 +544,7 @@ impl Island {
             charging: false,
             weather: Weather::default(),
             track: None,
+            show_track_length: false,
             meter: Meter::default(),
             metered: false,
             lyrics: None,
