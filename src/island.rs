@@ -2050,7 +2050,7 @@ impl Island {
             let sampled = std::time::Instant::now();
             let (m, recording) = system::microphone(store.get().call_controls);
             let (call, input) = crate::calls::detect(&recording).unzip();
-            let muted = input.flatten().and_then(|id| Some((id.to_owned(), crate::audio::mic_muted(id, None)?)));
+            let muted = input.flatten().map(|id| (id.to_owned(), crate::audio::mic_muted(id, None)));
             h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(None, Some(m), tx) | s.calls_set(call, muted, sampled)));
         });
         let h = me.clone();

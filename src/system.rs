@@ -845,6 +845,7 @@ fn capture_sessions(identify: bool) -> windows::core::Result<Vec<Recorder>> {
         let found = (|| {
             let devices = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)?.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
             let own = std::process::id();
+            let processes = if identify { capture_processes() } else { Vec::new() };
             let mut recording = Vec::new();
             for i in 0..devices.GetCount()? {
                 let device = devices.Item(i)?;
@@ -855,7 +856,9 @@ fn capture_sessions(identify: bool) -> windows::core::Result<Vec<Recorder>> {
                         let pid = session.GetProcessId()?;
                         if pid != own {
                             if !identify { return Ok(vec![Recorder::default()]) }
-                            recording.push((crate::platform::exe_path(pid).unwrap_or_default(), crate::audio::endpoint_id(&device).ok()));
+                            let process = crate::calls::recording_process(pid, &processes).map(str::to_owned)
+                                .or_else(|| crate::platform::exe_path(pid)).unwrap_or_default();
+                            recording.push((process, crate::audio::endpoint_id(&device).ok()));
                         }
                     }
                 }
@@ -865,6 +868,28 @@ fn capture_sessions(identify: bool) -> windows::core::Result<Vec<Recorder>> {
         if init.is_ok() { CoUninitialize() }
         found
     }
+}
+
+/// One process tree for all capture sessions, including hosts without an audio session of their own.
+#[cfg(windows)]
+fn capture_processes() -> Vec<(u32, u32, String)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    let mut processes = Vec::new();
+    // SAFETY: process enumeration writes into a correctly sized entry; the snapshot is closed once.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE { return processes }
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = Process32FirstW(snapshot, &mut entry);
+        while found != 0 {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            processes.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..len])));
+            found = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+    }
+    processes
 }
 
 /// Windows records a capability's use per app; a stop time of 0 means it is in use now.

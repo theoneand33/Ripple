@@ -15,8 +15,9 @@ use crate::island::Island;
 pub struct Calls {
     /// The call app recording the microphone, and since when (monotonic time).
     pub detected: Option<(App, Instant)>,
-    /// The input actually in use and its OS mute. Never unmute automatically on loss of detection.
-    mic: Option<(String, bool)>,
+    /// The input actually in use and its OS mute (None when readback failed).
+    /// Never unmute automatically on loss of detection.
+    mic: Option<(String, Option<bool>)>,
     mute_pending: bool,
     /// Polls started before a mute finished can contain the old state.
     mute_finished: Option<Instant>,
@@ -27,20 +28,21 @@ impl Calls {
     /// confirms it is unmuted, including while a command is still running.
     fn needs_unmute(&self) -> bool {
         self.detected.is_some_and(|(app, _)| app == App::Discord)
-            && (self.mute_pending || self.mic.as_ref().is_some_and(|m| m.1))
+            && (self.mute_pending || self.mic.as_ref().is_some_and(|m| m.1 != Some(false)))
     }
 
     fn begin_mute(&mut self) -> Option<(String, bool)> {
         if self.mute_pending { return None }
         let mic = self.mic.clone()?;
         self.mute_pending = true;
-        Some(mic)
+        // An unknown device state offers unmute, so recovery never mutes it again.
+        Some((mic.0, mic.1.unwrap_or(true)))
     }
 
     fn finish_mute(&mut self, read: Option<bool>, finished: Instant) {
         self.mute_pending = false;
         self.mute_finished = Some(finished);
-        self.mic = self.mic.take().and_then(|(id, _)| read.map(|muted| (id, muted)));
+        if let Some((_, muted)) = &mut self.mic { *muted = read }
     }
 }
 
@@ -48,7 +50,7 @@ impl Island {
     /// A poll's finding: the call app recording the microphone (None for none), and the
     /// microphone's mute. `now` is captured before querying the OS, so older polls cannot
     /// overwrite a completed mute. A call goes on while the same app records.
-    pub fn calls_set(&mut self, app: Option<App>, mic: Option<(String, bool)>, now: Instant) -> bool {
+    pub fn calls_set(&mut self, app: Option<App>, mic: Option<(String, Option<bool>)>, now: Instant) -> bool {
         // Keep the call and input together until the command has read back its result.
         if self.calls.mute_pending || self.calls.mute_finished.is_some_and(|finished| now <= finished) { return false }
         let before = self.calls.detected;
@@ -56,14 +58,18 @@ impl Island {
             Some((was, since)) if was == app => (app, since),
             _ => (app, now),
         });
-        let old = std::mem::replace(&mut self.calls.mic, app.and(mic));
+        // A failed read preserves recovery for a previously controllable input. An input that
+        // never exposed a mute (common on macOS) must not gain a nonworking control.
+        let mic = app.and(mic).filter(|(id, state)| state.is_some()
+            || before.map(|(app, _)| app) == app && self.calls.mic.as_ref().is_some_and(|(old, _)| old == id));
+        let old = std::mem::replace(&mut self.calls.mic, mic);
         self.call_tab_refresh();
         before != self.calls.detected || old != self.calls.mic
     }
 
     pub(crate) fn call_tab_refresh(&mut self) {
         if self.tab == Tab::Call && !self.visible_tabs().contains(&self.tab) {
-            let tab = if self.visible_tabs().contains(&Tab::Discord) && discord::in_call(self) { Tab::Discord } else { self.first_tab() };
+            let tab = if discord_owns_call(self) && self.visible_tabs().contains(&Tab::Discord) { Tab::Discord } else { self.first_tab() };
             self.set_tab(tab);
         }
     }
@@ -83,28 +89,31 @@ impl Island {
 }
 
 /// Discord takes over once its API shows the call and the device needs no unmute control.
+fn discord_owns_call(s: &Island) -> bool {
+    discord::in_call(s) && (!s.cfg.call_controls || !s.calls.needs_unmute())
+}
+
 pub fn current(s: &Island) -> Option<(App, Instant)> {
     if !s.cfg.call_controls { return None }
-    s.calls.detected.filter(|(app, _)| *app != App::Discord || !discord::in_call(s) || s.calls.needs_unmute())
+    s.calls.detected.filter(|(app, _)| *app != App::Discord || !discord_owns_call(s))
 }
 
 pub fn tab(s: &Island) -> Tab {
-    if discord::live(s).is_some() && (!s.cfg.call_controls || !s.calls.needs_unmute()) { Tab::Discord } else { Tab::Call }
+    if discord_owns_call(s) && !s.cfg.hidden_tabs.contains(&Tab::Discord) { Tab::Discord } else { Tab::Call }
 }
 
 fn length(since: Instant) -> String { calls::duration(since.elapsed().as_secs_f64()) }
 
 /// The call as a live activity: Discord's, else the one found, with its length; red while muted.
 pub fn live(s: &Island) -> Option<Live> {
-    discord::live(s).filter(|_| !s.cfg.call_controls || !s.calls.needs_unmute()).or_else(|| {
-        let (app, since) = current(s)?;
-        if s.cfg.hidden_tabs.contains(&crate::config::Tab::Call) { return None }
-        let muted = s.calls.mic.as_ref().is_some_and(|m| m.1);
-        let length = length(since);
-        let (key, glyph, tint) = if muted { ("meeting-muted", &icons::MIC_OFF, accent::red()) } else { ("meeting", &icons::PHONE, accent::green()) };
-        let spoken = format!("{} call, {length}{}", app.name(), if muted { ", microphone muted" } else { "" });
-        Some(Live { key, glyph, tint, label: length, spoken, progress: None })
-    })
+    if discord_owns_call(s) && let Some(live) = discord::live(s) { return Some(live) }
+    let (app, since) = current(s)?;
+    if s.cfg.hidden_tabs.contains(&crate::config::Tab::Call) { return None }
+    let muted = s.calls.mic.as_ref().is_some_and(|m| m.1 == Some(true));
+    let length = length(since);
+    let (key, glyph, tint) = if muted { ("meeting-muted", &icons::MIC_OFF, accent::red()) } else { ("meeting", &icons::PHONE, accent::green()) };
+    let spoken = format!("{} call, {length}{}", app.name(), if muted { ", microphone muted" } else { "" });
+    Some(Live { key, glyph, tint, label: length, spoken, progress: None })
 }
 
 /// A round button with its name under it: tinted red while `on` (muted).
@@ -131,12 +140,15 @@ pub fn view(s: &Island) -> El {
         .child(text(format!("{} call", app.name())).font(s.cfg.font(17.0, 700.0)).color(fg).truncate().grow(1.0).min_w(0.0))
         .child(text(length(since)).key("call-length").font(s.cfg.font(15.0, 600.0).features("'tnum' 1")).color(muted));
     let (controls, note) = match s.calls.mic.as_ref().map(|m| m.1) {
-        Some(on) => (
-            row().key("call-controls").w_full().gap(20.0).justify_center()
-                .child(control(s, "call-mute", if on { &icons::MIC_OFF } else { &icons::MIC }, if on { "Unmute this microphone for all apps" } else { "Mute this microphone for all apps" }, if on { "Unmute" } else { "Mute" }, on)
-                    .on_press(Island::call_mute)),
-            "Affects all apps using this mic, even after the call.".to_string(),
-        ),
+        Some(state) => {
+            let on = state.unwrap_or(true);
+            (
+                row().key("call-controls").w_full().gap(20.0).justify_center()
+                    .child(control(s, "call-mute", if on { &icons::MIC_OFF } else { &icons::MIC }, if on { "Unmute this microphone for all apps" } else { "Mute this microphone for all apps" }, if on { "Unmute" } else { "Mute" }, on)
+                        .on_press(Island::call_mute)),
+                if state.is_none() { "Microphone state unavailable. Try Unmute to restore it." } else { "Affects all apps using this mic, even after the call." }.to_string(),
+            )
+        },
         None => (row(), format!("Your microphone can't be muted from here: use {}'s own controls.", app.name())),
     };
     root.child(header).child(controls).child(el().grow(1.0))
@@ -158,7 +170,7 @@ mod tests {
         assert!(!s.visible_tabs().contains(&Tab::Call), "no call, no tab");
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
-        let mic = |on| Some(("42".into(), on));
+        let mic = |on| Some(("42".into(), Some(on)));
         assert!(s.calls_set(Some(App::Zoom), mic(false), at(0)));
         assert!(!s.calls_set(Some(App::Zoom), mic(false), at(3)), "the same call");
         assert_eq!(super::current(&s), Some((App::Zoom, at(0))));
@@ -190,9 +202,9 @@ mod tests {
     fn mute_serializes_commands_and_rejects_stale_polls() {
         let mut s = island(Config::default());
         let start = Instant::now();
-        let mic = |muted| Some(("42".into(), muted));
+        let mic = |muted| Some(("42".into(), Some(muted)));
         s.calls_set(Some(App::Zoom), mic(false), start);
-        assert_eq!(s.calls.begin_mute(), mic(false));
+        assert_eq!(s.calls.begin_mute(), Some(("42".into(), false)));
         assert_eq!(s.calls.begin_mute(), None, "only one command can run");
         assert!(!s.calls_set(None, None, start + Duration::from_secs(1)));
         let finished = start + Duration::from_secs(2);
@@ -200,9 +212,9 @@ mod tests {
         assert!(!s.calls_set(Some(App::Zoom), mic(false), start));
         assert!(!s.calls_set(Some(App::Zoom), mic(false), start + Duration::from_secs(1)), "a poll begun during the command is also stale");
         assert_eq!(s.calls.mic, mic(true), "an old read cannot undo the command result");
-        assert_eq!(s.calls.begin_mute(), mic(true), "the next command uses the readback");
+        assert_eq!(s.calls.begin_mute(), Some(("42".into(), true)), "the next command uses the readback");
         s.calls.finish_mute(None, finished);
-        assert!(s.calls.mic.is_none(), "a failed command leaves mute unknown");
+        assert_eq!(s.calls.mic, Some(("42".into(), None)), "a failed command keeps its input for recovery");
         assert!(s.calls_set(Some(App::Zoom), mic(true), finished + Duration::from_secs(1)));
         assert!(s.calls_set(None, None, finished + Duration::from_secs(2)));
     }
@@ -243,7 +255,7 @@ mod tests {
     fn discord_takeover_waits_for_the_device_to_be_unmuted() {
         for pending in [false, true] {
             let mut s = island(Config { hidden_tabs: Vec::new(), discord_id: "1".into(), discord_secret: "s".into(), ..Config::default() });
-            s.calls_set(Some(App::Discord), Some(("42".into(), !pending)), Instant::now());
+            s.calls_set(Some(App::Discord), Some(("42".into(), Some(!pending))), Instant::now());
             s.set_tab(Tab::Call);
             if pending { assert!(s.calls.begin_mute().is_some()) }
             s.discord_set(Ok(crate::discord::Voice {
@@ -270,5 +282,45 @@ mod tests {
             assert_eq!(super::tab(&s), Tab::Discord);
             assert_eq!(super::live(&s).map(|l| l.key), Some("call"));
         }
+    }
+
+    #[test]
+    fn failed_mute_readback_keeps_recovery_until_unmute_is_confirmed() {
+        for initial in [false, true] {
+            let mut s = island(Config { hidden_tabs: Vec::new(), discord_id: "1".into(), discord_secret: "s".into(), ..Config::default() });
+            s.calls_set(Some(App::Discord), Some(("42".into(), Some(initial))), Instant::now());
+            s.set_tab(Tab::Call);
+            assert!(s.calls.begin_mute().is_some());
+            s.discord_set(Ok(crate::discord::Voice {
+                channel: Some(crate::discord::Channel { id: "c".into(), name: "General".into(), members: Vec::new() }),
+                mute: false, deaf: false,
+            }));
+            s.calls.finish_mute(None, Instant::now());
+            s.call_tab_refresh();
+            assert_eq!(s.tab, Tab::Call);
+            assert_eq!(super::tab(&s), Tab::Call);
+            assert!(super::current(&s).is_some());
+            assert_eq!(super::live(&s).map(|l| l.key), Some("meeting"), "unknown is not a confirmed mute");
+            // Further failed polls must not erase the input the user can try to unmute.
+            s.calls_set(Some(App::Discord), Some(("42".into(), None)), Instant::now());
+            assert!(s.visible_tabs().contains(&Tab::Call));
+            assert_eq!(s.calls.begin_mute(), Some(("42".into(), true)), "unknown always offers unmute");
+            s.calls.finish_mute(Some(false), Instant::now());
+            s.call_tab_refresh();
+            assert_eq!(s.tab, Tab::Discord);
+            assert_eq!(super::tab(&s), Tab::Discord);
+            assert!(super::current(&s).is_none());
+            assert_eq!(super::live(&s).map(|l| l.key), Some("call"));
+        }
+    }
+
+    #[test]
+    fn unsupported_inputs_do_not_gain_a_mute_control() {
+        let mut s = island(Config::default());
+        s.calls_set(Some(App::Zoom), Some(("42".into(), None)), Instant::now());
+        assert_eq!(s.calls.begin_mute(), None, "no writable mute discovered");
+        s.calls_set(Some(App::Zoom), Some(("42".into(), Some(true))), Instant::now());
+        s.calls_set(Some(App::Zoom), Some(("43".into(), None)), Instant::now());
+        assert_eq!(s.calls.begin_mute(), None, "another input cannot inherit recovery");
     }
 }

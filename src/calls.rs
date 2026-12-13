@@ -57,6 +57,19 @@ fn by_name(name: &str) -> Option<App> {
     })
 }
 
+/// Attribute WebView2's recording to its host, using one process snapshot (pid, parent, exe).
+/// Other recorders keep their own identity: a browser launched by Teams is still a browser.
+#[cfg(any(windows, test))]
+pub fn recording_process(mut pid: u32, processes: &[(u32, u32, String)]) -> Option<&str> {
+    // At most one visit per snapshot entry; a recycled PID can make the parent chain cyclic.
+    for _ in processes {
+        let (_, parent, name) = processes.iter().find(|(id, _, _)| *id == pid)?;
+        if !name.eq_ignore_ascii_case("msedgewebview2.exe") { return Some(name) }
+        pid = *parent;
+    }
+    None
+}
+
 /// Prefer a desktop meeting over a browser. Don't guess which microphone to mute when an app uses several.
 pub fn detect(recording: &[crate::system::Recorder]) -> Option<(App, Option<&str>)> {
     let apps = recording.iter().filter_map(|(name, id)| Some((App::of(name)?, id.as_deref())));
@@ -116,6 +129,26 @@ mod tests {
         assert_eq!(detect(&apps(&["zoom", "zoom"])), Some((App::Zoom, None)));
         assert_eq!(detect(&apps(&["obs", "audacity"])), None);
         assert_eq!(detect(&[]), None);
+    }
+
+    #[test]
+    fn webview_recording_belongs_to_its_host_without_reclassifying_other_processes() {
+        let processes = [
+            (1, 0, "ms-teams.exe".into()),
+            (2, 1, "msedgewebview2.exe".into()),
+            (3, 2, "MSEdgeWebView2.exe".into()),
+            (4, 1, "chrome.exe".into()),
+            (5, 1, "audacity.exe".into()),
+            (6, 5, "msedgewebview2.exe".into()),
+        ];
+        for (pid, expected) in [(1, Some(App::Teams)), (3, Some(App::Teams)), (4, Some(App::Browser)), (5, None), (6, None)] {
+            let recorder = recording_process(pid, &processes).unwrap();
+            let recording = vec![(recorder.to_owned(), Some("mic".into()))];
+            assert_eq!(detect(&recording), expected.map(|app| (app, Some("mic"))), "pid {pid}");
+        }
+        assert_eq!(recording_process(99, &processes), None);
+        assert_eq!(recording_process(1, &[(1, 99, "msedgewebview2.exe".into())]), None, "missing host");
+        assert_eq!(recording_process(1, &[(1, 2, "msedgewebview2.exe".into()), (2, 1, "msedgewebview2.exe".into())]), None, "recycled parent PID");
     }
 
     #[test]
