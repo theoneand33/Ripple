@@ -46,10 +46,11 @@ const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Trimmed stdout, or None when the program is missing, failed or ran past `TIMEOUT`.
 pub(crate) fn output(program: &str, args: &[&str]) -> Option<String> {
-    command_output(command(program).args(args))
+    command_output(command(program).args(args), TIMEOUT)
 }
 
-pub(crate) fn command_output(cmd: &mut Command) -> Option<String> {
+/// Trimmed stdout with a caller-supplied deadline, including reading the stdout pipe.
+pub(crate) fn command_output(cmd: &mut Command, timeout: std::time::Duration) -> Option<String> {
     use std::io::Read;
     let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     // Read stdout on its own thread: a full pipe would otherwise block the child forever.
@@ -60,12 +61,12 @@ pub(crate) fn command_output(cmd: &mut Command) -> Option<String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < TIMEOUT => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) if started.elapsed() < timeout => std::thread::sleep(std::time::Duration::from_millis(20)),
             _ => { let _ = child.kill(); let _ = child.wait(); return None }
         }
     };
     // A process the child left behind can hold stdout open long after it exits: wait only until the same deadline.
-    let out = rx.recv_timeout(TIMEOUT.saturating_sub(started.elapsed())).ok()?;
+    let out = rx.recv_timeout(timeout.saturating_sub(started.elapsed())).ok()?;
     status.success().then(|| String::from_utf8_lossy(&out).trim().to_string())
 }
 
@@ -2203,6 +2204,15 @@ mod tests {
         assert_eq!(output("sh", &["-c", "echo hi"]).as_deref(), Some("hi"));
         assert_eq!(output("sh", &["-c", "exit 3"]), None);
         assert_eq!(output("ripple-no-such-program", &[]), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_slow_tool_is_killed_at_the_callers_deadline() {
+        let started = std::time::Instant::now();
+        // exec keeps the sleeper in the child process, so timing out kills it too.
+        assert_eq!(command_output(command("sh").args(["-c", "exec sleep 30"]), std::time::Duration::from_millis(100)), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "the caller's deadline must replace the default 30 seconds");
     }
 
     /// Asks this machine's media player, battery, Bluetooth, camera and microphone, as the

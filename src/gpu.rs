@@ -149,7 +149,9 @@ mod imp {
                         Ok(())
                     });
                 }
-                crate::system::command_output(cmd.args(["-i", &active, "--query-gpu=pci.bus_id,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"]))
+                // Bound the query to the shortest hardware refresh interval, so a slow driver
+                // cannot hold up CPU, memory and network readings for the usual tool timeout.
+                crate::system::command_output(cmd.args(["-i", &active, "--query-gpu=pci.bus_id,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"]), std::time::Duration::from_millis(500))
                     .map(|out| nvidia_smi(&out)).unwrap_or_default()
             } else { HashMap::new() };
             cards.into_iter().filter_map(|(address, name, asleep)| {
