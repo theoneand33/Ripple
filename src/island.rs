@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 
 use rune::time::LocalTime;
 use rune::{
-    Align, AppHandle, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, ExclusiveZone, GesturePhase, El, Image, ImageCache, Key, KeyEvent, Live, LoopSpec, OverlayHandle, OverlayInput, OverlayPlacement,
+    Align, AppHandle, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, ExclusiveZone, GesturePhase, El, Image, ImageCache, Key, KeyEvent, Live, LoopSpec, OverlayHandle, OverlayPlacement,
     Phase, ScreenEdge, Shadow, Shortcut, ShortcutId, Spring, SurfaceFit, SystemMaterial, Transition, Tx, Vec2, Waker, WheelEvent, WindowHandle, col, el, icon, row, text,
 };
 
@@ -212,13 +212,6 @@ impl Host {
     pub fn spawn<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(&mut Island, T) + Send + 'static) {
         let me = self.clone();
         std::thread::spawn(move || { let answer = work(); me.update(move |s, _| done(s, answer)) });
-    }
-
-    /// Rune gives a layer-shell overlay input only where an open modal allows: an open menu alone.
-    /// The whole overlay takes input while one is open, so a press outside the menu reaches it and
-    /// closes it, and the pointer doesn't leave the overlay for the window under the Island.
-    fn take_all_input(&self, all: bool) {
-        if let Host::Overlay(h, ..) = self { h.set_input(if all { OverlayInput::All } else { OverlayInput::Regions }) }
     }
 
     /// Lets a click give the overlay keyboard focus; a window takes it on click already.
@@ -1972,7 +1965,6 @@ impl Island {
 
         let menu_open = self.open_select.is_some();
         if std::mem::replace(&mut self.menu_was_open, menu_open) != menu_open {
-            if let Some(me) = &self.me { me.take_all_input(menu_open) }
             // The menu closed. Rune reports the Island's hover again only once layout settles, so a
             // pointer last on the menu or the Island gets a moment to reach the Island (its hover
             // cancels the close); elsewhere, the next poll lets the Island rest.
@@ -2009,6 +2001,7 @@ impl Island {
 
     /// Runs once the window exists: the pollers start here, after the first frame.
     pub fn start(&mut self, waker: Waker) {
+        if !rune::is_headless() { self.clipboard.watch(waker.clone()) }
         self.images = Some(ImageCache::new(waker));
         self.clipboard_decode();
         self.begin();
@@ -2282,7 +2275,7 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     // Behind everything, so the Island, its dock and bubbles still take their own presses.
     for (i, Rounded { rect: [x, y, w, h], .. }) in s.safe_zones().into_iter().enumerate() {
         canvas = canvas.child(el().key(format!("safe-zone-{i}")).hit().absolute(x, y).size(w, h).a11y_hidden()
-            .on_press_tx(Island::close)
+            .on_press(Island::close)
             .on_hover_change(move |s: &mut Island, hovered, tx| s.set_over(4 + i, hovered, tx)));
     }
     // Windows lets the window take a held drag near the Island (platform::DROP_NEAR); this catches it there, behind the Island.
@@ -2370,7 +2363,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
             s.bubble_hovered = hovered.then_some(kind);
             s.set_over(2, hovered, tx)
         })
-        .on_press_tx(move |s: &mut Island, tx| s.open_bubble(kind, tx))
+        .on_press(move |s: &mut Island, tx: &mut Tx| s.open_bubble(kind, tx))
         .child(content)
 }
 
@@ -2448,7 +2441,7 @@ fn glance(s: &Island, fg: Color) -> El {
         // A code goes before a meeting batched with it: it expires in minutes.
         Some(alert) if let Some(code) = s.reminder_code.as_deref().filter(|_| s.copyable()) => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(alert)).font(style).color(color))
-            .child(alert_button(cfg, "copy-code", format!("Copy code {code}"), code).on_press_tx(Island::copy_code)),
+            .child(alert_button(cfg, "copy-code", format!("Copy code {code}"), code).on_press(Island::copy_code)),
         Some(alert) if s.joinable() => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(alert)).font(style).color(color))
             // The button shows the host: a shared event's link is someone else's, so the user sees where it goes.
@@ -3992,7 +3985,8 @@ mod tests {
             t3_devices: vec![crate::config::T3Device { name: "Laptop".into(), url: "http://127.0.0.1:3773".into(), token: "t".into(), detected: false }],
             ..Config::default()
         });
-        let mut rt = rune::Runtime::new(s, view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+        let size = (s.placement.canvas_w, CANVAS.1);
+        let mut rt = rune::Runtime::new(s, view, size, rune::Env { system_dark: true, scale: 1.0 });
         let mut t = 0.0;
         let mut step = |rt: &mut rune::Runtime<Island>, n: usize| for _ in 0..n {
             t += 1.0 / 60.0;
@@ -4055,9 +4049,15 @@ mod tests {
         // A press outside the Island closes the menu, and the Island rests.
         click(&mut rt, &mut step, trigger);
         assert_eq!(rt.state.open_select, Some("model"));
-        click(&mut rt, &mut step, (lx + lw + 100.0, ly + lh / 2.0));
+        let outside = (lx + lw + 100.0, ly + lh / 2.0);
+        let takes_click = |rt: &rune::Runtime<Island>| rt.hit_regions().iter().any(|&[l, t, r, b]| {
+            (l..r).contains(&outside.0) && (t..b).contains(&outside.1)
+        });
+        assert!(takes_click(&rt), "outside press {outside:?} missing from overlay regions {:?}", rt.hit_regions());
+        click(&mut rt, &mut step, outside);
         step(&mut rt, 120);
         assert_eq!((rt.state.open_select, rt.state.mode), (None, Mode::Still));
+        assert!(!takes_click(&rt), "the overlay becomes click-through again");
     }
 
     #[test]

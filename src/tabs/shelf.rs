@@ -471,7 +471,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
         header = header.child(tool(s, "new-folder", &icons::FOLDER_PLUS, &label).on_press(|s: &mut Island| { let files = selection(s); new_folder(s, files) }));
     }
     header = header.child(tool(s, "phone-shelf", &icons::SMARTPHONE, "Send to or receive from a phone").on_press(|s: &mut Island| s.shelf.phone = super::Phone::Choosing));
-    header = header.child(tool(s, "paste-shelf", &icons::CLIPBOARD_PASTE, "Add from clipboard").on_press_tx(paste));
+    header = header.child(tool(s, "paste-shelf", &icons::CLIPBOARD_PASTE, "Add from clipboard").on_press(paste));
     if !s.cfg.shelf.is_empty() {
         header = header.child(tool(s, "clear-shelf", &icons::TRASH, "Clear shelf").on_press(|s: &mut Island| {
             let mut gone = Vec::new();
@@ -513,7 +513,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
             .w(84.0).padding(8.0).gap(6.0).items_center().radius(s.cfg.radius(12.0))
             .fill(if selected { accent::blue().alpha(0.22) } else { fg.alpha(0.0) })
             .hover(if selected { accent::blue().alpha(0.3) } else { fg.alpha(0.08 * fg.a) }).press(fg.alpha(0.14 * fg.a))
-            .on_press_tx(move |s: &mut Island, tx| select(s, &picked, tx.mods()))
+            .on_press(move |s: &mut Island, tx: &mut Tx| select(s, &picked, tx.mods()))
             .transition(Transition::opacity())
             .drag_out(move |_: &Island| Some(DragItem::new().file(&out)))
             .on_drag_end(move |s: &mut Island, outcome, _| {

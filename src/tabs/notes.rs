@@ -137,11 +137,11 @@ struct Block { lang: String, code: Vec<Range<usize>> }
 /// The syntax colours of a block's code in `text`. A block that names no language, or one Rune has no
 /// lexer for, keeps the text colour. Rune caches each block's, so a key typed elsewhere costs nothing here.
 fn code_colors(text: &str, block: &Block, theme: &SyntaxTheme) -> Vec<Span> {
-    if !syntax::known(&block.lang) { return Vec::new() }
+    if rune_highlights::Lang::from_name(&block.lang).is_none() { return Vec::new() }
     // Lexed as one text, so a comment or string over several quoted lines is one.
     let code: String = block.code.iter().map(|r| &text[r.clone()]).collect();
     let (mut spans, mut at, mut lines) = (Vec::new(), 0, block.code.iter().peekable());
-    for found in theme.spans(&syntax::highlight(Some(&block.lang), &code), 0) {
+    for found in theme.spans(&syntax::Highlighter::builtin().highlight(Some(&block.lang), &code), 0) {
         let (start, end) = (found.start as usize, found.end as usize);
         while let Some(line) = lines.peek() {
             let (a, b) = (start.max(at), end.min(at + line.len()));

@@ -184,7 +184,7 @@ pub fn view(s: &Island) -> El {
                 .child(icon(glyph, 15.0).color(fg.alpha(0.7 * fg.a)).a11y_hidden())
                 .child(text(name).font(s.cfg.font(14.0, 600.0)).color(fg).single_line().truncate().max_w(220.0).a11y_hidden())
                 .child(text(detail).font(s.cfg.font(12.0, 400.0)).color(fg.alpha(0.5 * fg.a)).single_line().truncate().grow(1.0).min_w(0.0).a11y_hidden())
-                .on_press_tx(move |s: &mut Island, tx| { s.finder.pick = i; s.search_open(tx) }),
+                .on_press(move |s: &mut Island, tx: &mut Tx| { s.finder.pick = i; s.search_open(tx) }),
         );
     }
     col().key("search").w_full().h_full().px(14.0).py(14.0).gap(8.0)

@@ -87,13 +87,13 @@ pub fn view(s: &Island) -> El {
         return col().key("ask").w_full().h_full().pt(16.0).px(24.0).pb(20.0).gap(8.0)
             .transition(Transition::blur_replace())
             .child(col().w_full().grow(1.0).min_h(0.0).padding(8.0).scrolls().child(input))
-            .child(row().w_full().justify_end().child(button(s, "chatsubmit", "Ask", s.ai.can_ask()).on_press_tx(Island::ask_ai)));
+            .child(row().w_full().justify_end().child(button(s, "chatsubmit", "Ask", s.ai.can_ask()).on_press(Island::ask_ai)));
     }
     let turns = s.ai.turns.iter().enumerate().fold(col().key("turns").w_full().px(8.0).pt(10.0).pb(12.0).gap(14.0), |list, (i, t)| list.child(turn(s, i, t)));
     let follow_up = row().key("follow-up").w_full().gap(8.0).center_y()
         .child(pill(s, "new-chat", "New chat").h(34.0).radius(s.cfg.radius(17.0)).on_press(|s: &mut Island| s.ai.new_chat()))
         .child(field(s, "follow-up-input", &s.ai.ask, "Ask a follow-up", |s| &mut s.ai.ask, Island::ask_ai))
-        .child(button(s, "chatsubmit", "Ask", s.ai.can_ask()).on_press_tx(Island::ask_ai));
+        .child(button(s, "chatsubmit", "Ask", s.ai.can_ask()).on_press(Island::ask_ai));
     col().key("chat").w_full().h_full().px(16.0).pt(8.0).pb(14.0).gap(10.0)
         .transition(Transition::blur_replace())
         // Follows an answer as it streams, until scrolled up.

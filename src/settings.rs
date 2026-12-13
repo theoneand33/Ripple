@@ -847,7 +847,7 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                         .on_edit(|s: &mut Settings| &mut s.folder).on_change(|s: &mut Settings, _| s.folder_error = None)
                         .on_submit(|s: &mut Settings, _| s.add_typed_folder()).build(k).grow(1.0))
                     .child(IconButton::new(&icons::PLUS).label("Track folder").on_press(Settings::add_typed_folder).build(k))
-                    .child(Button::new("Choose…").on_press_tx(Settings::pick_folder).build(k)));
+                    .child(Button::new("Choose…").on_press(Settings::pick_folder).build(k)));
             if let Some(e) = &s.folder_error { list = list.child(text(e).key("folder-error").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.8)).wrap()) }
             for (i, folder) in cfg.shelf_folders.iter().enumerate() {
                 let name = folder.display().to_string();
@@ -964,8 +964,8 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             let mut backup = vec![
                 text("A file of every setting, tasks and notes included. It holds your API keys and passwords: keep it private.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
                 row().key("backup-buttons").w_full().gap(8.0).flex_wrap()
-                    .child(Button::new("Export settings…").variant(ButtonVariant::Contrast).on_press_tx(Settings::export).build(k))
-                    .child(Button::new("Import settings…").on_press_tx(Settings::import).build(k)),
+                    .child(Button::new("Export settings…").variant(ButtonVariant::Contrast).on_press(Settings::export).build(k))
+                    .child(Button::new("Import settings…").on_press(Settings::import).build(k)),
             ];
             if let Some(t) = &s.transfer { backup.push(text(t).key("transfer").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.8)).wrap()) }
             sections.push(section(s, "backup", "Back up", backup));
