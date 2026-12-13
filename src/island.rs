@@ -510,7 +510,7 @@ pub struct Island {
 }
 
 /// Whether a setting needs to know which app is in front.
-fn needs_front(cfg: &Config) -> bool { cfg.screen_time || !cfg.hide_apps.is_empty() }
+fn needs_front(cfg: &Config) -> bool { cfg.screen_time || !cfg.hide_apps.is_empty() || (cfg!(any(windows, target_os = "linux")) && cfg.fps_counter) }
 
 /// The first of `tabs` whose name, or one of its words, starts with `typed` (lower case).
 fn tab_named(tabs: &[Tab], typed: &str) -> Option<Tab> {
@@ -2083,17 +2083,23 @@ impl Island {
         let store = self.store.clone();
         // No rule and no break reminders, no query: the default pays nothing.
         every(1000, move || { let f = { let c = store.get(); (c.fullscreen != FullscreenRule::NoChange || c.eye_breaks || c.hourly_breaks || c.quiet_fullscreen) && platform::fullscreen() }; h.update_if(move |s, _| s.set_fullscreen(f)); });
+        let (fps, fps_changes) = crate::fps::Wake::new(self.cfg.fps_counter);
+        self.fps_kick = Some(fps.clone());
+        let focus = fps.clone();
         let (h, store) = (me.clone(), self.store.clone());
         let (kick, kicked) = std::sync::mpsc::channel();
         self.front_kick = Some(kick);
-        // One watcher of the app in front for Hide for apps and Screen Time, asleep while both are off.
+        // One foreground watcher for Hide for apps, Screen Time and FPS, asleep while all are off.
         std::thread::spawn(move || {
             use std::sync::mpsc::RecvTimeoutError::Disconnected;
             let mut presence = crate::presence::Watch::default();
             loop {
                 let cfg = store.get();
                 if !needs_front(&cfg) { if kicked.recv().is_err() { return } else { continue } }
-                let front = platform::front();
+                focus.changed();
+                // FPS resolves its own presentation target: XWayland can work even when
+                // this desktop cannot name the native Wayland app in front.
+                let front = if cfg.screen_time || !cfg.hide_apps.is_empty() { platform::front() } else { Ok(None) };
                 let on = matches!(&front, Ok(Some(f)) if cfg.hide_apps.iter().any(|a| a.owns(&f.names)));
                 let reading = cfg.screen_time.then(|| crate::screentime::Reading::now(front.map(|f| f.map(|f| f.program)).and_then(|f| Ok((f, presence.read()?)))));
                 h.update_if(move |s, tx| {
@@ -2125,13 +2131,10 @@ impl Island {
             move || crate::mirror::watch(move || store.get().mirror_notifications, |n| h.update_if(move |s, _| { s.mirror(n); false }))
         });
         let h = me.clone();
-        let (kick, kicked) = crate::fps::Wake::new(self.cfg.fps_counter);
-        self.fps_kick = Some(kick.clone());
-        let focus = kick.clone();
-        std::thread::spawn(move || crate::games::watch(|g| h.update_if(move |s, tx| s.report(tx, |s, _| s.set_game(g))), focus));
+        std::thread::spawn(move || crate::games::watch(|g| h.update_if(move |s, tx| s.report(tx, |s, _| s.set_game(g)))));
         let (h, quit) = (me.clone(), self.fps_quit.clone());
         let refused = me.clone();
-        std::thread::spawn(move || crate::fps::watch(kick, kicked, quit,
+        std::thread::spawn(move || crate::fps::watch(fps, fps_changes, quit,
             |r| h.update_if(move |s, tx| s.report(tx, |s, _| s.set_fps(r))),
             |why| refused.update(move |s, _| if let Some(settings) = &s.settings_app { settings.update(move |s, _| s.fps_refused = Some(why)) })));
         self.discord_watch();
@@ -3692,6 +3695,18 @@ mod tests {
         // A hidden Plugins tab stops their ticks, so their activities go with it.
         s.cfg.hidden_tabs.push(Tab::Plugins);
         assert!(s.activities().is_empty());
+    }
+
+    #[test]
+    fn fps_alone_keeps_foreground_monitoring_awake_on_supported_platforms() {
+        let mut cfg = Config::default();
+        cfg.screen_time = false;
+        cfg.hide_apps.clear();
+        assert!(!needs_front(&cfg));
+        cfg.fps_counter = true;
+        assert_eq!(needs_front(&cfg), cfg!(any(windows, target_os = "linux")));
+        cfg.fps_counter = false;
+        assert!(!needs_front(&cfg));
     }
 
     #[test]

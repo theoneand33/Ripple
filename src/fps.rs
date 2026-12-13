@@ -120,7 +120,7 @@ impl Quit {
     fn done(&self) -> bool { *self.0.lock().unwrap_or_else(|e| e.into_inner()) }
 }
 
-/// Match found already watches windows. Wake the idle counter only on changes.
+/// The shared foreground watcher wakes the idle counter; settings wake it immediately.
 #[derive(Clone)]
 pub struct Wake {
     enabled: Arc<std::sync::atomic::AtomicBool>,
@@ -150,7 +150,7 @@ impl Wake {
 
 /// Calls `on` once a second with the game in front's rate while enabled, and with None when
 /// there is none; `refused` once with why, when the OS won't let Ripple count frames. Asleep
-/// while off or idle until a setting or foreground change. Call it on a thread of its own.
+/// while off or idle until a setting or foreground check. Call it on a thread of its own.
 pub fn watch(wake: Wake, kicked: std::sync::mpsc::Receiver<Change>, quit: Quit, on: impl Fn(Option<Rate>), refused: impl Fn(String)) {
     #[cfg(not(any(windows, target_os = "linux")))]
     { let _ = (wake, kicked, quit, on, refused); }
@@ -267,9 +267,28 @@ mod presents {
     #[derive(Default)]
     pub struct Presents {
         streams: BTreeMap<(Kind, u64), Frames>,
+        pending: BTreeMap<(Kind, u32), (u64, u32, u64)>,
     }
 
     impl Presents {
+        /// Runtime start/stop pairs belong to the same thread. Keep the original frame time,
+        /// but do not count a call until the runtime reports that it submitted a frame.
+        pub fn begin(&mut self, kind: Kind, thread: u32, stream: u64, flags: u32, at: u64) {
+            self.pending.insert((kind, thread), (stream, flags, at));
+        }
+
+        pub fn end(&mut self, kind: Kind, thread: u32, result: u32) {
+            let Some((stream, flags, at)) = self.pending.remove(&(kind, thread)) else { return };
+            // These HRESULT success statuses also submit no frame: DXGI occlusion,
+            // mode-change-in-progress, no-desktop-access, and D3D9 S_PRESENT_OCCLUDED.
+            let visible = match kind {
+                Kind::Dxgi => !matches!(result, 0x087a0001 | 0x087a0008 | 0x087a0005),
+                Kind::D3d9 => result != 0x08760878,
+                Kind::Kernel => false,
+            };
+            if (result as i32) >= 0 && visible { self.push(kind, stream, flags, at) }
+        }
+
         pub fn push(&mut self, kind: Kind, stream: u64, flags: u32, at: u64) {
             // DXGI_PRESENT_TEST checks status without presenting. D3D9's flags
             // have different meanings and must not be interpreted as DXGI flags.
@@ -308,9 +327,9 @@ mod etw {
     use windows_sys::core::GUID;
 
     const NAME: &str = "Ripple FPS";
-    /// Microsoft-Windows-DXGI: Present_Start (42), PresentMultiplaneOverlay_Start (55).
+    /// Microsoft-Windows-DXGI: Present start/stop (42/43), multiplane overlay (55/56).
     const DXGI: GUID = GUID::from_u128(0xCA11C036_0102_4A2D_A6AD_F03CFED5D3C9);
-    /// Microsoft-Windows-D3D9: Present_Start (1).
+    /// Microsoft-Windows-D3D9: Present start/stop (1/2).
     const D3D9: GUID = GUID::from_u128(0x783ACA0A_790E_4D7F_8451_AA850511C6B9);
     /// Microsoft-Windows-DxgKrnl: Present_Info (184), under its Present keyword alone.
     const DXGKRNL: GUID = GUID::from_u128(0x802EC45A_1E99_4B83_9920_87C98277BA9D);
@@ -485,24 +504,32 @@ mod etw {
         if header.ProcessId != shared.pid { return }
         let (provider, id) = (header.ProviderId, header.EventDescriptor.Id);
         let is = |g: GUID| (provider.data1, provider.data2, provider.data3, provider.data4) == (g.data1, g.data2, g.data3, g.data4);
-        let (kind, property) = if is(DXGI) && matches!(id, 42 | 55) {
-            (Kind::Dxgi, "pIDXGISwapChain")
-        } else if is(D3D9) && id == 1 {
-            (Kind::D3d9, "pSwapchain")
+        let (kind, property, stop) = if is(DXGI) && matches!(id, 42 | 43 | 55 | 56) {
+            let stop = matches!(id, 43 | 56);
+            (Kind::Dxgi, if stop { "Result" } else { "pIDXGISwapChain" }, stop)
+        } else if is(D3D9) && matches!(id, 1 | 2) {
+            let stop = id == 2;
+            (Kind::D3d9, if stop { "Result" } else { "pSwapchain" }, stop)
         } else if is(DXGKRNL) && id == 184 {
-            (Kind::Kernel, "hWindow")
+            (Kind::Kernel, "hWindow", false)
         } else { return };
         let mut events = shared.events.lock().unwrap_or_else(|e| e.into_inner());
         // Cache each manifest version and pointer width, including unsupported layouts.
         let key = (kind, id, header.EventDescriptor.Version, header.Flags & (EVENT_HEADER_FLAG_32_BIT_HEADER | EVENT_HEADER_FLAG_64_BIT_HEADER) as u16);
-        let Some(layout) = events.layouts.entry(key).or_insert_with(|| Layout::load(record, property, kind == Kind::Dxgi)) else { return };
+        let Some(layout) = events.layouts.entry(key).or_insert_with(|| Layout::load(record, property, kind == Kind::Dxgi && !stop)) else { return };
         if record.UserData.is_null() { return }
         // SAFETY: ETW owns UserDataLength bytes for the duration of the callback.
         let data = unsafe { std::slice::from_raw_parts(record.UserData as *const u8, record.UserDataLength as usize) };
-        let Some(stream) = layout.stream.read(data) else { return };
+        let Some(value) = layout.value.read(data) else { return };
         let flags = match layout.flags { Some(field) => { let Some(flags) = field.read(data) else { return }; flags as u32 }, None => 0 };
         let at = to_ns(header.TimeStamp, shared.frequency);
-        events.presents.push(kind, stream, flags, at);
+        if stop {
+            events.presents.end(kind, header.ThreadId, value as u32);
+        } else if kind == Kind::Kernel {
+            events.presents.push(kind, value, flags, at);
+        } else {
+            events.presents.begin(kind, header.ThreadId, value, flags, at);
+        }
     }
 
     #[derive(Default)]
@@ -522,12 +549,12 @@ mod etw {
         }
     }
 
-    struct Layout { stream: Field, flags: Option<Field> }
+    struct Layout { value: Field, flags: Option<Field> }
 
     impl Layout {
         /// Resolve fixed scalar fields once per schema. No TDH calls on subsequent frames.
         /// Reject variable-length or structured prefixes: their offsets cannot be cached.
-        fn load(record: &EVENT_RECORD, stream_name: &str, needs_flags: bool) -> Option<Self> {
+        fn load(record: &EVENT_RECORD, value_name: &str, needs_flags: bool) -> Option<Self> {
             let mut bytes = 0;
             // SAFETY: the record is valid during this callback; the first call queries size.
             unsafe { TdhGetEventInformation(record, 0, std::ptr::null(), std::ptr::null_mut(), &mut bytes); }
@@ -538,7 +565,7 @@ mod etw {
             if unsafe { TdhGetEventInformation(record, 0, std::ptr::null(), info, &mut bytes) } != ERROR_SUCCESS { return None }
             let data = unsafe { std::slice::from_raw_parts(storage.as_ptr() as *const u8, bytes as usize) };
             let mut offset = 0usize;
-            let (mut stream, mut flags) = (None, None);
+            let (mut value, mut flags) = (None, None);
             for i in 0..unsafe { (*info).TopLevelPropertyCount } as usize {
                 let start = std::mem::offset_of!(TRACE_EVENT_INFO, EventPropertyInfoArray).checked_add(i.checked_mul(size_of::<EVENT_PROPERTY_INFO>())?)?;
                 let property = data.get(start..start.checked_add(size_of::<EVENT_PROPERTY_INFO>())?)?;
@@ -557,9 +584,9 @@ mod etw {
                 if unsafe { TdhGetPropertySize(record, 0, std::ptr::null(), 1, &descriptor, &mut size) } != ERROR_SUCCESS { return None }
                 let field = Field { offset, size: size as usize };
                 let name = String::from_utf16(&name[..name.len() - 1]).ok()?;
-                if name == stream_name { stream = Some(field) }
+                if name == value_name { value = Some(field) }
                 if needs_flags && name == "Flags" { flags = Some(field) }
-                if stream.is_some() && (!needs_flags || flags.is_some()) { return Some(Self { stream: stream?, flags }) }
+                if value.is_some() && (!needs_flags || flags.is_some()) { return Some(Self { value: value?, flags }) }
                 offset = offset.checked_add(size as usize)?;
             }
             None
@@ -590,6 +617,7 @@ mod etw {
                             Size: size_of::<EVENT_HEADER>() as u16,
                             ProviderId: DXGI,
                             ProcessId: shared.pid,
+                            ThreadId: 7,
                             Flags: EVENT_HEADER_FLAG_64_BIT_HEADER as u16,
                             EventDescriptor: EVENT_DESCRIPTOR { Id: id, Opcode: 1, Level: TRACE_LEVEL_INFORMATION as u8, Keyword: API_KEYWORD, ..Default::default() },
                             TimeStamp: i * 10,
@@ -602,10 +630,17 @@ mod etw {
                     };
                     // SAFETY: the record, payload and context live through the callback.
                     unsafe { on_event(&mut record) };
+                    let mut result = 0u32;
+                    record.EventHeader.EventDescriptor.Id = id + 1;
+                    record.EventHeader.EventDescriptor.Opcode = 2;
+                    record.UserData = &mut result as *mut u32 as *mut _;
+                    record.UserDataLength = size_of::<u32>() as u16;
+                    // SAFETY: the completion payload and context also live through the callback.
+                    unsafe { on_event(&mut record) };
                 }
             }
             let mut events = shared.events.lock().unwrap();
-            assert_eq!(events.layouts.len(), 2);
+            assert_eq!(events.layouts.len(), 4);
             assert!(events.layouts.values().all(Option::is_some));
             assert_eq!(events.presents.rate(2 * super::super::SECOND).unwrap().fps, 100);
         }
@@ -794,6 +829,60 @@ mod tests {
     use super::*;
 
     const MS: u64 = 1_000_000;
+
+    #[test]
+    fn failed_present_retries_do_not_inflate_fps_or_keep_it_alive() {
+        use presents::{Kind, Presents};
+        for kind in [Kind::Dxgi, Kind::D3d9] {
+            let mut p = Presents::default();
+            for i in 0..=200 {
+                let at = i * 10 * MS;
+                p.begin(kind, 7, 1, 0, at);
+                p.end(kind, 7, 0);
+                for retry in 1..10 {
+                    p.begin(kind, 7, 1, 0, at + retry * MS);
+                    p.end(kind, 7, 0x887a000a); // DXGI_ERROR_WAS_STILL_DRAWING
+                }
+            }
+            assert_eq!(p.rate(2009 * MS), Some(Rate { fps: 100, low: Some(100) }));
+            p.begin(kind, 7, 1, 0, 4 * SECOND);
+            p.end(kind, 7, 0x88760868); // D3DERR_DEVICELOST
+            assert_eq!(p.rate(4 * SECOND), None);
+        }
+    }
+
+    #[test]
+    fn present_completions_match_threads_and_exclude_non_frames() {
+        use presents::{Kind, Presents};
+        let mut p = Presents::default();
+        for i in 0..=200 {
+            let at = i * 10 * MS;
+            p.begin(Kind::Dxgi, 1, 1, 0, at);
+            p.begin(Kind::D3d9, 1, 2, 0, at + MS);
+            p.begin(Kind::Dxgi, 2, 3, 0, at + 2 * MS);
+            p.end(Kind::Dxgi, 99, 0); // A stop without a start cannot complete another thread.
+            p.end(Kind::Dxgi, 2, 0x087a0001); // DXGI_STATUS_OCCLUDED
+            p.end(Kind::D3d9, 1, 0x08760878); // S_PRESENT_OCCLUDED
+            p.end(Kind::Dxgi, 1, 0);
+            p.end(Kind::Dxgi, 1, 0); // A duplicate completion cannot add a frame.
+            p.begin(Kind::Dxgi, 1, 1, 1, at + 3 * MS); // DXGI_PRESENT_TEST
+            p.end(Kind::Dxgi, 1, 0);
+        }
+        assert_eq!(p.rate(2003 * MS), Some(Rate { fps: 100, low: Some(100) }));
+        for status in [0x087a0001, 0x087a0008, 0x087a0005] {
+            p.begin(Kind::Dxgi, 1, 1, 0, 4 * SECOND);
+            p.end(Kind::Dxgi, 1, status);
+        }
+        // An incomplete Present call is not a submitted frame either.
+        p.begin(Kind::D3d9, 1, 2, 1, 4 * SECOND);
+        assert_eq!(p.rate(4 * SECOND), None);
+        // A later start replaces the incomplete call on that thread.
+        for i in 0..=100 {
+            p.begin(Kind::D3d9, 1, 2, 1, 5 * SECOND + i * 20 * MS);
+            p.end(Kind::D3d9, 1, 0x08760877); // S_PRESENT_MODE_CHANGED is a visible success.
+        }
+        assert_eq!(p.rate(7 * SECOND), Some(Rate { fps: 50, low: Some(50) }));
+    }
 
     #[test]
     fn swapchains_are_timed_separately_and_follow_the_active_stream() {

@@ -79,10 +79,10 @@ pub fn game<S: AsRef<str>>(keys: &[S]) -> Option<&'static str> {
 
 /// Calls `on` once a second with the match waiting now, League's first. Runs for good: call it
 /// on a thread of its own.
-pub fn watch(on: impl Fn(Option<Match>), focus: crate::fps::Wake) {
+pub fn watch(on: impl Fn(Option<Match>)) {
     let flagged: Arc<Mutex<Vec<Match>>> = Arc::default();
     let f = flagged.clone();
-    std::thread::spawn(move || attention(move |m| *f.lock().unwrap_or_else(|e| e.into_inner()) = m, focus));
+    std::thread::spawn(move || attention(move |m| *f.lock().unwrap_or_else(|e| e.into_inner()) = m));
     let agent = league_agent();
     let mut lockfile = Lockfile::default();
     loop {
@@ -104,13 +104,13 @@ pub fn answer(m: &Match) {
 }
 
 /// Reports every game window asking for attention, each time that changes.
-fn attention(report: impl Fn(Vec<Match>) + Send + 'static, focus: crate::fps::Wake) {
+fn attention(report: impl Fn(Vec<Match>) + Send + 'static) {
     #[cfg(windows)]
-    shell::watch(report, focus);
+    shell::watch(report);
     #[cfg(target_os = "linux")]
-    x11_watch(report, focus);
+    x11_watch(report);
     #[cfg(target_os = "macos")]
-    let _ = (report, focus);
+    let _ = report;
 }
 
 // --- League of Legends ---
@@ -199,7 +199,6 @@ mod shell {
     // The shell hook's codes as WPARAM, to match on; these shadow windows-sys' u32 ones.
     const HSHELL_WINDOWDESTROYED: usize = 2;
     const HSHELL_WINDOWACTIVATED: usize = 4;
-    const HSHELL_REDRAW: usize = 6;
     const HSHELL_RUDEAPPACTIVATED: usize = 0x8004;
     const HSHELL_FLASH: usize = 0x8006;
     /// A flash with no word since is over: no match waits longer to be accepted.
@@ -238,7 +237,7 @@ mod shell {
     }
 
     /// A flashing game shows until its window comes forward or closes, or `HOLD` passes.
-    pub fn watch(report: impl Fn(Vec<Match>), focus: crate::fps::Wake) {
+    pub fn watch(report: impl Fn(Vec<Match>)) {
         let (tx, rx) = std::sync::mpsc::channel();
         if EVENTS.set(Mutex::new(tx)).is_err() { return }
         std::thread::spawn(listen);
@@ -249,11 +248,7 @@ mod shell {
                 Ok((HSHELL_FLASH, hwnd)) => if let Some(game) = super::game(&crate::platform::window_names(hwnd)) {
                     flagged.insert(hwnd, (Match { game, target: Target::Window(crate::platform::WindowId::Hwnd(hwnd)) }, Instant::now()));
                 },
-                Ok((HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED | HSHELL_WINDOWDESTROYED, hwnd)) => {
-                    flagged.remove(&hwnd);
-                    focus.changed();
-                }
-                Ok((HSHELL_REDRAW, _)) => focus.changed(),
+                Ok((HSHELL_WINDOWACTIVATED | HSHELL_RUDEAPPACTIVATED | HSHELL_WINDOWDESTROYED, hwnd)) => { flagged.remove(&hwnd); }
                 Ok(_) | Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -269,13 +264,11 @@ mod shell {
 
 /// Polls X11 each second; reconnects after an error, such as the X server restarting.
 #[cfg(target_os = "linux")]
-fn x11_watch(report: impl Fn(Vec<Match>), focus: crate::fps::Wake) {
+fn x11_watch(report: impl Fn(Vec<Match>)) {
     let mut last = None;
     loop {
         if let Ok((conn, screen)) = x11rb::connect(None) {
-            let mut watched = None;
             while let Ok(now) = x11_scan(&conn, screen) {
-                if x11_focus(&conn, screen, &focus, &mut watched).is_err() { break }
                 if last.as_ref() != Some(&now) { report(now.clone()); last = Some(now) }
                 std::thread::sleep(Duration::from_secs(1));
             }
@@ -284,39 +277,6 @@ fn x11_watch(report: impl Fn(Vec<Match>), focus: crate::fps::Wake) {
         if last.take().is_some_and(|l| !l.is_empty()) { report(Vec::new()) }
         std::thread::sleep(Duration::from_secs(10));
     }
-}
-
-/// Drain property notifications alongside Match found. With no game in front the
-/// counter sleeps, including when the user stays in one window for hours.
-#[cfg(target_os = "linux")]
-fn x11_focus(conn: &impl x11rb::connection::Connection, screen: usize, focus: &crate::fps::Wake, watched: &mut Option<u32>) -> Result<(), Box<dyn std::error::Error>> {
-    use x11rb::protocol::Event;
-    use x11rb::protocol::xproto::{AtomEnum, ChangeWindowAttributesAux, ConnectionExt, EventMask};
-    let root = conn.setup().roots[screen].root;
-    let listen = |window, mask| conn.change_window_attributes(window, &ChangeWindowAttributesAux::new().event_mask(mask)).map(|_| ());
-    let enabled = focus.enabled();
-    if !enabled && watched.is_none() { return Ok(()) }
-    if enabled != watched.is_some() {
-        listen(root, if enabled { EventMask::PROPERTY_CHANGE } else { EventMask::NO_EVENT })?;
-    }
-    let mut changed = enabled != watched.is_some();
-    while let Some(event) = conn.poll_for_event()? {
-        if let Event::PropertyNotify(e) = event {
-            changed |= e.window == root || Some(e.window) == *watched;
-        }
-    }
-    if !changed { return Ok(()) }
-    let next = if enabled {
-        let active = conn.intern_atom(false, b"_NET_ACTIVE_WINDOW")?.reply()?.atom;
-        Some(conn.get_property(false, root, active, AtomEnum::WINDOW, 0, 1)?.reply()?.value32().and_then(|mut v| v.next()).unwrap_or(0))
-    } else { None };
-    if next != *watched {
-        if let Some(w) = watched.take().filter(|w| *w != 0) { listen(w, EventMask::NO_EVENT)? }
-        if let Some(w) = next.filter(|w| *w != 0) { listen(w, EventMask::PROPERTY_CHANGE)? }
-        *watched = next;
-    }
-    focus.changed();
-    Ok(())
 }
 
 /// Game windows with the urgency hint or _NET_WM_STATE_DEMANDS_ATTENTION.
