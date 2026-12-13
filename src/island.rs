@@ -2118,9 +2118,9 @@ impl Island {
                 let Some(period) = interval else { monitor = None; continue };
                 let start = std::time::Instant::now();
                 if h.is_visible() {
-                    let stats = Some(monitor.get_or_insert_with(system::Monitor::new).sample());
+                    let stats = monitor.get_or_insert_with(system::Monitor::new).sample();
                     h.update_if(move |s, _| {
-                        if !tabs::shows(s, Tab::System) || s.stats == stats { return false }
+                        if stats.is_none() || !tabs::shows(s, Tab::System) || s.stats == stats { return false }
                         s.stats = stats;
                         true
                     });

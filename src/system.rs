@@ -1527,10 +1527,13 @@ impl Monitor {
     pub fn new() -> Monitor {
         let mut sys = sysinfo::System::new();
         sys.refresh_cpu_usage();
+        sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_cpu().with_memory());
         Monitor { sys, disks: sysinfo::Disks::new_with_refreshed_list(), nets: sysinfo::Networks::new_with_refreshed_list(), gpus: crate::gpu::Reader::new(), at: std::time::Instant::now() }
     }
 
-    pub fn sample(&mut self) -> Stats {
+    /// Rate measurements need a baseline at least one CPU update interval old.
+    pub fn sample(&mut self) -> Option<Stats> {
+        if self.at.elapsed() < sysinfo::MINIMUM_CPU_UPDATE_INTERVAL { return None }
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
         // Re-list, so a mounted or unmounted disk is noticed.
@@ -1560,7 +1563,7 @@ impl Monitor {
         let procs = self.sys.processes().values();
         let top_cpu = top(procs.clone().map(|p| (name(p), p.cpu_usage() / cores)), 3);
         let top_mem = top(procs.map(|p| (name(p), p.memory())), 3);
-        Stats {
+        Some(Stats {
             cpu: self.sys.global_cpu_usage(),
             mem_used: self.sys.used_memory(),
             mem_total: self.sys.total_memory(),
@@ -1571,7 +1574,7 @@ impl Monitor {
             top_cpu,
             top_mem,
             gpus: self.gpus.read(),
-        }
+        })
     }
 }
 
@@ -2007,6 +2010,16 @@ Get-StartApps -EA SilentlyContinue | ForEach-Object {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hardware_rates_wait_for_a_cpu_baseline() {
+        let mut monitor = Monitor::new();
+        // Fix the baseline's age so scheduling delays cannot change which path is tested.
+        monitor.at = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        assert!(monitor.sample().is_none());
+        monitor.at = std::time::Instant::now() - sysinfo::MINIMUM_CPU_UPDATE_INTERVAL;
+        assert!(monitor.sample().is_some());
+    }
 
     #[test]
     fn pcm_peak_is_the_loudest_sample() {

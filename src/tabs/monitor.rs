@@ -88,8 +88,7 @@ pub fn view(s: &Island) -> El {
 /// The space between tiles.
 const TILE_GAP: f32 = 10.0;
 
-/// One line per graphics card, as many as a tile holds: its name and use, and its memory when
-/// the tile spans `slots` of a row's three with room for it.
+/// Each graphics card's name, use and memory. A narrow tile puts memory on a second line.
 fn gpus(s: &Island, gpus: &[crate::gpu::Gpu], slots: usize) -> El {
     let fg = s.cfg.text();
     let muted = fg.alpha(0.55 * fg.a);
@@ -106,9 +105,14 @@ fn gpus(s: &Island, gpus: &[crate::gpu::Gpu], slots: usize) -> El {
         let value = match &memory { Some(m) if slots > 1 => format!("{:.0}% · {m}", g.busy), _ => format!("{:.0}%", g.busy) };
         let label = match &memory { Some(m) => format!("{}: {:.0}% busy, {m} memory", g.name, g.busy), None => format!("{}: {:.0}% busy", g.name, g.busy) };
         let color = if g.busy >= 85.0 { accent::red() } else { fg };
-        lines = lines.child(row().key(format!("monitor-gpu-{i}")).role("listitem").label(label).w_full().gap(8.0).center_y()
+        let body = row().w_full().gap(8.0).center_y()
             .child(text(&g.name).font(s.cfg.font(12.0, 500.0)).color(muted).grow(1.0).min_w(0.0).truncate().a11y_hidden())
-            .child(text(value).font(s.cfg.font(12.0, 600.0).features("'tnum' 1")).color(color).single_line().a11y_hidden()));
+            .child(text(value).font(s.cfg.font(12.0, 600.0).features("'tnum' 1")).color(color).single_line().a11y_hidden());
+        let mut line = col().key(format!("monitor-gpu-{i}")).role("listitem").label(label).w_full().gap(1.0).child(body);
+        if slots == 1 && let Some(memory) = memory {
+            line = line.child(text(memory).font(s.cfg.font(11.0, 400.0).features("'tnum' 1")).color(muted).single_line().a11y_hidden());
+        }
+        lines = lines.child(line);
     }
     tile.child(lines)
 }
