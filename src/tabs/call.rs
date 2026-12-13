@@ -7,6 +7,7 @@ use rune::{El, col, el, icon, row, text};
 
 use super::{Live, accent, discord, empty};
 use crate::calls::{self, App};
+use crate::config::Tab;
 use crate::icons;
 use crate::island::Island;
 
@@ -22,6 +23,13 @@ pub struct Calls {
 }
 
 impl Calls {
+    /// Discord's app mute cannot undo a device mute. Keep its device control until readback
+    /// confirms it is unmuted, including while a command is still running.
+    fn needs_unmute(&self) -> bool {
+        self.detected.is_some_and(|(app, _)| app == App::Discord)
+            && (self.mute_pending || self.mic.as_ref().is_some_and(|m| m.1))
+    }
+
     fn begin_mute(&mut self) -> Option<(String, bool)> {
         if self.mute_pending { return None }
         let mic = self.mic.clone()?;
@@ -49,10 +57,15 @@ impl Island {
             _ => (app, now),
         });
         let old = std::mem::replace(&mut self.calls.mic, app.and(mic));
-        if self.tab == crate::config::Tab::Call && !self.visible_tabs().contains(&self.tab) {
-            self.set_tab(self.first_tab());
-        }
+        self.call_tab_refresh();
         before != self.calls.detected || old != self.calls.mic
+    }
+
+    pub(crate) fn call_tab_refresh(&mut self) {
+        if self.tab == Tab::Call && !self.visible_tabs().contains(&self.tab) {
+            let tab = if self.visible_tabs().contains(&Tab::Discord) && discord::in_call(self) { Tab::Discord } else { self.first_tab() };
+            self.set_tab(tab);
+        }
     }
 
     /// Mutes or unmutes the microphone for every app, then reads back what the OS made of it.
@@ -64,21 +77,26 @@ impl Island {
             calls::set_muted(call.0, &id, !muted)
         }, move |s, read| {
             s.calls.finish_mute(read, Instant::now());
+            s.call_tab_refresh();
         });
     }
 }
 
-/// The call this tab shows: the one found, unless it is Discord's and Discord's API shows it.
+/// Discord takes over once its API shows the call and the device needs no unmute control.
 pub fn current(s: &Island) -> Option<(App, Instant)> {
     if !s.cfg.call_controls { return None }
-    s.calls.detected.filter(|(app, _)| *app != App::Discord || !discord::in_call(s))
+    s.calls.detected.filter(|(app, _)| *app != App::Discord || !discord::in_call(s) || s.calls.needs_unmute())
+}
+
+pub fn tab(s: &Island) -> Tab {
+    if discord::live(s).is_some() && (!s.cfg.call_controls || !s.calls.needs_unmute()) { Tab::Discord } else { Tab::Call }
 }
 
 fn length(since: Instant) -> String { calls::duration(since.elapsed().as_secs_f64()) }
 
 /// The call as a live activity: Discord's, else the one found, with its length; red while muted.
 pub fn live(s: &Island) -> Option<Live> {
-    discord::live(s).or_else(|| {
+    discord::live(s).filter(|_| !s.cfg.call_controls || !s.calls.needs_unmute()).or_else(|| {
         let (app, since) = current(s)?;
         if s.cfg.hidden_tabs.contains(&crate::config::Tab::Call) { return None }
         let muted = s.calls.mic.as_ref().is_some_and(|m| m.1);
@@ -219,5 +237,38 @@ mod tests {
         assert_eq!(s.tab, next, "navigation keeps working immediately after takeover");
         s.cfg.hidden_tabs.push(Tab::Discord);
         assert!(super::live(&s).is_none(), "hiding Discord also hides its call");
+    }
+
+    #[test]
+    fn discord_takeover_waits_for_the_device_to_be_unmuted() {
+        for pending in [false, true] {
+            let mut s = island(Config { hidden_tabs: Vec::new(), discord_id: "1".into(), discord_secret: "s".into(), ..Config::default() });
+            s.calls_set(Some(App::Discord), Some(("42".into(), !pending)), Instant::now());
+            s.set_tab(Tab::Call);
+            if pending { assert!(s.calls.begin_mute().is_some()) }
+            s.discord_set(Ok(crate::discord::Voice {
+                channel: Some(crate::discord::Channel { id: "c".into(), name: "General".into(), members: Vec::new() }),
+                mute: false, deaf: false,
+            }));
+            assert_eq!(s.tab, Tab::Call, "takeover must keep a muted or pending device accessible");
+            assert!(s.visible_tabs().contains(&Tab::Call));
+            assert_eq!(super::tab(&s), Tab::Call, "the call bubble must open the device control");
+            if pending {
+                s.calls.finish_mute(Some(true), Instant::now());
+                s.call_tab_refresh();
+            }
+            assert_eq!(super::live(&s).map(|l| l.key), Some("meeting-muted"));
+            s.cfg.call_controls = false;
+            assert_eq!(super::tab(&s), Tab::Discord);
+            assert_eq!(super::live(&s).map(|l| l.key), Some("call"));
+            s.cfg.call_controls = true;
+            assert_eq!(s.calls.begin_mute(), Some(("42".into(), true)), "unmute remains available");
+            s.calls.finish_mute(Some(false), Instant::now());
+            s.call_tab_refresh();
+            assert_eq!(s.tab, Tab::Discord, "unmute readback completes takeover immediately");
+            assert!(!s.visible_tabs().contains(&Tab::Call));
+            assert_eq!(super::tab(&s), Tab::Discord);
+            assert_eq!(super::live(&s).map(|l| l.key), Some("call"));
+        }
     }
 }

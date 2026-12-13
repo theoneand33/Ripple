@@ -154,7 +154,7 @@ pub enum Bubble {
 impl Bubble {
     /// The tab a press opens, when the activity has one.
     fn tab(self, s: &Island) -> Option<Tab> {
-        match self { Bubble::Phone => Some(Tab::Shelf), Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(if tabs::discord_live(s).is_some() { Tab::Discord } else { Tab::Call }), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
+        match self { Bubble::Phone => Some(Tab::Shelf), Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(tabs::call_tab(s)), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
     }
 }
 
@@ -3620,11 +3620,11 @@ mod tests {
         s.discord_set(call(true, false));
         assert!(s.live().unwrap().ends_with(" · Ada"), "the speaker shows");
         assert_eq!(s.discord.since, since);
-        assert_eq!(tabs::discord_live(&s).map(|l| l.key), Some("call-speaking"));
+        assert_eq!(tabs::call_live(&s).map(|l| l.key), Some("call-speaking"));
         s.discord_set(call(true, true));
-        assert_eq!(tabs::discord_live(&s).map(|l| l.key), Some("call-muted"));
+        assert_eq!(tabs::call_live(&s).map(|l| l.key), Some("call-muted"));
         s.discord_set(Ok(crate::discord::Voice { deaf: true, ..call(true, true).unwrap() }));
-        assert_eq!(tabs::discord_live(&s).map(|l| l.key), Some("call-deaf"));
+        assert_eq!(tabs::call_live(&s).map(|l| l.key), Some("call-deaf"));
 
         let session = |key: &str, working| crate::agents::Session { key: key.into(), agent: "claude".into(), working, ..Default::default() };
         s.agents.sessions = vec![session("a", false)];

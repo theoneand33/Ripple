@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use rune::{Color, El, Image, SurfaceFit, col, el, icon, row, text};
 
 use super::{Live, Scrolls, accent, card, clip, empty};
-use crate::config::{Config, Tab};
+use crate::config::Config;
 use crate::discord::{self as api, App, Command, Member, Voice};
 use crate::icons;
 use crate::island::{Island, fetch_image};
@@ -57,10 +57,7 @@ impl Island {
         let urls: Vec<String> = voice.iter().flat_map(|v| &v.channel).flat_map(|c| &c.members)
             .filter_map(|m| m.avatar.clone()).filter(|u| self.discord.requested.insert(u.clone())).collect();
         self.discord.voice = Some(voice);
-        if self.tab == Tab::Call && !self.visible_tabs().contains(&self.tab) {
-            let tab = if self.visible_tabs().contains(&Tab::Discord) { Tab::Discord } else { self.first_tab() };
-            self.set_tab(tab);
-        }
+        self.call_tab_refresh();
         let Some(me) = self.me.clone() else { return };
         for url in urls {
             let me2 = me.clone();

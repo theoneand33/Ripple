@@ -790,6 +790,12 @@ fn island_spec() -> AppSpec<Island> {
                 s.tab = Tab::Call;
                 discord_scene(s);
             }),
+            ("meeting-discord-muted-takeover", |s| {
+                s.calls_set(Some(calls::App::Discord), Some(("demo".into(), true)), std::time::Instant::now());
+                s.mode = Mode::Large;
+                s.tab = Tab::Call;
+                discord_scene(s);
+            }),
             ("call-agents", |s| {
                 discord_scene(s);
                 s.agents.sessions = vec![agents::Session { key: "a".into(), agent: "claude".into(), working: true, ..Default::default() }];
