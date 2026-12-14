@@ -98,7 +98,7 @@ pub fn view(s: &Island) -> El {
                 .child(text(name).font(s.cfg.font(12.0, 700.0)).color(muted).w(46.0).a11y_hidden())
                 .child(text(value.clone()).font(s.cfg.font(14.0, 600.0).features("'tnum' 1")).color(fg).grow(1.0).min_w(0.0).truncate().a11y_hidden())
                 .child(icon(if copied { &icons::CHECK } else { &icons::COPY }, 14.0).color(muted).a11y_hidden())
-                .on_press_tx(move |s: &mut Island, tx: &mut Tx| { tx.copy(value.clone()); s.colors.copied = Some(name) }),
+                .on_press(move |s: &mut Island, tx: &mut Tx| { tx.copy(value.clone()); s.colors.copied = Some(name) }),
         );
     }
     let label = if s.colors.picking { "Click anywhere on screen…" } else { "Pick from screen" };

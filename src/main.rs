@@ -53,6 +53,8 @@ mod stocks;
 mod stremflix;
 mod system;
 mod t3;
+#[cfg(target_os = "macos")]
+mod tap;
 mod task;
 mod tabs;
 mod track;
@@ -62,7 +64,7 @@ mod vpn;
 #[cfg(test)]
 mod testserver;
 
-use rune::{App, AppHandle, AppSpec, MacWindowOptions, RunOptions, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, WindowHandle, WindowOptions, WindowSpec};
+use rune::{App, AppHandle, AppSpec, RunOptions, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, WindowHandle, WindowOptions, WindowSpec};
 
 use config::{Store, Tab};
 use island::{CANVAS, Host, Island, Mode};
@@ -163,6 +165,7 @@ fn island_spec() -> AppSpec<Island> {
         on_key: Some(Island::key),
         scenes: &[
             ("quick", |s| { s.cfg.standby = true; s.mode = Mode::Quick }),
+            ("quick-no-bounce", |s| { s.cfg.bounce = false; s.cfg.standby = true; s.mode = Mode::Quick }),
             ("charging", |s| { s.cfg.standby = true; s.mode = Mode::Quick; (s.percent, s.charging) = (Some(80), true) }),
             ("volume", |s| { let tx = &mut rune::Tx::default(); s.set_levels(Some(40), None, tx); s.set_levels(Some(70), None, tx); }),
             ("brightness", |s| { let tx = &mut rune::Tx::default(); s.set_levels(None, Some(40), tx); s.set_levels(None, Some(85), tx); }),
@@ -444,6 +447,15 @@ fn island_spec() -> AppSpec<Island> {
                 s.mode = Mode::Large;
                 s.tab = Tab::ScreenText;
                 s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/icons/icon.png").as_slice()).map(|i| tabs::Shot::new(i, None));
+            }),
+            ("screenshot-copied", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::ScreenText;
+                let png = include_bytes!("../assets/scenes/receipt.png");
+                let preview = rune::ImageCache::new(std::sync::Arc::new(|| {})).load(png.to_vec());
+                let _ = preview.wait();
+                s.screen_text.shot = rune::ClipboardImage::from_png(png.as_slice()).map(|i| tabs::Shot::new(i, Some(preview)));
+                s.screen_text.note = Some(Ok("Screenshot copied".into()));
             }),
             ("screenshot-saved", |s| {
                 s.mode = Mode::Large;
@@ -792,6 +804,13 @@ fn island_spec() -> AppSpec<Island> {
                 let mut tx = rune::Tx::default();
                 s.set_track(Some(system::Track { name: "Song".into(), artist: "Artist".into(), playing: true, progress: Some((89, 200)), ..Default::default() }), &mut tx);
             }),
+            ("overview-length", |s| {
+                s.show_track_length = true;
+                s.mode = Mode::Large;
+                s.tab = Tab::Overview;
+                let mut tx = rune::Tx::default();
+                s.set_track(Some(system::Track { name: "Song".into(), artist: "Artist".into(), playing: true, progress: Some((89, 200)), ..Default::default() }), &mut tx);
+            }),
             ("overview-lyrics", |s| {
                 s.cfg.lyrics = true;
                 s.mode = Mode::Large;
@@ -945,6 +964,7 @@ fn settings_spec() -> AppSpec<Settings> {
         scenes: &[
             ("tabs", |s| s.page = Page::Tabs),
             ("appearance", |s| s.page = Page::Appearance),
+            ("appearance-no-bounce", |s| { s.page = Page::Appearance; s.cfg.bounce = false }),
             ("appearance-sun", |s| { s.page = Page::Appearance; s.cfg.auto_theme = true }),
             ("features", |s| s.page = Page::Features),
             ("features-quiet", |s| { s.page = Page::Features; s.cfg.quiet_hours = true; s.cfg.quiet_fullscreen = true }),
@@ -988,6 +1008,7 @@ fn settings_spec() -> AppSpec<Settings> {
                 s.away = vec!["/run/media/me/Camera/DCIM/100CANON".into()];
             }),
             ("panel-tasks", |s| s.page = Page::Tab(Tab::Tasks)),
+            ("panel-music-refused", |s| { s.page = Page::Tab(Tab::Overview); s.audio_access = Some(system::AudioAccess::Denied) }),
         ],
         ..AppSpec::new("Ripple Settings", (720.0, 720.0), || unreachable!("state comes from WindowSpec::state"), settings::view)
     }
@@ -1000,7 +1021,7 @@ fn settings_spec() -> AppSpec<Settings> {
 fn settings_window<S: 'static>(app: &mut App<S>, state: Settings, deferred: bool) -> (AppHandle<Settings>, WindowHandle) {
     let spec = WindowSpec::new("settings", settings_spec()).state(state);
     let spec = if deferred { spec.map_app(App::windowless) } else { spec };
-    let (settings, window) = app.window(spec.options(WindowOptions { visible: false, min_size: Some((600.0, 400.0)), ..Default::default() }));
+    let (settings, window) = app.window(spec.options(WindowOptions::default().visible(false).min_size((600.0, 400.0))));
     // Headless, a scene's own apps stay.
     if !rune::is_headless() {
         let handle = settings.clone();
@@ -1009,29 +1030,33 @@ fn settings_window<S: 'static>(app: &mut App<S>, state: Settings, deferred: bool
     (settings, window)
 }
 
-/// Whether the Wayland compositor offers `zwlr_layer_shell_v1` (KDE, wlroots; not GNOME).
+/// Whether Wayland offers layer-shell and background clipboard events, respectively.
 #[cfg(target_os = "linux")]
-fn has_layer_shell() -> bool {
+fn wayland_support() -> (bool, bool) {
     use wayland_client::{Connection, Dispatch, QueueHandle, globals::{GlobalListContents, registry_queue_init}, protocol::wl_registry::WlRegistry};
     struct Probe;
     impl Dispatch<WlRegistry, GlobalListContents> for Probe {
         fn event(_: &mut Self, _: &WlRegistry, _: <WlRegistry as wayland_client::Proxy>::Event, _: &GlobalListContents, _: &Connection, _: &QueueHandle<Self>) {}
     }
-    let Ok(conn) = Connection::connect_to_env() else { return false };
-    let Ok((globals, _)) = registry_queue_init::<Probe>(&conn) else { return false };
-    globals.contents().with_list(|list| list.iter().any(|g| g.interface == "zwlr_layer_shell_v1"))
+    let Ok(conn) = Connection::connect_to_env() else { return (false, false) };
+    let Ok((globals, _)) = registry_queue_init::<Probe>(&conn) else { return (false, false) };
+    globals.contents().with_list(|list| {
+        let has = |name: &str| list.iter().any(|g| g.interface == name);
+        (has("zwlr_layer_shell_v1"), has("ext_data_control_manager_v1") || has("zwlr_data_control_manager_v1"))
+    })
 }
 
 /// Wayland lets no ordinary window place or raise itself, so there the Island is a layer-shell
 /// overlay on a windowless app. Without layer-shell (GNOME) it stays an XWayland window: Rune's
 /// XWayland fallback refuses overlays that take keys.
 #[cfg(target_os = "linux")]
-fn overlay_island(screens: Vec<Screen>, store: Store) -> Vec<rune::AnyWindowSpec> {
-    use rune::{Align, KeyPolicy, OverlayInput, OverlayOptions, OverlaySpec, ScreenEdge};
+fn overlay_island(screens: Vec<Screen>, store: Store, data_control: bool) -> Vec<rune::AnyWindowSpec> {
+    use rune::{Align, KeyPolicy, OverlayInput, OverlayOptions, OverlaySpec};
     use std::sync::{Arc, atomic::AtomicBool};
     let spec = AppSpec { fonts: FONTS, families: FAMILIES, ..AppSpec::new("Ripple", (1.0, 1.0), || (), |_, _| rune::el()) };
     let mut host = App::new(spec).windowless();
-    let state = Island::new(store.clone(), screens.clone());
+    let mut state = Island::new(store.clone(), screens.clone());
+    state.clipboard.focused_only = !data_control;
     let screen = state.screen();
     let [_, _, width, height] = state.placement.frame();
     let (placement, zone, span) = state.layer();
@@ -1044,7 +1069,7 @@ fn overlay_island(screens: Vec<Screen>, store: Store) -> Vec<rune::AnyWindowSpec
         xwayland_input: true,
         ..Default::default()
     };
-    let spec = OverlaySpec { name: "ripple", size: (width, height), edge: ScreenEdge::Top, margin: 0.0, align: Align::Start, inset: 0.0, interactive: true, view: island::view };
+    let spec = OverlaySpec::new("ripple", (width, height), island::view).align(Align::Start).interactive(true);
     let overlay = host.overlay(
         spec.options(options).exclusive_zone(zone).span_edge(span).setup(Island::start).poll(Island::poll).on_key(Island::key).on_focus(Island::window_focus),
         state,
@@ -1093,14 +1118,14 @@ fn main() {
     // No console: the agent reads the hook's answer from the stdout it piped.
     if args.first().is_some_and(|a| a == "hook") { std::process::exit(agents::cli(&args[1..])) }
     #[cfg(target_os = "linux")]
-    let wayland = {
+    let (wayland, data_control) = {
         let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
         // Headless tools (scenes, snapshots) still drive the Island as a window.
-        let overlay = wayland && !rune::is_headless() && has_layer_shell();
+        let (overlay, data_control) = if wayland && !rune::is_headless() { wayland_support() } else { (false, false) };
         // SAFETY: single-threaded here, before the event loop or any thread starts.
         unsafe { system::note_wayland(!overlay && std::env::var_os("DISPLAY").is_some()) };
         if wayland && !rune::is_headless() { system::install_desktop_entry(APP_ID) }
-        overlay
+        (overlay, data_control)
     };
     rune::set_app_id(APP_ID);
 
@@ -1108,7 +1133,7 @@ fn main() {
         let screens = Screen::all(displays);
         let store = Store::open();
         #[cfg(target_os = "linux")]
-        if wayland { return overlay_island(screens, store) }
+        if wayland { return overlay_island(screens, store, data_control) }
         // The Island only takes focus when clicked, never on launch (macOS and Windows).
         // Saves a note typed since the last per-second save: macOS Quit and logout, Windows logoff and shutdown.
         let mut app = App::new(island_spec()).keep_running().open_inactive().on_focus(Island::window_focus).on_quit(|s, _| s.quitting());
@@ -1118,6 +1143,8 @@ fn main() {
         let (settings_app, settings_window) = settings_window(&mut app, settings_state, false);
 
         let mut state = Island::new(store, screens);
+        #[cfg(target_os = "linux")]
+        { state.clipboard.focused_only = system::wayland_session() }
         state.me = Some(island.clone());
         state.settings = Some(settings_window);
         state.settings_app = Some(settings_app);
@@ -1135,18 +1162,12 @@ fn main() {
         });
         if !rune::is_headless() { start_tray(island.clone()) }
 
-        let options = WindowOptions {
-            transparent: true,
-            borderless: true,
-            always_on_top: true,
-            resizable: false,
-            position,
-            min_size: Some((0.0, 0.0)),
-            ..Default::default()
-        };
+        let mut options = WindowOptions::default().transparent(true).borderless(true).always_on_top(true)
+            .resizable(false).min_size((0.0, 0.0));
+        options.position = position;
         // CanJoinAllSpaces | Stationary | IgnoresCycle | FullScreenAuxiliary, at the pop-up menu level.
-        let options = options.macos(MacWindowOptions::default().shadow(false).level(101).collection_behavior(1 | 16 | 64 | 256));
-        vec![rune::AnyWindowSpec::from(WindowSpec::from_app("island", app).configured_options(options))]
+        let options = options.macos(|m| m.shadow(false).level(101).collection_behavior(1 | 16 | 64 | 256));
+        vec![rune::AnyWindowSpec::from(WindowSpec::from_app("island", app).options(options))]
     });
 }
 
