@@ -266,7 +266,7 @@ pub fn each_second(s: &mut Island, now: f64) -> bool {
     if s.chime_due() && !rune::is_headless() { std::thread::spawn(crate::sound::play_chime); }
     let phone = s.phone_tick();
     // A call's length counts up on the Island.
-    let call = s.cfg.call_controls && (s.discord.since.is_some() || call::current(s).is_some());
+    let call = s.cfg.call_controls && (discord::in_call(s) || call::current(s).is_some());
     clocks | plugins | agents | phone | call | s.prompter_tick(now)
 }
 

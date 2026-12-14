@@ -21,6 +21,8 @@ pub struct Discord {
     /// The user's voice, or why it can't show; None until the watcher first reports.
     pub voice: Option<Result<Voice, String>>,
     pub since: Option<std::time::Instant>,
+    /// Last confirmed channel, retained across IPC errors to resume its timer on reconnect.
+    channel: Option<String>,
     /// Loaded avatars by URL.
     avatars: HashMap<String, Image>,
     /// Avatars asked for, loaded or not: each is fetched once, failed ones included.
@@ -49,10 +51,12 @@ impl Island {
     }
 
     pub fn discord_set(&mut self, voice: Result<Voice, String>) {
-        let channel = voice.as_ref().ok().and_then(|v| v.channel.as_ref());
-        let previous = self.discord.voice.as_ref().and_then(|v| v.as_ref().ok()).and_then(|v| v.channel.as_ref());
-        if channel.map(|c| &c.id) != previous.map(|c| &c.id) {
-            self.discord.since = channel.map(|_| std::time::Instant::now());
+        if let Ok(voice) = &voice {
+            let channel = voice.channel.as_ref().map(|c| &c.id);
+            if channel != self.discord.channel.as_ref() {
+                self.discord.since = channel.map(|_| std::time::Instant::now());
+                self.discord.channel = channel.cloned();
+            }
         }
         let urls: Vec<String> = voice.iter().flat_map(|v| &v.channel).flat_map(|c| &c.members)
             .filter_map(|m| m.avatar.clone()).filter(|u| self.discord.requested.insert(u.clone())).collect();
@@ -86,7 +90,43 @@ fn voice(s: &Island) -> Result<&Voice, &str> {
 }
 
 pub fn in_call(s: &Island) -> bool {
-    s.discord.since.is_some() && !s.cfg.discord_id.trim().is_empty() && !s.cfg.discord_secret.trim().is_empty()
+    s.discord.voice.as_ref().is_some_and(|v| v.as_ref().is_ok_and(|v| v.channel.is_some()))
+        && !s.cfg.discord_id.trim().is_empty() && !s.cfg.discord_secret.trim().is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Store;
+
+    #[test]
+    fn reconnecting_resumes_the_same_channel_timer_but_a_leave_or_move_resets_it() {
+        let mut s = Island::new(Store::memory(Config {
+            discord_id: "1".into(), discord_secret: "s".into(), ..Config::default()
+        }), Vec::new());
+        let call = |id: &str| Ok(Voice {
+            channel: Some(api::Channel { id: id.into(), name: "General".into(), members: Vec::new() }),
+            ..Voice::default()
+        });
+        s.discord_set(call("first"));
+        let start = s.discord.since;
+        s.discord_set(Err("Connection lost".into()));
+        assert_eq!(s.discord.since, start);
+        assert!(!in_call(&s), "an unavailable reading cannot take over detected call controls");
+        assert!(live(&s).is_none());
+        s.discord_set(call("first"));
+        assert_eq!(s.discord.since, start, "reconnect resumes the ongoing call");
+        assert!(in_call(&s));
+        s.discord_set(Err("Connection lost".into()));
+        s.discord_set(call("second"));
+        let moved = s.discord.since;
+        assert!(moved > start, "a different channel starts a new timer");
+        s.discord_set(Ok(Voice::default()));
+        assert!(s.discord.since.is_none(), "confirmed leave clears the timer");
+        assert!(!in_call(&s));
+        s.discord_set(call("second"));
+        assert!(s.discord.since > moved, "rejoining the same channel starts a new timer");
+    }
 }
 
 /// The call the user is in, as a live activity: who speaks, green; red while muted or deafened.
