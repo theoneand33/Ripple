@@ -2117,15 +2117,20 @@ impl Island {
                 while let Ok(next) = receive.try_recv() { interval = next }
                 let Some(period) = interval else { monitor = None; continue };
                 let start = std::time::Instant::now();
-                if h.is_visible() {
-                    let stats = monitor.get_or_insert_with(system::Monitor::new).sample();
+                let wait = if h.is_visible() {
+                    let monitor = monitor.get_or_insert_with(system::Monitor::new);
+                    let stats = monitor.sample();
+                    // The first reading follows the baseline, rather than waiting a full
+                    // refresh period. Later readings keep the user's chosen cadence.
+                    let wait = if stats.is_none() { monitor.ready_in() } else { period.saturating_sub(start.elapsed()) };
                     h.update_if(move |s, _| {
                         if stats.is_none() || !tabs::shows(s, Tab::System) || s.stats == stats { return false }
                         s.stats = stats;
                         true
                     });
-                } else { monitor = None }
-                match receive.recv_timeout(period.saturating_sub(start.elapsed())) {
+                    wait
+                } else { monitor = None; period };
+                match receive.recv_timeout(wait) {
                     Ok(next) => { interval = next; if next.is_none() { monitor = None } }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,

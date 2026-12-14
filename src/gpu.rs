@@ -14,15 +14,15 @@ pub struct Gpu {
     pub name: String,
     /// Percent busy: its busiest engine, as Task Manager counts it.
     pub busy: f32,
-    /// Bytes used and in all of the card's own memory; None for one that has none to speak of.
+    /// Used and total bytes of the driver's dedicated allocation; None when no total is reported.
     pub memory: Option<(u64, u64)>,
 }
 
-/// Used and total bytes of a card's own memory. An integrated GPU's carve-out (often 128 to 512 MB)
-/// isn't where its work lives (it shares system memory), so only a gigabyte or more counts.
+/// Keep the driver's dedicated allocation, including integrated GPUs' reserved memory.
+/// Capacity alone cannot distinguish an integrated GPU from a small discrete card.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn own_memory(used: u64, total: u64) -> Option<(u64, u64)> {
-    (total >= 1 << 30).then_some((used.min(total), total))
+    (total > 0).then_some((used.min(total), total))
 }
 
 pub use imp::Reader;
@@ -50,7 +50,13 @@ mod imp {
         pub fn new() -> Reader { Reader::at("/") }
 
         pub fn at(root: impl Into<PathBuf>) -> Reader {
-            Reader { root: root.into(), idle: HashMap::new(), names: HashMap::new() }
+            let mut reader = Reader { root: root.into(), idle: HashMap::new(), names: HashMap::new() };
+            // Prime Intel's rate counter alongside the CPU baseline, without querying NVIDIA
+            // or waking suspended cards. The first sample can then include GPU usage too.
+            for (address, device, vendor) in reader.drm_cards() {
+                if vendor == INTEL && !suspended(&device) { reader.intel_busy(&address, &device); }
+            }
+            reader
         }
 
         /// The cards that could be read, in PCI order. Blocks for `nvidia-smi` while an NVIDIA card is awake.
@@ -454,6 +460,13 @@ mod tests {
     use super::shared::{adapter, busiest_engines};
 
     #[test]
+    fn dedicated_allocations_are_not_classified_by_capacity() {
+        assert_eq!(super::own_memory(128 << 20, 512 << 20), Some((128 << 20, 512 << 20)));
+        assert_eq!(super::own_memory(3 << 30, 2 << 30), Some((2 << 30, 2 << 30)));
+        assert_eq!(super::own_memory(0, 0), None);
+    }
+
+    #[test]
     fn an_adapter_is_its_busiest_engine_summed_over_processes() {
         let s = |n: &str, v: f64| (n.to_string(), v);
         let samples = [
@@ -511,7 +524,7 @@ mod tests {
             let dir = root("amd");
             card(&dir, "card0", "0000:03:00.0", &[("vendor", "0x1002\n"), ("device", "0x73bf\n"), ("power/runtime_status", "active\n"),
                 ("gpu_busy_percent", "37\n"), ("mem_info_vram_used", "2147483648\n"), ("mem_info_vram_total", "17163091968\n")]);
-            // An APU's small carve-out isn't memory of its own; a suspended card is idle and not read.
+            // A suspended card is idle and its memory is not read.
             card(&dir, "card1", "0000:07:00.0", &[("vendor", "0x1002\n"), ("device", "0x1638\n"), ("power/runtime_status", "suspended\n"),
                 ("gpu_busy_percent", "99\n"), ("mem_info_vram_used", "1\n"), ("mem_info_vram_total", "536870912\n")]);
             // A virtual GPU has nothing to read.
@@ -529,7 +542,7 @@ mod tests {
             let dir = root("intel");
             card(&dir, "card1", "0000:00:02.0", &[("vendor", "0x8086\n"), ("device", "0x3e92\n"), ("drm/card1/gt/gt0/rc6_residency_ms", "1000\n")]);
             let mut reader = Reader::at(&dir);
-            assert_eq!(reader.read(), vec![], "the first reading has nothing to compare");
+            // Construction primes the counter: even the first sample has a baseline.
             // Idle for none of the time since: fully busy.
             let gpus = reader.read();
             assert_eq!(gpus.len(), 1);

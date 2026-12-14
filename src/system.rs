@@ -1532,9 +1532,14 @@ impl Monitor {
         Monitor { sys, disks: sysinfo::Disks::new_with_refreshed_list(), nets: sysinfo::Networks::new_with_refreshed_list(), gpus: crate::gpu::Reader::new(), at: std::time::Instant::now() }
     }
 
+    /// How much longer the rate baseline needs before a sample can be read.
+    pub fn ready_in(&self) -> std::time::Duration {
+        sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.saturating_sub(self.at.elapsed())
+    }
+
     /// Rate measurements need a baseline at least one CPU update interval old.
     pub fn sample(&mut self) -> Option<Stats> {
-        if self.at.elapsed() < sysinfo::MINIMUM_CPU_UPDATE_INTERVAL { return None }
+        if !self.ready_in().is_zero() { return None }
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
         // Re-list, so a mounted or unmounted disk is noticed.
@@ -2017,8 +2022,10 @@ mod tests {
         let mut monitor = Monitor::new();
         // Fix the baseline's age so scheduling delays cannot change which path is tested.
         monitor.at = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        assert_eq!(monitor.ready_in(), sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
         assert!(monitor.sample().is_none());
         monitor.at = std::time::Instant::now() - sysinfo::MINIMUM_CPU_UPDATE_INTERVAL;
+        assert!(monitor.ready_in().is_zero());
         assert!(monitor.sample().is_some());
     }
 
