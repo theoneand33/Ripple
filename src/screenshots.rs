@@ -33,11 +33,15 @@ pub struct Screenshots {
 }
 
 impl Screenshots {
-    /// Ripple starts a capture of its own.
-    pub fn taking(&mut self) { self.ours = Some((SystemTime::now(), None)) }
+    /// Only Windows autosaves Ripple's capture into a watched folder: macOS uses a temporary
+    /// file, and Linux's portal file is removed after reading.
+    pub fn taking(&mut self) { self.ours = cfg!(windows).then(|| (SystemTime::now(), None)) }
 
-    /// Ripple's capture ended.
-    pub fn taken(&mut self) { if let Some((_, end)) = &mut self.ours { *end = Some(SystemTime::now()) } }
+    /// A canceled or failed capture saved nothing to suppress.
+    pub fn taken(&mut self, saved: bool) {
+        if !saved { self.ours = None }
+        else if let Some((_, end)) = &mut self.ours { *end = Some(SystemTime::now()) }
+    }
 
     /// Whether a file written at `at` came from Ripple's own capture. Filesystem times can be a
     /// moment coarse, and the tool saves a moment after it hands the shot over.
@@ -86,6 +90,13 @@ impl Island {
         let (path, _) = self.screenshots.shown.take()?;
         self.end_alert(Alert::Screenshot);
         Some(path)
+    }
+
+    /// Opens the screenshot from either the Island's surface or its accessible Open button.
+    pub fn open_screenshot_alert(&mut self) {
+        if let Some(path) = self.take_screenshot_alert() {
+            std::thread::spawn(move || crate::system::open_file(&path));
+        }
     }
 }
 
@@ -253,10 +264,20 @@ mod tests {
         let now = SystemTime::now();
         assert!(!s.ours(now), "none taken");
         s.taking();
-        assert!(s.ours(SystemTime::now()), "while the user selects");
-        s.taken();
-        assert!(s.ours(SystemTime::now() + Duration::from_secs(2)), "saved a moment after");
+        assert_eq!(s.ours(SystemTime::now()), cfg!(windows), "only Windows autosaves Ripple's capture");
+        s.taken(true);
+        assert_eq!(s.ours(SystemTime::now() + Duration::from_secs(2)), cfg!(windows), "Windows saves a moment after");
         assert!(!s.ours(SystemTime::now() + Duration::from_secs(10)), "a later one is the user's");
         assert!(!s.ours(now - Duration::from_secs(10)), "and so is an earlier one");
+    }
+
+    #[test]
+    fn a_canceled_or_failed_capture_does_not_suppress_screenshots() {
+        let mut s = Screenshots::default();
+        s.taking();
+        let at = SystemTime::now();
+        s.taken(false);
+        assert!(!s.ours(at), "even a file saved before cancellation is the user's");
+        assert!(!s.ours(at + Duration::from_secs(2)), "no grace period after cancellation or failure");
     }
 }

@@ -834,8 +834,8 @@ impl Island {
     /// The alert showing carries a verification code to copy.
     fn copyable(&self) -> bool { self.alert() == Some(Alert::Reminder) && self.reminder_code.is_some() }
 
-    /// The alert showing has a button: an event's Join, a code's Copy, or a match's Show or Accept.
-    fn has_button(&self) -> bool { self.joinable() || self.copyable() || self.alert() == Some(Alert::Match) }
+    /// The alert showing has an action button.
+    fn has_button(&self) -> bool { self.joinable() || self.copyable() || matches!(self.alert(), Some(Alert::Match | Alert::Screenshot)) }
 
     /// The Island colour at the opacity set for the mode it is in.
     fn island_bg(&self) -> Color {
@@ -1369,9 +1369,8 @@ impl Island {
     pub fn drag(&mut self, d: &mut Drag, tx: &mut Tx) {
         if d.phase != Phase::Up || d.cancelled() { return }
         if d.dx.abs() <= 8.0 && d.dy.abs() <= 8.0 {
-            if self.mode != Mode::Large && let Some(path) = self.take_screenshot_alert() {
-                std::thread::spawn(move || system::open_file(&path));
-                return;
+            if self.mode != Mode::Large && self.alert() == Some(Alert::Screenshot) {
+                return self.open_screenshot_alert();
             }
             return self.toggle(tx);
         }
@@ -2478,6 +2477,9 @@ fn glance(s: &Island, fg: Color) -> El {
         Some(Alert::Match) if let Some(game) = &s.game => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(Alert::Match)).font(style).color(color))
             .child(alert_button(cfg, "answer", format!("{} {}", game.action(), game.game), game.action()).on_press(Island::answer_match)),
+        Some(Alert::Screenshot) => row().key("label").gap(8.0).center_y()
+            .child(text(s.alert_label(Alert::Screenshot)).font(style).color(color))
+            .child(alert_button(cfg, "open-screenshot", "Open screenshot".into(), "Open").press_on_return().on_press(Island::open_screenshot_alert)),
         Some(alert) => text(s.alert_label(alert)).key("label").font(style).color(color),
         // The first live activity takes the right side; the rest take bubbles.
         None if let Some(kind) = s.activities().first().filter(|k| **k != Bubble::CapsLock) => match kind {
@@ -3672,6 +3674,30 @@ mod tests {
     }
 
     #[test]
+    fn a_screenshot_can_be_opened_with_the_keyboard_or_assistive_action() {
+        use rune::accesskit::Action;
+
+        for key in [None, Some(Key::Enter), Some(Key::Text(" ".into()))] {
+            let mut s = island(Config { screenshot_alerts: true, ..Config::default() });
+            // The opener refuses executable paths, so activation never launches a desktop app.
+            s.screenshot_saved("Screenshot.exe".into(), std::time::SystemTime::now(), None, &mut Tx::default());
+            let mut rt = rune::Runtime::new(s, view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+            rt.set_full_keyboard_access(true);
+            rt.frame(0.0);
+            assert!(rt.a11y_json().contains("Open screenshot"));
+            assert!(rt.accessibility_action("open-screenshot", Action::Focus, None));
+            rt.frame(0.0);
+            match key {
+                Some(key) => { rt.key(KeyEvent { key, mods: rune::Mods::default() }); }
+                None => assert!(rt.accessibility_action("open-screenshot", Action::Click, None)),
+            }
+            rt.frame(0.0);
+            assert!(rt.state.screenshots.shown.is_none());
+            assert_eq!((rt.state.alert(), rt.state.mode), (None, rt.state.rest()));
+        }
+    }
+
+    #[test]
     fn a_saved_screenshot_alerts_and_a_click_opens_it() {
         assert_eq!(Config::default().screenshot_alerts, cfg!(not(target_os = "macos")), "off on macOS only, where watching the Desktop asks for permission");
         let mut s = island(Config { hide_inactive: true, screenshot_alerts: true, ..Config::default() });
@@ -3693,8 +3719,11 @@ mod tests {
 
         // Ripple's own Screen Text capture, which the Snipping Tool may save too, shows none.
         s.screenshots.taking();
-        s.screenshots.taken();
-        assert!(!s.screenshot_saved(shot.clone(), std::time::SystemTime::now(), None, &mut tx));
+        s.screenshots.taken(true);
+        assert_eq!(s.screenshot_saved(shot.clone(), std::time::SystemTime::now(), None, &mut tx), !cfg!(windows));
+        s.screenshots.taking();
+        s.screenshots.taken(false);
+        assert!(s.screenshot_saved(shot.clone(), std::time::SystemTime::now(), None, &mut tx), "canceled or failed captures never suppress an alert");
         // Nor does one while the user is in Large, or with the alerts off.
         let mut s = island(Config { screenshot_alerts: true, ..Config::default() });
         s.open_by_hand(Tab::Overview);
