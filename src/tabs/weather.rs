@@ -131,7 +131,7 @@ fn map(s: &Island) -> El {
     let controls = row().key("rain-controls").role("group").label("Radar time").pin(Some(8.0), Some(8.0), None, None).pr(12.0).gap(2.0).center_y().radius(s.cfg.radius(14.0)).fill(plate)
         .child(on_map("rain-back", &icons::CHEVRON_LEFT, "10 minutes earlier").on_press(|s: &mut Island| s.rain.step(-1)))
         .child(on_map("rain-play", if playing { &icons::PAUSE } else { &icons::PLAY }, if playing { "Pause" } else { "Play the last hour" })
-            .on_press_tx(|s: &mut Island, tx: &mut Tx| { s.rain.play(tx.clock()); if let Some(at) = s.rain.next_at { tx.wake_at(at) } }))
+            .on_press(|s: &mut Island, tx: &mut Tx| { s.rain.play(tx.clock()); if let Some(at) = s.rain.next_at { tx.wake_at(at) } }))
         .child(on_map("rain-forward", &icons::CHEVRON_RIGHT, "10 minutes later").on_press(|s: &mut Island| s.rain.step(1)))
         .child(text(&time).key("rain-time").font(s.cfg.font(12.0, 700.0).features("'tnum' 1")).color(Color::WHITE).single_line().pl(4.0));
     let credit = |key: &str, name: &str, url: &'static str| el().key(key).role("link").label(name).focusable(true).px(4.0).radius(s.cfg.radius(6.0)).hover(Color::WHITE.alpha(0.18)).press(Color::WHITE.alpha(0.26))

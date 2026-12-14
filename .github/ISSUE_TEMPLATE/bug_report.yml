@@ -1,0 +1,97 @@
+name: Bug report
+description: Something in Ripple is broken or behaves differently than expected.
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please search [existing issues](https://github.com/theoneand33/Ripple/issues?q=is%3Aissue) first.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What Ripple did, and what you expected instead.
+      placeholder: |
+        I clicked the battery tab and the island stayed in Quick mode instead of opening Large mode.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps, starting from a fresh launch if possible.
+      placeholder: |
+        1. Launch Ripple
+        2. Click the island
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+      placeholder: The Large mode opens on the battery tab.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      multiple: true
+      options:
+        - Windows
+        - Linux
+        - macOS
+    validations:
+      required: true
+
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version and desktop
+      description: Optional. For Linux include the desktop environment or compositor (GNOME, KDE, Hyprland, X11 vs Wayland).
+      placeholder: Windows 11 24H2 / Ubuntu 24.04 GNOME on Wayland / macOS 15.2
+
+  - type: input
+    id: version
+    attributes:
+      label: Ripple version
+      description: The version shown in Settings, or the release you downloaded.
+      placeholder: 0.4.1
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you installed Ripple
+      description: Optional.
+      options:
+        - Release download (installer or binary)
+        - Built from source
+        - Package manager or AUR
+        - Other
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, screenshots, or recordings
+      description: Paste any terminal output from launching Ripple. Drag in screenshots or a short recording if the issue is visual.
+      render: shell
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
+        - label: I am on the latest release or the current main branch.
+          required: false

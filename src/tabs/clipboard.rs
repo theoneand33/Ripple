@@ -10,6 +10,7 @@ use rune::{ClipboardContent, ClipboardImage, Color, El, Image, Pixels, SurfaceFi
 
 use super::{Scrolls, button, empty, field, pill, tool};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use sha2::{Digest, Sha256};
 
@@ -106,6 +107,12 @@ pub struct Clipboard {
     /// The row whose button reads "Copied", and until when.
     pub copied: Option<(usize, f64)>,
     pub search: TextEdit,
+    /// Keep the native subscription alive for the lifetime of the Island.
+    watch: Option<rune::ClipboardSubscription>,
+    changed: Arc<AtomicBool>,
+    /// Wayland without data control, or XWayland bridging native apps.
+    pub focused_only: bool,
+    reading: bool,
     next_read: f64,
     /// The copy last recorded: an unchanged clipboard is not pushed again, so a copy holding
     /// both text and an image doesn't reshuffle the list every poll.
@@ -235,7 +242,7 @@ fn load_image(dir: &Path, name: &str) -> Option<ClipboardImage> {
 }
 
 impl Island {
-    /// Reads the clipboard every 2 s, and ends the "Copied" label.
+    /// Reads after a copy, at startup and to confirm a copy. Also ends the "Copied" label.
     pub fn clipboard_poll(&mut self, now: f64, tx: &mut Tx) -> bool {
         // A click pastes into the window focused then, not when the pointer came.
         if now >= self.clipboard.next_follow && super::shows(self, Tab::Clipboard) && paste::possible() && !rune::is_headless() {
@@ -243,8 +250,11 @@ impl Island {
             tx.wake_at(self.clipboard.next_follow);
             self.follow_prior();
         }
-        if now >= self.clipboard.next_read && !self.clipboard.pasting && !rune::is_headless() {
-            self.clipboard.next_read = now + 2.0;
+        if self.clipboard.watch.is_some() && self.clipboard.read_due(now) {
+            // A slow retry covers missed notifications and temporary clipboard failures.
+            // Keep the old cadence when background notifications aren't available.
+            let watching = !self.clipboard.focused_only && rune::clipboard::revision().is_some();
+            self.clipboard.next_read = now + if watching { 30.0 } else { 2.0 };
             tx.wake_at(self.clipboard.next_read);
             tx.read_clipboard(|s: &mut Island, content, tx| {
                 let types = content.offered_types();
@@ -259,6 +269,12 @@ impl Island {
     }
 
     fn clipboard_found(&mut self, content: &ClipboardContent, private: bool, tx: &mut Tx) {
+        self.clipboard.reading = false;
+        if self.clipboard.pasting || self.clipboard.changed.load(Ordering::Relaxed) {
+            self.clipboard.unsettled = None;
+            tx.wake_at(tx.clock());
+            return
+        }
         if self.clipboard.own_paste(content) { return }
         match self.clipboard.settle(content, private) {
             Found::Nothing => {}
@@ -377,6 +393,27 @@ impl Island {
 }
 
 impl Clipboard {
+    pub fn watch(&mut self, wake: rune::Waker) {
+        self.watch = Some(rune::clipboard::on_changed(self.notifier(wake)));
+        self.next_read = 0.0;
+    }
+
+    fn notifier(&self, wake: rune::Waker) -> impl Fn() + Send + Sync + 'static {
+        let changed = self.changed.clone();
+        move || if !changed.swap(true, Ordering::Relaxed) { wake() }
+    }
+
+    /// Coalesce notifications while a read (including its privacy formats) or paste is in flight.
+    /// A new selection must pass its own two reads, even when its text matches the previous one.
+    fn read_due(&mut self, now: f64) -> bool {
+        if self.pasting || self.reading { return false }
+        if self.changed.swap(false, Ordering::Relaxed) {
+            self.unsettled = None;
+        } else if now < self.next_read { return false }
+        self.reading = true;
+        true
+    }
+
     /// The items pinned last time; `dir` is the settings folder. An image whose file is gone is left out.
     pub fn new(cfg: &Config, dir: Option<&Path>) -> Clipboard {
         let dir = dir.map(|d| d.join("clipboard"));
@@ -535,7 +572,7 @@ pub fn view(s: &Island) -> El {
             .hover(fg.alpha(0.1 * fg.a)).press(fg.alpha(0.2 * fg.a))
             .child(text(if copied { "Copied" } else { "Copy" }).key(if copied { "copied" } else { "copy-label" }).font(s.cfg.font(11.0, 500.0)).color(fg).a11y_hidden()
                 .transition(Transition::blur_replace()))
-            .on_press_tx(move |s: &mut Island, tx| s.copy_clip(i, tx));
+            .on_press(move |s: &mut Island, tx: &mut Tx| s.copy_clip(i, tx));
         let pin = tool(s, "pin", &icons::STAR, if clip.pinned { "Unpin" } else { "Pin" }).checked(clip.pinned)
             .on_press(move |s: &mut Island| s.toggle_clip_pin(i));
         let pin = if clip.pinned { pin.fill(super::accent::orange().alpha(0.3)) } else { pin };
@@ -557,7 +594,7 @@ pub fn view(s: &Island) -> El {
             .radius(s.cfg.radius(16.0)).hover(fg.alpha(0.07 * fg.a)).press(fg.alpha(0.12 * fg.a))
             // Inside its edge: the list clips what is drawn around it.
             .press_on_return().focus_ring(2.0, -2.0, super::accent::blue())
-            .on_press_tx(move |s: &mut Island, tx| s.press_clip(i, tx));
+            .on_press(move |s: &mut Island, tx: &mut Tx| s.press_clip(i, tx));
         body = if s.clipboard.ordering {
             let at = s.clipboard.picks.iter().position(|p| *p == clip.content).map(|at| at + 1);
             body.role("checkbox").checked(at.is_some()).label(at.map_or_else(|| name.clone(), |n| format!("{n}: {name}"))).child(number(s, at))
@@ -587,7 +624,7 @@ pub fn view(s: &Island) -> El {
             .font(s.cfg.font(12.0, 500.0)).color(fg.alpha(0.55 * fg.a)).w_full().single_line().truncate());
         let mut chips = row().key("text-tool-chips").role("group").label("Text tools: run on the newest copied text").w_full().gap(6.0).flex_wrap();
         for (i, (label, _)) in TOOLS.iter().enumerate() {
-            chips = chips.child(pill(s, &format!("tool-{i}"), label).on_press_tx(move |s: &mut Island, tx| s.run_tool(i, tx)));
+            chips = chips.child(pill(s, &format!("tool-{i}"), label).on_press(move |s: &mut Island, tx: &mut Tx| s.run_tool(i, tx)));
         }
         root = root.child(chips);
         if let Some(e) = &s.clipboard.tool_error {
@@ -600,7 +637,7 @@ pub fn view(s: &Island) -> El {
         let hint = || text("Click items in the order to paste them").font(s.cfg.font(12.0, 500.0)).color(fg.alpha(0.55 * fg.a)).min_w(0.0).single_line().truncate();
         root = root.child(row().key("order-bar").w_full().gap(10.0).center_y()
             .child(note.unwrap_or_else(hint).grow(1.0))
-            .child(button(s, "paste-picks", &if n == 0 { "Paste".into() } else { format!("Paste {n}") }, n > 0).on_press_tx(Island::paste_picks)));
+            .child(button(s, "paste-picks", &if n == 0 { "Paste".into() } else { format!("Paste {n}") }, n > 0).on_press(Island::paste_picks)));
     } else { root = root.children(note.map(|n| n.w_full())) }
     root
         .child(col().key("clipboard-scroll").w_full().grow(1.0).min_h(0.0).scrolls().scroll_edge_fade(12.0).child(list))
@@ -618,7 +655,7 @@ fn number(s: &Island, at: Option<usize>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{Clipboard, Content, Found, Island, Tab, Tx, private};
+    use super::{Arc, Clipboard, Content, Found, Island, PRIVATE, SETTLE, Tab, Tx, private};
     use rune::ClipboardContent;
 
     fn texts(c: &Clipboard) -> Vec<String> {
@@ -639,6 +676,39 @@ mod tests {
         assert!(is(&history, None) && is(&history, Some(&[1])), "unreadable");
         assert!(is(&[], None), "the types couldn't be read");
         assert!(!private(&[], "", None), "Print Screen on Windows");
+    }
+
+    #[test]
+    fn notifications_coalesce_and_never_confirm_a_copy_early() {
+        let mut rt = rune::Runtime::new(island(&[]), crate::island::view, crate::island::CANVAS, rune::Env::default());
+        let memory = rune::clipboard::memory();
+        rt.use_clipboard(&memory);
+        let (wake, wakes) = std::sync::mpsc::channel();
+        let c = &mut rt.state.clipboard;
+        c.watch = Some(memory.on_changed(c.notifier(Arc::new(move || wake.send(()).unwrap()))));
+        c.focused_only = true;
+        let step = |rt: &mut rune::Runtime<Island>, dt| {
+            rt.frame(dt);
+            rt.update(|s, tx| { s.clipboard_poll(tx.clock(), tx); });
+            rt.frame(0.0);
+        };
+        step(&mut rt, 0.0);
+        memory.set_text("one");
+        memory.set_text("two");
+        assert_eq!(wakes.try_iter().count(), 1);
+        step(&mut rt, 0.01);
+        memory.set_text("three");
+        memory.set_text("two");
+        step(&mut rt, 0.01);
+        assert!(rt.state.clipboard.items.is_empty(), "same text, new selection");
+        step(&mut rt, SETTLE + 0.01);
+        assert_eq!(texts(&rt.state.clipboard), ["two"]);
+        memory.set_text("private");
+        step(&mut rt, 0.01);
+        memory.set_content(ClipboardContent::new("private").with_offered_types(vec![PRIVATE[0].into()]));
+        step(&mut rt, SETTLE + 0.01);
+        step(&mut rt, SETTLE + 0.01);
+        assert_eq!(texts(&rt.state.clipboard), ["two"], "a late privacy mark wins");
     }
 
     #[test]

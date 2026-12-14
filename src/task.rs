@@ -28,14 +28,20 @@ impl Every {
         match self { Every::Day => "day", Every::Week => "week", Every::Month => "month", Every::Custom => "custom" }
     }
 
-    fn parse(s: &str) -> Option<Every> {
-        match s.to_ascii_lowercase().as_str() {
-            "day" | "daily" => Some(Every::Day),
-            "week" | "weekly" => Some(Every::Week),
-            "month" | "monthly" => Some(Every::Month),
-            "custom" => Some(Every::Custom),
-            _ => None,
+    fn parse(s: &str) -> Option<(Every, Option<u32>)> {
+        let lower = s.to_ascii_lowercase();
+        if let Some(day) = lower.strip_prefix("month@") {
+            let day = day.parse().ok()?;
+            return (29..=31).contains(&day).then_some((Every::Month, Some(day)))
         }
+        let every = match lower.as_str() {
+            "day" | "daily" => Every::Day,
+            "week" | "weekly" => Every::Week,
+            "month" | "monthly" => Every::Month,
+            "custom" => Every::Custom,
+            _ => return None,
+        };
+        Some((every, None))
     }
 }
 
@@ -47,6 +53,8 @@ pub struct Task {
     /// The day, and the time on this clock if it has one.
     pub due: Option<(Date, Option<(u32, u32)>)>,
     pub every: Option<Every>,
+    /// Original day only while a shorter month clips it (e.g. February's `every:month@31`).
+    pub month_day: Option<u32>,
 }
 
 impl Task {
@@ -59,11 +67,22 @@ impl Task {
             // `Display` escapes title words that would read as settings.
             if let Some(word) = word.strip_prefix('\\').filter(|w| setting(w, title.is_empty())) { title.push(word); continue }
             if let Some(due) = word.strip_prefix("due:").and_then(|v| parse_due(v, today)) { task.due = Some(due); continue }
-            if let Some(every) = word.strip_prefix("every:").and_then(Every::parse) { task.every = Some(every); continue }
+            if let Some((every, day)) = word.strip_prefix("every:").and_then(Every::parse) {
+                task.every = Some(every);
+                task.month_day = day;
+                continue
+            }
             title.push(word);
         }
         task.title = title.join(" ");
+        task.month_day = task.clipped_day();
         task
+    }
+
+    /// Ignore a stale day if the user rescheduled the task or changed its repeat.
+    pub fn clipped_day(&self) -> Option<u32> {
+        let ((y, m, d), _) = self.due?;
+        self.month_day.filter(|&day| self.every == Some(Every::Month) && d == days_in(y, m) && d < day && day <= 31)
     }
 
     /// The due time reminders and order go by: a day without a time is due at 9:00.
@@ -76,15 +95,16 @@ impl Task {
     pub fn next(&self, today: Date) -> Option<Task> {
         let every = self.every?;
         let (from, time) = self.due.unwrap_or((today, None));
-        // The nth repeat counts from the due day itself, so the 31st repeats on each month's last day without drifting.
+        let target = self.clipped_day().unwrap_or(from.2);
         let nth = |n: i32| match every {
             Every::Day => Some(add_days(from, n.into())),
             Every::Week => Some(add_days(from, i64::from(n) * 7)),
-            Every::Month => { let (y, m) = crate::date::shift_month(from.0, from.1, n); Some((y, m, from.2.min(days_in(y, m)))) }
+            Every::Month => { let (y, m) = crate::date::shift_month(from.0, from.1, n); Some((y, m, target.min(days_in(y, m)))) }
             Every::Custom => None,
         };
         let day = (1..).map_while(nth).find(|day| *day >= today)?;
-        Some(Task { due: Some((day, time)), ..self.clone() })
+        let month_day = (every == Every::Month && day.2 < target).then_some(target);
+        Some(Task { due: Some((day, time)), month_day, ..self.clone() })
     }
 }
 
@@ -102,6 +122,7 @@ impl std::fmt::Display for Task {
             if let Some((h, min)) = time { write!(f, "T{h:02}:{min:02}")? }
         }
         if let Some(every) = self.every { write!(f, " every:{}", every.name())? }
+        if let Some(day) = self.clipped_day() { write!(f, "@{day}")? }
         Ok(())
     }
 }
@@ -144,7 +165,7 @@ mod tests {
     fn task_text_reads_and_writes_priority_due_and_repeat() {
         let today = (2026, 11, 20);
         let t = Task::parse("!! Pay  rent due:tomorrow@7:05 every:monthly", today);
-        assert_eq!(t, Task { priority: 2, title: "Pay rent".into(), due: Some(((2026, 11, 21), Some((7, 5)))), every: Some(Every::Month) });
+        assert_eq!(t, Task { priority: 2, title: "Pay rent".into(), due: Some(((2026, 11, 21), Some((7, 5)))), every: Some(Every::Month), month_day: None });
         assert_eq!(t.to_string(), "!! Pay rent due:2026-11-21T07:05 every:month");
         assert_eq!(Task::parse(&t.to_string(), today), t, "the written form reads back the same");
         assert_eq!(Task::parse("!!!! loud due:2026-02-30 every:year", today).title, "!!!! loud due:2026-02-30 every:year", "what isn't valid stays in the title");
@@ -161,7 +182,7 @@ mod tests {
     fn a_recurring_task_moves_to_its_next_due_day_not_before_today() {
         let today = (2026, 11, 20);
         let next = |text: &str| Task::parse(text, today).next(today).map(|t| t.to_string());
-        assert_eq!(next("Rent due:2026-01-31 every:month").as_deref(), Some("Rent due:2026-11-30 every:month"));
+        assert_eq!(next("Rent due:2026-01-31 every:month").as_deref(), Some("Rent due:2026-11-30 every:month@31"));
         assert_eq!(Task::parse("Rent due:2026-01-31 every:month", (2026, 2, 1)).next((2026, 2, 1)).unwrap().due, Some(((2026, 2, 28), None)));
         assert_eq!(next("Standup due:2026-11-20T09:30 every:day").as_deref(), Some("Standup due:2026-11-21T09:30 every:day"));
         assert_eq!(next("Bins every:week").as_deref(), Some("Bins due:2026-11-27 every:week"));

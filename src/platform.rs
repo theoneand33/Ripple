@@ -136,6 +136,15 @@ impl Passthrough {
 
     pub fn window(&self) -> Option<&WindowHandle> { self.window.as_ref() }
 
+    /// A passive shortcut grab sends FocusOut even though X still names this window as focused.
+    #[cfg(target_os = "linux")]
+    pub fn still_focused_on_x11(&self) -> bool {
+        use x11rb::protocol::xproto::ConnectionExt;
+        let (Some(window), Some((conn, _))) = (&self.window, &self.x11) else { return false };
+        let Ok(Some(id)) = window.with_raw_handle(x11_window) else { return false };
+        conn.get_input_focus().is_ok_and(|cookie| cookie.reply().is_ok_and(|r| r.focus == id))
+    }
+
     /// A new native window: whatever was applied to the old one is gone.
     pub fn set_window(&mut self, window: WindowHandle) {
         self.window = Some(window);
@@ -391,7 +400,8 @@ fn x11_front() -> Result<Result<Option<Front>, &'static str>, Box<dyn std::error
 
 /// Brings forward the topmost window whose program or class names (no title: a document can be
 /// called anything) `wanted` accepts. False when there is none, or none can be asked for: on
-/// Wayland that takes GNOME or Plasma. Blocks; call it off the UI thread.
+/// Wayland that takes GNOME or Plasma. True once one is found, even when Windows refuses it focus:
+/// the app is running, so starting it again would only open a second copy. Blocks; call it off the UI thread.
 pub fn raise_window(wanted: impl Fn(&[String]) -> bool) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -406,19 +416,50 @@ pub fn raise_window(wanted: impl Fn(&[String]) -> bool) -> bool {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync};
-        let Some(hwnd) = app_windows().into_iter().find(|w| window_program(*w).is_some_and(|p| wanted(&[p]))) else { return false };
-        let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
-        // SAFETY: a stale handle only makes the calls fail. The user just pressed the Island, so Windows should allow it.
-        unsafe {
-            // A restored window is on screen even if Windows then refuses it focus.
-            let restored = IsIconic(hwnd) != 0 && ShowWindowAsync(hwnd, SW_RESTORE) != 0;
-            SetForegroundWindow(hwnd) != 0 || restored
-        }
+        let window = app_windows().into_iter().find(|w| window_program(*w).is_some_and(|p| wanted(&[p])));
+        raise_found(window, focus_quick_app, flash_window)
     }
     // Starting an app on macOS (`open -a`) already brings a running one forward.
     #[cfg(target_os = "macos")]
     { let _ = wanted; false }
+}
+
+/// Only a missing window should cause the launcher to start another instance.
+#[cfg(any(windows, test))]
+fn raise_found(window: Option<isize>, focus: impl FnOnce(isize) -> bool, flash: impl FnOnce(isize)) -> bool {
+    let Some(hwnd) = window else { return false };
+    if !focus(hwnd) { flash(hwnd); }
+    true
+}
+
+#[cfg(windows)]
+fn focus_quick_app(hwnd: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync};
+    let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: a stale handle only makes the calls fail.
+    unsafe {
+        if IsIconic(hwnd) != 0 { ShowWindowAsync(hwnd, SW_RESTORE); }
+        SetForegroundWindow(hwnd) != 0
+    }
+}
+
+#[cfg(windows)]
+fn flash_window(hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FLASHW_TRAY, FLASHWINFO, FlashWindowEx};
+    let info = FLASHWINFO {
+        cbSize: size_of::<FLASHWINFO>() as u32, hwnd: hwnd as _, dwFlags: FLASHW_TRAY, uCount: 3, dwTimeout: 0,
+    };
+    // SAFETY: info is sized and lives through the call.
+    unsafe { FlashWindowEx(&info); }
+}
+
+#[test]
+fn refused_focus_flashes_instead_of_launching_again() {
+    let mut flashed = None;
+    assert!(raise_found(Some(42), |_| false, |hwnd| flashed = Some(hwnd)));
+    assert_eq!(flashed, Some(42));
+    assert!(raise_found(Some(42), |_| true, |_| panic!("already focused")));
+    assert!(!raise_found(None, |_| unreachable!(), |_| unreachable!()));
 }
 
 #[cfg(target_os = "linux")]
@@ -844,15 +885,18 @@ fn x11_sticky(window: u32) -> Result<(), Box<dyn std::error::Error>> {
     let state = atom("_NET_WM_STATE")?;
     let wanted = [atom("_NET_WM_STATE_STICKY")?, atom("_NET_WM_STATE_SKIP_TASKBAR")?, atom("_NET_WM_STATE_SKIP_PAGER")?, atom("_NET_WM_STATE_ABOVE")?];
     conn.change_property32(PropMode::REPLACE, window, state, AtomEnum::ATOM, &wanted)?;
-    // All desktops.
-    conn.change_property32(PropMode::REPLACE, window, atom("_NET_WM_DESKTOP")?, AtomEnum::CARDINAL, &[u32::MAX])?;
+    // The property is for an unmapped window. Once mapped, only the window manager
+    // can move it to all desktops, and sticky alone need not do that.
+    let desktop = atom("_NET_WM_DESKTOP")?;
+    conn.change_property32(PropMode::REPLACE, window, desktop, AtomEnum::CARDINAL, &[u32::MAX])?;
     // A user time of 0 asks the window manager not to focus the window when it maps.
     conn.change_property32(PropMode::REPLACE, window, atom("_NET_WM_USER_TIME")?, AtomEnum::CARDINAL, &[0])?;
     for pair in wanted.chunks(2) {
         let event = ClientMessageEvent::new(32, window, state, [1, pair[0], *pair.get(1).unwrap_or(&0), 1, 0]);
         conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?;
     }
-    conn.flush()?;
+    let event = ClientMessageEvent::new(32, window, desktop, [u32::MAX, 1, 0, 0, 0]);
+    conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?.check()?;
     Ok(())
 }
 
@@ -913,6 +957,30 @@ mod tests {
         assert_eq!(super::focused_in(&list), Some(&list[2]));
         assert_eq!(super::focused_in(&list[..2]), None);
         assert_eq!(super::gnome_names(&list[2]), ["firefox"]);
+    }
+
+    #[test]
+    #[ignore = "needs a private X server, e.g. xvfb-run"]
+    fn a_mapped_island_asks_the_window_manager_for_every_desktop() -> Result<(), Box<dyn std::error::Error>> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::{Event, xproto::{ChangeWindowAttributesAux, ConnectionExt, CreateWindowAux, EventMask, WindowClass}};
+        let (conn, screen) = x11rb::connect(None)?;
+        let root = conn.setup().roots[screen].root;
+        let desktop = conn.intern_atom(false, b"_NET_WM_DESKTOP")?.reply()?.atom;
+        let window = conn.generate_id()?;
+        conn.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new())?;
+        conn.map_window(window)?.check()?;
+        // Listen as a window manager would. A property change alone cannot move a mapped window.
+        conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY))?.check()?;
+        super::x11_sticky(window)?;
+        conn.get_input_focus()?.reply()?;
+        while let Some(event) = conn.poll_for_event()? {
+            if let Event::ClientMessage(e) = event && e.window == window && e.type_ == desktop {
+                assert_eq!(e.data.as_data32(), [u32::MAX, 1, 0, 0, 0]);
+                return Ok(())
+            }
+        }
+        panic!("no _NET_WM_DESKTOP request for the mapped Island")
     }
 
     #[test]
