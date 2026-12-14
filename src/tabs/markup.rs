@@ -304,15 +304,15 @@ pub fn view(s: &Island, shot: &Shot) -> El {
     }
     let mut tools = row().key("markup-tools").w_full().gap(6.0).center_y();
     for (kind, key, name) in Tool::ALL {
-        tools = tools.child(chip_button(s, key, name, fg, kind == shot.tool).role("button").label(name).checked(kind == shot.tool).on_press_tx(move |s: &mut Island, tx| s.markup_tool(kind, tx)));
+        tools = tools.child(chip_button(s, key, name, fg, kind == shot.tool).role("button").label(name).checked(kind == shot.tool).on_press(move |s: &mut Island, tx: &mut Tx| s.markup_tool(kind, tx)));
     }
     let round = |key: &str, glyph, label: &str| tool(s, key, glyph, label).size(34.0, 34.0).radius(s.cfg.radius(17.0));
     let can_undo = !shot.marks.is_empty() || shot.typing.is_some();
     let tools = tools.child(el().grow(1.0))
-        .child(round("markup-undo", &icons::UNDO, "Undo").disabled(!can_undo).focusable(can_undo).opacity(if can_undo { 1.0 } else { 0.4 }).on_press_tx(Island::markup_undo))
-        .child(round("screenshot-copy", &icons::COPY, "Copy screenshot").on_press_tx(Island::screenshot_copy))
-        .child(round("screenshot-save", &icons::DOWNLOAD, "Save screenshot").on_press_tx(Island::screenshot_save))
-        .child(button(s, "markup-done", "Done", true).on_press_tx(Island::markup_done));
+        .child(round("markup-undo", &icons::UNDO, "Undo").disabled(!can_undo).focusable(can_undo).opacity(if can_undo { 1.0 } else { 0.4 }).on_press(Island::markup_undo))
+        .child(round("screenshot-copy", &icons::COPY, "Copy screenshot").on_press(Island::screenshot_copy))
+        .child(round("screenshot-save", &icons::DOWNLOAD, "Save screenshot").on_press(Island::screenshot_save))
+        .child(button(s, "markup-done", "Done", true).on_press(Island::markup_done));
     col().key("markup").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(12.0).child(stage).child(tools)
 }
 

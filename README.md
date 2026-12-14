@@ -24,6 +24,7 @@ https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 - Hide for apps (Settings → Features) hides the Island while a chosen app has focus, even with music playing. Alerts, a hover and the shortcut still bring it out. On Wayland this needs GNOME with the [Window Calls](https://github.com/ickyicky/window-calls) extension.
 - Keep maximized windows below the Island (Settings → Appearance, off by default) reserves the top of the display on Windows, X11, GNOME, KDE Plasma and other layer-shell compositors. It needs the Island at the top, and on X11 no display above its own. The space stays reserved while the Island hides itself, and is freed when you hide Ripple from the tray, quit, or turn the setting off. On layer-shell compositors a top panel moves below the Island too. If Ripple crashes on Windows, the space stays reserved until Explorer notices. macOS can't do this.
 - The open Island closes once the pointer leaves it and a safe zone around it (16pt by default), or on a click in that zone. You can instead keep Large Mode open until you click the Island or press the shortcut.
+- Bounce when opening and closing (Settings → Appearance, on by default): off, the Island and its panels move as long but stop without overshoot. When the system asks to reduce motion (Windows animation effects off, macOS Reduce Motion, GNOME animations off, KDE animation speed at instant), the Island changes size at once instead, whatever this setting says.
 - On Windows and macOS, Hide from screen capture (Settings → Appearance, off by default) keeps the Island out of screenshots, recordings and screen sharing.
 - Corners use iOS-style radii. Themes include Win95, SleekBlack, and more.
 - Glass (macOS 26 and later) draws the Island, its dock and bubbles in Apple's Liquid Glass. Windows and Linux only have blur, so the setting isn't offered there.
@@ -33,7 +34,7 @@ https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 
 - Search works like Spotlight: matching apps first, then files from the OS search index (Spotlight, Windows Search, or GNOME LocalSearch or KDE Baloo on Linux), then a web search on Google, DuckDuckGo, Brave Search, Bing, or Startpage.
 - Workflows & QA opens a saved set of URLs with one click and keeps quick-access apps. A quick app that is already open comes forward instead of starting again, unless its entry has arguments. On Linux that works on X11, for XWayland apps under GNOME and Plasma, and for every app under GNOME with [Window Calls](https://github.com/ickyicky/window-calls); elsewhere the app is launched. In its settings you can group apps under a title and record a global hotkey for each. Ripple refuses a hotkey it already uses and tells you when another program has one.
-- Overview shows the time, weather, battery and, while music plays, the current track with playback controls. The track stays for 3 seconds after you pause. Synced lyrics (off by default) show the current line, looked up on [LRCLIB](https://lrclib.net) by title and artist. When several players play at once, the ⇄ button switches between them, and Ripple keeps to your choice.
+- Overview shows the time, weather, battery and, while music plays, the current track with playback controls. Click the time left to show the track length, and click again to switch back. The track stays for 3 seconds after you pause. Synced lyrics (off by default) show the current line, looked up on [LRCLIB](https://lrclib.net) by title and artist. When several players play at once, the ⇄ button switches between them, and Ripple keeps to your choice.
 - Weather shows current conditions, the next 24 hours and five days. Save cities in its settings and switch between them; the Overview, rain alert and sunrise and sunset themes follow the one you pick. The map button shows the last hour of rain and snow radar around that city. Nothing is fetched until you open it; then Ripple asks [RainViewer](https://www.rainviewer.com) for radar and [OpenStreetMap](https://www.openstreetmap.org/copyright) for tiles covering about 300 km around the city, so both see your IP address and that region. RainViewer's radar is free for personal and educational use.
 - AI Assistant answers questions using Groq, OpenRouter, Google Gemini, Ollama or LM Studio. Groq, OpenRouter and Gemini need an API key (Gemini's comes from [Google AI Studio](https://aistudio.google.com/apikey)); Ollama and LM Studio run locally and need none. Pick the provider, model and base URL in its settings.
 - Clipboard keeps your clipboard history, images included. Search it, and star items to pin them on top across restarts. Copies an app marks as secret, as password managers do, are left out. The QR button shows a text (up to 2,953 bytes) as a QR code, made on your computer. Click an item to paste it into the window you were using, or pick several with Paste in order to paste them one after another (Windows, X11 and macOS, where Ripple needs Accessibility access). On Wayland, and in apps that can't be pasted into, the item is copied instead.
@@ -64,6 +65,24 @@ https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 - Plugins shows panels you write in Lua, and their live activities on the compact Island: drop a `.lua` file in the `plugins` folder next to `prefs.json`. See [PLUGINS.md](PLUGINS.md) for the API and how to test a plugin headlessly.
 
 You can reorder and hide tabs in Settings.
+
+### Calls and meetings
+
+Click the call timer or its bubble for controls. **Settings → Features → Call and meeting controls** is on by default. Turning it off keeps Discord's existing voice integration.
+
+| App | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Zoom | Mic | Mic | Mic |
+| Microsoft Teams | Mic | Mic | Mic in browser or teams-for-linux |
+| Slack huddles | Mic | Mic | Mic |
+| Google Meet and other browser meetings | Mic | Mic | Mic |
+| FaceTime | — | Mic | — |
+| Discord with voice integration | Mute, deafen, leave | Mute, deafen, leave | Mute, deafen, leave |
+| Discord without voice integration | Mic | Mic | Mic |
+
+**Mic** means mute or unmute the input in use. It affects every app using that mic and stays set after the call. The meeting's own mute button can show a different state. Ripple shows only the timer if it can't identify one input with a writable mute. Use the meeting app for camera controls and to hang up outside Discord. Teams [retired its desktop control API](https://mc.merill.net/message/MC1266901), and [Zoom's SDK can't control an existing desktop client](https://devforum.zoom.us/t/interfacing-with-the-zoom-desktop-app-macos-and-windows-through-the-sdk/42910).
+
+The timer starts when Ripple detects a known app using a mic through Windows audio sessions, Core Audio (macOS 14.2+) or `pactl` with JSON support (PulseAudio 16+ or PipeWire with PulseAudio compatibility). Web calls appear as **Browser**, including Teams on the web. A mic test or dictation can look like a call. An unrecognized helper or a call that releases the mic can go undetected. Detection runs locally without opening the mic or camera, recording audio, or reading window titles or meeting names.
 
 ### Alerts
 

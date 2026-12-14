@@ -716,58 +716,100 @@ pub fn camera_in_use() -> bool {
     { capability_in_use("webcam") }
 }
 
-pub fn microphone_in_use() -> bool {
+/// A recording process and its input device ID, if the OS can identify a single input.
+pub type Recorder = (String, Option<String>);
+
+/// Keep the privacy dot even where we can't identify the recorder. An unavailable reading is
+/// distinct from a successful, empty reading: callers must not end a call on a failed query.
+pub fn microphone(identify: bool) -> (bool, Option<Vec<Recorder>>) {
+    if let Some(apps) = recorders(identify) { return (!apps.is_empty(), Some(apps)) }
+    (microphone_fallback(), None)
+}
+
+fn microphone_fallback() -> bool {
+    #[cfg(target_os = "linux")]
+    // pactl before PulseAudio 16 has no JSON: any stream recording counts (one line each).
+    { output("pactl", &["list", "short", "source-outputs"]).is_some_and(|o| !o.is_empty()) }
+    #[cfg(target_os = "macos")]
+    {
+        // Older macOS has no process objects: any device with input streams that is running. That is
+        // device-wide (a headset playing music counts too); a missed recording is worse than a stray dot.
+        let Some(devices) = core_audio::list(1, &core_audio::at(b"dev#", b"glob")) else { return false };
+        devices.iter().any(|&d| core_audio::size_of(d, &core_audio::at(b"stm#", b"inpt")).is_some_and(|n| n > 0) && core_audio::value(d, b"gone").is_some_and(|v| v != 0))
+    }
+    #[cfg(windows)]
+    { capability_in_use("microphone") }
+}
+
+/// Which processes record, never what. None on older pactl or macOS without process info.
+fn recorders(identify: bool) -> Option<Vec<Recorder>> {
     #[cfg(target_os = "linux")]
     {
-        let json = |what: &str| output("pactl", &["-f", "json", "list", what]);
-        match json("source-outputs").zip(json("sources")).and_then(|(streams, sources)| pulse_recording(&streams, &sources, std::process::id())) {
-            Some(recording) => recording,
-            // pactl before PulseAudio 16 has no JSON: any stream recording counts (one line each).
-            None => output("pactl", &["list", "short", "source-outputs"]).is_some_and(|o| !o.is_empty()),
-        }
+        let json = |what: &str| output("env", &["LC_ALL=C.UTF-8", "pactl", "-f", "json", "list", what]);
+        json("source-outputs").zip(json("sources")).and_then(|(streams, sources)| pulse_recorders(&streams, &sources, std::process::id(), identify))
     }
     #[cfg(target_os = "macos")]
     {
-        #[repr(C)]
-        struct Address { selector: u32, scope: u32, element: u32 }
-        #[link(name = "CoreAudio", kind = "framework")]
-        unsafe extern "C" {
-            fn AudioObjectGetPropertyDataSize(object: u32, address: *const Address, qualifier_size: u32, qualifier: *const std::ffi::c_void, size: *mut u32) -> i32;
-            fn AudioObjectGetPropertyData(object: u32, address: *const Address, qualifier_size: u32, qualifier: *const std::ffi::c_void, size: *mut u32, data: *mut std::ffi::c_void) -> i32;
-        }
-        // 'prs#' kAudioHardwarePropertyProcessObjectList, 'piri' kAudioProcessPropertyIsRunningInput, 'ppid' kAudioProcessPropertyPID;
-        // 'dev#' kAudioHardwarePropertyDevices, 'stm#' kAudioDevicePropertyStreams, 'gone' kAudioDevicePropertyDeviceIsRunningSomewhere;
-        // scopes 'glob' (global) and 'inpt' (input). 1 is kAudioObjectSystemObject.
-        let at = |selector: &[u8; 4], scope: &[u8; 4]| Address { selector: u32::from_be_bytes(*selector), scope: u32::from_be_bytes(*scope), element: 0 };
-        // SAFETY (all three closures): a size query, and reads into buffers of the size the call is given.
-        let size_of = |object: u32, a: &Address| { let mut n = 0u32; (unsafe { AudioObjectGetPropertyDataSize(object, a, 0, std::ptr::null(), &mut n) } == 0).then_some(n) };
-        let value = |object: u32, selector: &[u8; 4]| { let (mut v, mut n) = (0u32, 4u32); (unsafe { AudioObjectGetPropertyData(object, &at(selector, b"glob"), 0, std::ptr::null(), &mut n, (&raw mut v).cast()) } == 0).then_some(v) };
-        let list = |a: &Address| {
-            let mut n = size_of(1, a)?;
-            let mut ids = vec![0u32; n as usize / 4];
-            (unsafe { AudioObjectGetPropertyData(1, a, 0, std::ptr::null(), &mut n, ids.as_mut_ptr().cast()) } == 0).then(|| { ids.truncate(n as usize / 4); ids })
-        };
         // Per process (macOS 14.2+): one with an input stream running, so a device busy only playing
         // (a headset's music, a loopback driver) doesn't count. Ripple's own process is skipped.
-        if let Some(processes) = list(&at(b"prs#", b"glob")) {
-            let own = std::process::id();
-            return processes.iter().any(|&p| value(p, b"piri").is_some_and(|v| v != 0) && value(p, b"ppid") != Some(own));
-        }
-        // Older macOS has no process objects: any device with input streams that is running. That is
-        // device-wide (a headset playing music counts too); a missed recording is worse than a stray dot.
-        let Some(devices) = list(&at(b"dev#", b"glob")) else { return false };
-        devices.iter().any(|&d| size_of(d, &at(b"stm#", b"inpt")).is_some_and(|n| n > 0) && value(d, b"gone").is_some_and(|v| v != 0))
+        let processes = core_audio::list(1, &core_audio::at(b"prs#", b"glob"))?;
+        let own = std::process::id();
+        Some(processes.iter()
+            .filter(|&&p| core_audio::value(p, b"piri").is_some_and(|v| v != 0))
+            .filter_map(|&p| {
+                let pid = core_audio::value(p, b"ppid");
+                if pid == Some(own) { return None }
+                if !identify { return Some(Recorder::default()) }
+                // kAudioProcessPropertyDevices, scoped to inputs.
+                let inputs = core_audio::list(p, &core_audio::at(b"pdv#", b"inpt")).unwrap_or_default();
+                let id = (inputs.len() == 1).then(|| inputs[0].to_string());
+                Some((pid.and_then(pid_path).unwrap_or_default(), id))
+            })
+            .collect())
     }
     #[cfg(windows)]
-    { capture_session_active().unwrap_or_else(|_| capability_in_use("microphone")) }
+    { capture_sessions(identify).ok() }
 }
 
-/// Whether a stream records from a source, given `pactl -f json list source-outputs` and
-/// `pactl -f json list sources`. A corked (paused) stream, one reading a sink's monitor (a
-/// visualiser, a loopback carrying playback) and Ripple's own don't count. None when either isn't
-/// the JSON expected.
+/// A process's executable, from its pid.
+#[cfg(target_os = "macos")]
+fn pid_path(pid: u32) -> Option<String> {
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: the buffer is as long as the call is told.
+    let n = unsafe { libc::proc_pidpath(pid as i32, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+}
+
+/// CoreAudio's property reads. 1 is kAudioObjectSystemObject.
+#[cfg(target_os = "macos")]
+mod core_audio {
+    #[repr(C)]
+    pub struct Address { selector: u32, scope: u32, element: u32 }
+    #[link(name = "CoreAudio", kind = "framework")]
+    unsafe extern "C" {
+        fn AudioObjectGetPropertyDataSize(object: u32, address: *const Address, qualifier_size: u32, qualifier: *const std::ffi::c_void, size: *mut u32) -> i32;
+        fn AudioObjectGetPropertyData(object: u32, address: *const Address, qualifier_size: u32, qualifier: *const std::ffi::c_void, size: *mut u32, data: *mut std::ffi::c_void) -> i32;
+    }
+    // 'prs#' kAudioHardwarePropertyProcessObjectList, 'piri' kAudioProcessPropertyIsRunningInput, 'ppid' kAudioProcessPropertyPID;
+    // 'dev#' kAudioHardwarePropertyDevices, 'stm#' kAudioDevicePropertyStreams, 'gone' kAudioDevicePropertyDeviceIsRunningSomewhere;
+    // scopes 'glob' (global) and 'inpt' (input).
+    pub fn at(selector: &[u8; 4], scope: &[u8; 4]) -> Address { Address { selector: u32::from_be_bytes(*selector), scope: u32::from_be_bytes(*scope), element: 0 } }
+    // SAFETY (all three): a size query, and reads into buffers of the size the call is given.
+    pub fn size_of(object: u32, a: &Address) -> Option<u32> { let mut n = 0u32; (unsafe { AudioObjectGetPropertyDataSize(object, a, 0, std::ptr::null(), &mut n) } == 0).then_some(n) }
+    pub fn value(object: u32, selector: &[u8; 4]) -> Option<u32> { let (mut v, mut n) = (0u32, 4u32); (unsafe { AudioObjectGetPropertyData(object, &at(selector, b"glob"), 0, std::ptr::null(), &mut n, (&raw mut v).cast()) } == 0).then_some(v) }
+    pub fn list(object: u32, a: &Address) -> Option<Vec<u32>> {
+        let mut n = size_of(object, a)?;
+        let mut ids = vec![0u32; (n as usize).div_ceil(4)];
+        (unsafe { AudioObjectGetPropertyData(object, a, 0, std::ptr::null(), &mut n, ids.as_mut_ptr().cast()) } == 0).then(|| { ids.truncate(n as usize / 4); ids })
+    }
+}
+
+/// The apps whose streams record from a source, given `pactl -f json list source-outputs` and
+/// `pactl -f json list sources`: each by its binary, or its app name for a generic host. A corked (paused)
+/// stream, one reading a sink's monitor (a visualiser, a loopback carrying playback) and Ripple's
+/// own don't count. None when either isn't the JSON expected.
 #[cfg(any(target_os = "linux", test))]
-fn pulse_recording(streams: &str, sources: &str, own_pid: u32) -> Option<bool> {
+fn pulse_recorders(streams: &str, sources: &str, own_pid: u32, identify: bool) -> Option<Vec<Recorder>> {
     let streams: Vec<serde_json::Value> = serde_json::from_str(streams).ok()?;
     let sources: Vec<serde_json::Value> = serde_json::from_str(sources).ok()?;
     // PulseAudio and PipeWire both name a sink's monitor source "<sink>.monitor".
@@ -776,16 +818,23 @@ fn pulse_recording(streams: &str, sources: &str, own_pid: u32) -> Option<bool> {
         .filter_map(|s| s["index"].as_u64())
         .collect();
     let own = own_pid.to_string();
-    Some(streams.iter().any(|s| s["corked"] != true
+    Some(streams.iter().filter(|s| s["corked"] != true
         && s["source"].as_u64().is_some_and(|source| !monitors.contains(&source))
-        && s["properties"]["application.process.id"].as_str() != Some(own.as_str())))
+        && s["properties"]["application.process.id"].as_str() != Some(own.as_str()))
+        .map(|s| {
+            if !identify { return Recorder::default() }
+            let p = &s["properties"];
+            let app = crate::audio::pulse_identity(p).map(|(id, _)| id).unwrap_or_default();
+            (app, s["source"].as_u64().map(|id| id.to_string()))
+        })
+        .collect())
 }
 
-/// Any app but Ripple with an active session on a capture endpoint (WASAPI): per app, so a device
-/// busy only playing doesn't count, and a session that ended is gone at once. A silent session
-/// still counts, as a call on mute records all the same. The system sounds session is skipped.
+/// Each app but Ripple with an active session on a capture endpoint (WASAPI): per app,
+/// so a device busy only playing doesn't count, and a session that ended is gone at once. A silent
+/// session still counts, as a call on mute records all the same. The system sounds session is skipped.
 #[cfg(windows)]
-fn capture_session_active() -> windows::core::Result<bool> {
+fn capture_sessions(identify: bool) -> windows::core::Result<Vec<Recorder>> {
     use windows::core::Interface;
     use windows::Win32::Foundation::S_OK;
     use windows::Win32::Media::Audio::{AudioSessionStateActive, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture};
@@ -797,20 +846,51 @@ fn capture_session_active() -> windows::core::Result<bool> {
         let found = (|| {
             let devices = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL)?.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
             let own = std::process::id();
+            let processes = if identify { capture_processes() } else { Vec::new() };
+            let mut recording = Vec::new();
             for i in 0..devices.GetCount()? {
-                let sessions = devices.Item(i)?.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
+                let device = devices.Item(i)?;
+                let sessions = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)?.GetSessionEnumerator()?;
                 for j in 0..sessions.GetCount()? {
                     let session: IAudioSessionControl2 = sessions.GetSession(j)?.cast()?;
-                    if session.GetState()? == AudioSessionStateActive && session.IsSystemSoundsSession() != S_OK && session.GetProcessId()? != own {
-                        return Ok(true);
+                    if session.GetState()? == AudioSessionStateActive && session.IsSystemSoundsSession() != S_OK {
+                        let pid = session.GetProcessId()?;
+                        if pid != own {
+                            if !identify { return Ok(vec![Recorder::default()]) }
+                            let process = crate::calls::recording_process(pid, &processes).map(str::to_owned)
+                                .or_else(|| crate::platform::exe_path(pid)).unwrap_or_default();
+                            recording.push((process, crate::audio::endpoint_id(&device).ok()));
+                        }
                     }
                 }
             }
-            Ok(false)
+            Ok(recording)
         })();
         if init.is_ok() { CoUninitialize() }
         found
     }
+}
+
+/// One process tree for all capture sessions, including hosts without an audio session of their own.
+#[cfg(windows)]
+fn capture_processes() -> Vec<(u32, u32, String)> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    let mut processes = Vec::new();
+    // SAFETY: process enumeration writes into a correctly sized entry; the snapshot is closed once.
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE { return processes }
+        let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut found = Process32FirstW(snapshot, &mut entry);
+        while found != 0 {
+            let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(entry.szExeFile.len());
+            processes.push((entry.th32ProcessID, entry.th32ParentProcessID, String::from_utf16_lossy(&entry.szExeFile[..len])));
+            found = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+    }
+    processes
 }
 
 /// Windows records a capability's use per app; a stop time of 0 means it is in use now.
@@ -860,7 +940,7 @@ pub fn watch_levels(on: impl Fn(Option<u8>, Option<u8>)) {
 pub fn watch_output_level(active: impl Fn() -> bool, mut on: impl FnMut(Option<f32>)) {
     let idle = || std::thread::sleep(std::time::Duration::from_millis(500));
     // The monitor of the default sink as 8 kHz mono, read 33 ms at a time. A monitor stream doesn't
-    // count as recording (`pulse_recording`), so it shows no microphone dot.
+    // count as recording (`pulse_recorders`), so it shows no microphone dot.
     #[cfg(target_os = "linux")]
     loop {
         use std::io::Read;
@@ -2266,7 +2346,7 @@ mod tests {
         let battery = battery();
         assert!(battery.is_none_or(|(percent, _)| percent <= 100));
         let track = media("");
-        let (bluetooth, camera, microphone) = (crate::bluetooth::connected(), camera_in_use(), microphone_in_use());
+        let (bluetooth, camera, microphone) = (crate::bluetooth::connected(), camera_in_use(), microphone(false).0);
         println!("battery={battery:?} media={track:?} bluetooth={bluetooth:?} camera={camera} microphone={microphone}");
         assert!(started.elapsed() < TIMEOUT * 5, "a hung tool must time out");
     }
@@ -2314,15 +2394,37 @@ mod tests {
     }
 
     #[test]
-    fn only_a_running_stream_from_a_real_source_records() {
+    fn only_a_running_stream_from_a_real_source_records_and_names_its_app() {
         let sources = r#"[{"index":50,"name":"alsa_input.usb-mic"},{"index":51,"name":"alsa_output.headset.monitor"}]"#;
-        let stream = |source: u32, corked: bool, pid: &str| format!(r#"[{{"index":7,"source":{source},"corked":{corked},"properties":{{"application.process.id":"{pid}"}}}}]"#);
-        assert_eq!(pulse_recording(&stream(50, false, "100"), sources, 1), Some(true));
-        assert_eq!(pulse_recording(&stream(50, true, "100"), sources, 1), Some(false), "a corked stream is paused");
-        assert_eq!(pulse_recording(&stream(51, false, "100"), sources, 1), Some(false), "a sink's monitor carries playback, not a mic");
-        assert_eq!(pulse_recording(&stream(50, false, "1"), sources, 1), Some(false), "Ripple's own stream");
-        assert_eq!(pulse_recording("[]", sources, 1), Some(false));
-        assert_eq!(pulse_recording("Unknown option -f", sources, 1), None, "old pactl falls back");
+        let stream = |source: u32, corked: bool, pid: &str| format!(r#"[{{"index":7,"source":{source},"corked":{corked},"properties":{{"application.process.id":"{pid}","application.process.binary":"zoom"}}}}]"#);
+        let zoom = Some(vec![("zoom".to_string(), Some("50".into()))]);
+        assert_eq!(pulse_recorders(&stream(50, false, "100"), sources, 1, false), Some(vec![Recorder::default()]));
+        let identify = |streams: &str| pulse_recorders(streams, sources, 1, true);
+        assert_eq!(identify(&stream(50, false, "100")), zoom);
+        assert_eq!(identify(&stream(50, true, "100")), Some(vec![]), "a corked stream is paused");
+        assert_eq!(identify(&stream(51, false, "100")), Some(vec![]), "a sink's monitor carries playback, not a mic");
+        assert_eq!(identify(&stream(50, false, "1")), Some(vec![]), "Ripple's own stream");
+        assert_eq!(identify(r#"[{"source":50,"properties":{"application.name":"Firefox"}}]"#), Some(vec![("Firefox".into(), Some("50".into()))]), "no binary: its name");
+        assert_eq!(identify("[]"), Some(vec![]));
+        assert_eq!(identify("Unknown option -f"), None, "old pactl falls back");
+    }
+
+    #[test]
+    fn hosted_recorders_use_the_apps_identity_for_call_detection() {
+        use crate::calls::{self, App};
+        let sources = r#"[{"index":50,"name":"alsa_input.usb-mic"}]"#;
+        for (binary, name, expected, app) in [
+            ("electron", "Slack", "Slack", App::Slack),
+            ("node", "teams-for-linux", "teams-for-linux", App::Teams),
+            ("firefox", "Slack", "firefox", App::Browser),
+        ] {
+            let streams = serde_json::json!([{"source":50,"properties":{
+                "application.process.binary":binary,"application.name":name
+            }}]).to_string();
+            let recording = pulse_recorders(&streams, sources, 1, true).unwrap();
+            assert_eq!(recording, vec![(expected.into(), Some("50".into()))]);
+            assert_eq!(calls::detect(&recording), Some((app, Some("50"))));
+        }
     }
 
     #[test]

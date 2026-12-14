@@ -155,6 +155,10 @@ fn add_task(s: &mut Island, _: &mut Tx) {
     if d.priority > 0 { task.priority = d.priority }
     if let Some(day) = d.due { task.due = Some((day, d.time)) }
     if d.every.is_some() { task.every = d.every }
+    if let Some(item) = d.editing.and_then(|key| s.cfg.tasks.iter().find(|i| i.key == key)) {
+        let old = Task::parse(&item.text, s.today);
+        if old.due.map(|d| d.0) == d.due { task.month_day = old.month_day }
+    }
     if task.title.is_empty() { return }
     let text = task.to_string();
     let editing = s.tasks.draft.editing;
@@ -329,7 +333,7 @@ pub fn view(s: &Island) -> El {
         let mut line = row().key(format!("task-{key}")).w_full().px(12.0).py(8.0).gap(10.0).center_y()
             .radius(s.cfg.radius(16.0)).fill(super::card(fg))
             .transition(Transition::opacity().combined(Transition::scale(0.97)))
-            .child(checkbox(s, "done", &format!("Done: {}", task.title), s.tasks.ticked.is_some_and(|t| t.0 == key)).on_press_tx(move |s: &mut Island, tx| tick(s, key, tx)))
+            .child(checkbox(s, "done", &format!("Done: {}", task.title), s.tasks.ticked.is_some_and(|t| t.0 == key)).on_press(move |s: &mut Island, tx: &mut Tx| tick(s, key, tx)))
             .child(body);
         if editing { line = line.border(1.5, fg.alpha(0.6 * fg.a)) }
         if task.priority > 0 {
@@ -349,7 +353,7 @@ pub fn view(s: &Island) -> El {
         .child(col().key("task-scroll").w_full().grow(1.0).min_h(0.0).scrolls().child(list));
     if let Some(menu) = s.link_menu(FIELD) { tab = tab.child(crate::links::menu_view(s, FIELD, menu)) }
     tab
-        .child(input.child(button(s, "add-task", if editing { "Save" } else { "Add" }, true).on_press_tx(add_task)))
+        .child(input.child(button(s, "add-task", if editing { "Save" } else { "Add" }, true).on_press(add_task)))
         .child(controls(s))
 }
 
@@ -504,6 +508,23 @@ mod tests {
         super::tick(&mut s, key, &mut rune::Tx::default());
         assert_eq!(s.cfg.tasks.len(), 1);
         assert!(s.nextcloud[crate::nextcloud::Kind::Tasks].error.is_some());
+    }
+
+    #[test]
+    fn editing_a_monthly_title_keeps_the_original_day_until_rescheduled() {
+        use crate::config::{Config, Item, Store};
+        use crate::island::Island;
+        let tasks = vec![Item::new("Rent due:2026-02-28 every:month@31")];
+        let mut s = Island::new(Store::memory(Config { tasks, ..Config::default() }), Vec::new());
+        let key = s.cfg.tasks[0].key;
+        super::start_edit(&mut s, key);
+        s.tasks.field.replace_text("Pay rent");
+        super::add_task(&mut s, &mut rune::Tx::default());
+        assert_eq!(s.cfg.tasks[0].text, "Pay rent due:2026-02-28 every:month@31");
+        super::start_edit(&mut s, key);
+        s.tasks.draft.due = Some((2026, 4, 30));
+        super::add_task(&mut s, &mut rune::Tx::default());
+        assert_eq!(s.cfg.tasks[0].text, "Pay rent due:2026-04-30 every:month");
     }
 
     #[test]

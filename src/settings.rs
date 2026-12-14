@@ -652,7 +652,7 @@ fn sections(tab: Tab) -> &'static [Section] {
         Tab::Stocks => &[Section::Sure],
         Tab::Discord => &[Section::Discord],
         Tab::Pomodoro => &[Section::Pomodoro],
-        Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Calculator | Tab::Habits | Tab::ScreenTime | Tab::Clocks | Tab::Colors | Tab::ScreenText | Tab::Teleprompter | Tab::Agents | Tab::Controls => &[],
+        Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Calculator | Tab::Habits | Tab::ScreenTime | Tab::Clocks | Tab::Colors | Tab::ScreenText | Tab::Teleprompter | Tab::Agents | Tab::Controls | Tab::Call => &[],
     }
 }
 
@@ -786,6 +786,7 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                         s.save(|c| { c.ai_provider = provider.id.into(); c.ai_model = provider.model.into(); c.ai_url.clear() });
                         s.ai_model.replace_text(provider.model);
                         s.ai_url.clear();
+                        s.api_key.clear();
                     })
                     .build(k, layer)
             }),
@@ -793,8 +794,9 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                 .binds(|s| &mut s.ai_model, |c, v| c.ai_model = v.into()).build(k)),
             stacked(s, "Base URL", TextInput::new(&s.ai_url).width(None).label("Base URL").placeholder(cfg.provider().url)
                 .binds(|s| &mut s.ai_url, |c, v| c.ai_url = v.trim().into()).build(k)),
-            stacked(s, "API key", TextInput::new(&s.api_key).width(None).label("API key").secure().placeholder(match cfg.provider().key_hint { "" => "Not needed", hint => hint })
-                .binds(|s| &mut s.api_key, |c, v| c.api_key = v.into()).build(k)),
+            stacked(s, "API key", TextInput::new(&s.api_key).width(None).label("API key").secure().read_only(cfg.provider().key_hint.is_empty())
+                .placeholder(match cfg.provider().key_hint { "" => "Not needed", _ if !cfg.api_key().is_empty() => "Saved", hint => hint })
+                .binds(|s| &mut s.api_key, Config::set_api_key).build(k)),
         ]),
         Section::T3 => {
             let mut t3 = vec![text("T3 Code on this computer is added by itself; removing it here doesn't end its session, so revoke it in T3's Sharing & access. For another device, run `t3 auth session issue --token-only` there.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6))];
@@ -847,7 +849,7 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                         .on_edit(|s: &mut Settings| &mut s.folder).on_change(|s: &mut Settings, _| s.folder_error = None)
                         .on_submit(|s: &mut Settings, _| s.add_typed_folder()).build(k).grow(1.0))
                     .child(IconButton::new(&icons::PLUS).label("Track folder").on_press(Settings::add_typed_folder).build(k))
-                    .child(Button::new("Choose…").on_press_tx(Settings::pick_folder).build(k)));
+                    .child(Button::new("Choose…").on_press(Settings::pick_folder).build(k)));
             if let Some(e) = &s.folder_error { list = list.child(text(e).key("folder-error").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.8)).wrap()) }
             for (i, folder) in cfg.shelf_folders.iter().enumerate() {
                 let name = folder.display().to_string();
@@ -964,8 +966,8 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             let mut backup = vec![
                 text("A file of every setting, tasks and notes included. It holds your API keys and passwords: keep it private.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
                 row().key("backup-buttons").w_full().gap(8.0).flex_wrap()
-                    .child(Button::new("Export settings…").variant(ButtonVariant::Contrast).on_press_tx(Settings::export).build(k))
-                    .child(Button::new("Import settings…").on_press_tx(Settings::import).build(k)),
+                    .child(Button::new("Export settings…").variant(ButtonVariant::Contrast).on_press(Settings::export).build(k))
+                    .child(Button::new("Import settings…").on_press(Settings::import).build(k)),
             ];
             if let Some(t) = &s.transfer { backup.push(text(t).key("transfer").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.8)).wrap()) }
             sections.push(section(s, "backup", "Back up", backup));
@@ -991,7 +993,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                             .cursor(Cursor::Grab)
                             .on_drag(move |s: &mut Settings, d: &mut Drag, tx| drag_tab(s, i, d, tx));
                         // Settles without overshoot: a bounce would wobble a row past its slot.
-                        let row = row.motion(rune::Spring::new(0.35, 0.1));
+                        let row = row.motion(cfg.spring(rune::Spring::new(0.35, 0.1)));
                         match s.dragging {
                             // The dragged row follows the pointer over its neighbours.
                             Some((from, dy)) if from == i => row.offset(0.0, dy).offset_motion(rune::Anim::INSTANT).raise().opacity(0.6).fill(fg.alpha(0.1)),
@@ -1059,6 +1061,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             style.push(setting(s, &format!("Opacity, compact ({}%)", cfg.compact_opacity.round()), slider(s, "compact-opacity", "Opacity when compact", (10.0, 100.0, 5.0), |c| c.compact_opacity, |c, v| c.compact_opacity = v)).key("compact-opacity-row"));
             style.push(setting(s, &format!("Opacity, open ({}%)", cfg.large_opacity.round()), slider(s, "large-opacity", "Opacity when open", (10.0, 100.0, 5.0), |c| c.large_opacity, |c, v| c.large_opacity = v)).key("large-opacity-row"));
             style.push(toggle(s, k, "Island border", cfg.island_border, |c| c.island_border = !c.island_border));
+            style.push(toggle(s, k, "Bounce when opening and closing", cfg.bounce, |c| c.bounce = !c.bounce));
             if island::liquid_glass() {
                 style.push(toggle(s, k, "Glass", cfg.glass, |c| c.glass = !c.glass));
             }
@@ -1089,6 +1092,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             sections.extend(profile_note(s, "Standby, hiding, closing and quiet hours are"));
             sections.push(section(s, "features", "Alerts and standby", vec![
                 toggle(s, k, "Low battery alerts", cfg.battery_alerts, |c| c.battery_alerts = !c.battery_alerts),
+                toggle(s, k, "Call and meeting controls", cfg.call_controls, |c| c.call_controls = !c.call_controls),
                 toggle(s, k, "VPN alerts", cfg.vpn_alerts, |c| c.vpn_alerts = !c.vpn_alerts),
                 stacked(s, "VPN lookup URL (ipinfo.io when empty or down)", TextInput::new(&s.vpn_lookup).width(None).label("VPN lookup URL").placeholder("https://ipinfo.io/json")
                     .binds(|s| &mut s.vpn_lookup, |c, v| c.vpn_lookup = v.into()).build(k)),

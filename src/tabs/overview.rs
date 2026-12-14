@@ -378,7 +378,7 @@ fn placeholder(s: &Island, t: Tile, [x, y, w, h]: [f32; 4]) -> El {
     let radius = s.cfg.radius(18.0);
     el().key("tile-new").absolute(x, y).size(w, h).center().radius(radius)
         .fill(fg.alpha(0.05 * fg.a)).border(2.0, fg.alpha(0.5 * fg.a))
-        .motion(SPRING).transition(Transition::opacity()).a11y_hidden()
+        .motion(s.cfg.spring(SPRING)).transition(Transition::opacity()).a11y_hidden()
         .child(text(t.widget.name()).font(s.cfg.font(13.0, 700.0)).color(fg.alpha(0.7 * fg.a)).truncate())
 }
 
@@ -401,7 +401,7 @@ fn tile(s: &Island, i: usize, t: Tile, [x, y, w, h]: [f32; 4], layer: &mut Vec<E
     let name = t.widget.name();
     let mut tile = el().key(format!("tile-{:?}", t.widget)).role("group").label(name).absolute(x, y).size(w, h)
         .radius(radius).fill(card(fg)).clip_rounded(radius)
-        .motion(SPRING)
+        .motion(s.cfg.spring(SPRING))
         .transition(Transition::opacity())
         .child(body);
     if s.dashboard.edit {
@@ -832,13 +832,22 @@ fn media(s: &Island, w: f32, h: f32) -> El {
         .transition(Transition::blur_replace())
         .child(head);
     if let Some((position, length)) = track.progress.filter(|_| roomy) {
-        let clock = |t: u32| format!("{}:{:02}", t / 60, t % 60);
+        let clock = |t: u32| super::pomodoro::clock_label(f64::from(t));
         let time = |t: String| text(t).font(s.cfg.font(12.0, 600.0).features("'tnum' 1")).color(muted);
         body = body.child(row().key("track-progress").role("progressbar").label(format!("{} of {}", clock(position), clock(length))).w_full().gap(10.0).center_y()
             .child(time(clock(position)).a11y_hidden())
             .child(el().grow(1.0).h(6.0).radius(3.0).fill(fg.alpha(0.15 * fg.a)).a11y_hidden()
                 .child(el().h_full().w_frac(position.min(length) as f32 / length.max(1) as f32).radius(3.0).fill(fg.alpha(0.55 * fg.a))))
-            .child(time(format!("−{}", clock(length.saturating_sub(position)))).a11y_hidden()));
+            .child({
+                let (value, action) = if s.show_track_length {
+                    (clock(length), "Show time left")
+                } else {
+                    (format!("−{}", clock(length.saturating_sub(position))), "Show track length")
+                };
+                el().key("track-time").role("button").focusable(true).label(format!("{value}. {action}"))
+                    .radius(4.0).hover(fg.alpha(0.1)).child(time(value).a11y_hidden())
+                    .on_press(|s: &mut Island| s.show_track_length = !s.show_track_length)
+            }));
         if let Some(line) = s.lyrics.as_deref().filter(|_| s.cfg.lyrics).and_then(|l| crate::net::lyric_at(l, s.lyric_ms)).filter(|l| !l.is_empty()) {
             body = body.child(text(line).key(format!("lyric-{line}")).font(s.cfg.font(14.0, 600.0)).color(fg).w_full().truncate()
                 .transition(Transition::blur_replace()));
@@ -857,12 +866,45 @@ mod tests {
     fn tile(w: u8, h: u8) -> Tile { Tile { widget: Widget::Clock, w, h } }
 
     #[test]
+    fn track_progress_shows_hours_for_long_tracks() {
+        use crate::{config::{Config, Store}, system::Track};
+        let mut s = Island::new(Store::memory(Config::default()), Vec::new());
+        s.set_track(Some(Track { playing: true, progress: Some((3599, 4512)), ..Default::default() }), &mut Tx::default());
+        let mut rt = rune::Runtime::new(s, |s, _| media(s, WIDTH, span(3, CELL.1)), crate::island::CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(1.0 / 60.0);
+        let progress = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("track-progress")).unwrap();
+        assert_eq!(progress.label.as_deref(), Some("59:59 of 1:15:12"));
+        rt.update(|s, _| s.show_track_length = true);
+        rt.frame(1.0 / 60.0);
+        let total = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("track-time")).unwrap();
+        assert_eq!(total.label.as_deref(), Some("1:15:12. Show time left"));
+    }
+
+    #[test]
     fn widgets_size_to_their_tile() {
         assert!(short(CELL.1) && !short(span(2, CELL.1)));
         assert!(narrow(CELL.0) && !narrow(span(2, CELL.0)));
         assert_eq!((lines(50.0, 21.0), lines(-5.0, 21.0)), (2, 0));
         assert_eq!(grown(500.0, CELL.1, 0.4, 32.0, 80.0), 32.0, "one row keeps the small size");
         assert_eq!(grown(500.0, 500.0, 0.4, 32.0, 80.0), 80.0);
+    }
+
+    #[test]
+    fn clicking_the_time_switches_between_remaining_and_total() {
+        use crate::{config::{Config, Store}, system::Track};
+        let mut s = Island::new(Store::memory(Config::default()), Vec::new());
+        s.set_track(Some(Track { playing: true, progress: Some((89, 200)), ..Default::default() }), &mut Tx::default());
+        let mut rt = rune::Runtime::new(s, |s, _| media(s, WIDTH, span(3, CELL.1)), crate::island::CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        for expected in ["−1:51. Show track length", "3:20. Show time left", "−1:51. Show track length"] {
+            let button = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("track-time")).unwrap();
+            assert_eq!(button.label.as_deref(), Some(expected));
+            let (x, y) = rt.find("track-time").unwrap();
+            rt.pointer_move(x, y);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(0.016);
+        }
     }
 
     #[test]

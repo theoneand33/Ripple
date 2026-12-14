@@ -126,20 +126,22 @@ pub fn view(s: &Island) -> El {
         _ => None,
     };
     let mut shown = col().key("screen-text-body").w_full().grow(1.0).min_h(0.0).radius(s.cfg.radius(14.0)).fill(card(fg));
+    if let Some((m, done)) = message {
+        let mut note = row().key("screen-text-copied").gap(4.0).center_y();
+        // Text reserves its right edge for the note. A screenshot needs a separate row.
+        note = if preview.is_some() { note.w_full().justify_end() } else { note.pin(None, Some(10.0), Some(10.0), None) };
+        if done { note = note.child(icon(&icons::CHECK, 12.0).color(muted).a11y_hidden()) }
+        shown = shown.child(note.child(text(m).font(s.cfg.font(12.0, 600.0)).color(muted)));
+    }
     shown = match preview {
         Some(shot) => {
             let (w, h) = shot.size();
-            shown.px(10.0).py(10.0).child(shot.picture(el().key("screen-text-shot").role("img").label(format!("Screenshot, {w} × {h}")).w_full().h_full()))
+            shown.px(10.0).py(10.0).gap(8.0).child(shot.picture(el().key("screen-text-shot").role("img").label(format!("Screenshot, {w} × {h}")).w_full().grow(1.0).min_h(0.0)))
         }
         None => shown.child(col().key("screen-text-scroll").w_full().h_full().scrolls().scroll_edge_fade(12.0)
             .child(text(body).key("screen-text-result").font(s.cfg.font(14.0, if found { 500.0 } else { 400.0 }).lh(20.0))
                 .color(if found { fg } else { muted }).w_full().wrap().pl(14.0).pr(if s.screen_text.note.is_some() { 150.0 } else if found { 84.0 } else { 14.0 }).py(12.0))),
     };
-    if let Some((m, done)) = message {
-        let mut note = row().key("screen-text-copied").pin(None, Some(10.0), Some(10.0), None).gap(4.0).center_y();
-        if done { note = note.child(icon(&icons::CHECK, 12.0).color(muted).a11y_hidden()) }
-        shown = shown.child(note.child(text(m).font(s.cfg.font(12.0, 600.0)).color(muted)));
-    }
     let label = match s.screen_text.step {
         Step::Idle => "Capture text",
         Step::Selecting => "Select part of the screen…",
@@ -154,8 +156,8 @@ pub fn view(s: &Island) -> El {
         // Not while it is read: the text is copied when that ends, blurred since or not.
         actions = actions
             .child(tool(s, "markup-start", &icons::PENCIL, "Mark up screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).disabled(!idle).focusable(idle).opacity(if idle { 1.0 } else { 0.4 }).on_press(Island::markup_start))
-            .child(tool(s, "screenshot-copy", &icons::COPY, "Copy screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).on_press_tx(Island::screenshot_copy))
-            .child(tool(s, "screenshot-save", &icons::DOWNLOAD, "Save screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).on_press_tx(Island::screenshot_save));
+            .child(tool(s, "screenshot-copy", &icons::COPY, "Copy screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).on_press(Island::screenshot_copy))
+            .child(tool(s, "screenshot-save", &icons::DOWNLOAD, "Save screenshot").size(34.0, 34.0).radius(s.cfg.radius(17.0)).on_press(Island::screenshot_save));
     }
     let mut root = col().key("screen-text").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(12.0);
     if !s.screen_text.qr.is_empty() {
@@ -174,7 +176,7 @@ fn qr_card(s: &Island, i: usize, says: &str) -> El {
         .child(icon(&icons::QR_CODE, 18.0).color(fg.alpha(0.55 * fg.a)).a11y_hidden())
         .child(col().key("qr-scroll").grow(1.0).min_w(0.0).max_h(57.0).scrolls()
             .child(text(says).key("qr-says").font(s.cfg.font(14.0, 500.0).lh(19.0)).color(fg).w_full().wrap_anywhere()))
-        .child(pill(s, &format!("qr-copy-{i}"), "Copy").on_press_tx(move |s: &mut Island, tx| s.qr_copy(i, tx)));
+        .child(pill(s, &format!("qr-copy-{i}"), "Copy").on_press(move |s: &mut Island, tx: &mut Tx| s.qr_copy(i, tx)));
     if crate::qr::link(says).is_some() { card = card.child(pill(s, &format!("qr-open-{i}"), "Open").on_press(move |s: &mut Island| s.qr_open(i))) }
     card
 }
@@ -198,6 +200,19 @@ mod tests {
         assert_eq!(buttons(&["https://example.com/\u{202e}moc", "https://example.com"]), [(true, false), (true, true)], "each by its own text");
         assert_eq!(buttons(&["file:///etc/passwd"]), [(true, false), (false, false)]);
         assert_eq!(buttons(&[]), [(false, false); 2]);
+    }
+
+    #[test]
+    fn the_screenshot_starts_below_its_note() {
+        let mut s = Island::new(Store::memory(Config { default_tab: crate::config::Tab::ScreenText, ..Config::default() }), Vec::new());
+        s.mode = Mode::Large;
+        s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../../assets/scenes/receipt.png").as_slice()).map(|i| super::Shot::new(i, None));
+        s.screen_text.note = Some(Ok("Screenshot copied".into()));
+        let mut rt = rune::Runtime::new(s, crate::island::view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        let ([_, note_y, _, note_h], _) = rt.presented("screen-text-copied").expect("the note shows");
+        let ([_, shot_y, _, _], _) = rt.presented("screen-text-shot").expect("the shot shows");
+        assert!(shot_y >= note_y + note_h, "shot top {shot_y} under the note ending at {}", note_y + note_h);
     }
 
     #[test]
