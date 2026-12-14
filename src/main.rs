@@ -448,6 +448,15 @@ fn island_spec() -> AppSpec<Island> {
                 s.tab = Tab::ScreenText;
                 s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/icons/icon.png").as_slice()).map(|i| tabs::Shot::new(i, None));
             }),
+            ("screenshot-copied", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::ScreenText;
+                let png = include_bytes!("../assets/scenes/receipt.png");
+                let preview = rune::ImageCache::new(std::sync::Arc::new(|| {})).load(png.to_vec());
+                let _ = preview.wait();
+                s.screen_text.shot = rune::ClipboardImage::from_png(png.as_slice()).map(|i| tabs::Shot::new(i, Some(preview)));
+                s.screen_text.note = Some(Ok("Screenshot copied".into()));
+            }),
             ("screenshot-saved", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::ScreenText;
