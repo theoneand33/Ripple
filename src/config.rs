@@ -899,10 +899,10 @@ impl Config {
         self.pomodoro_break = self.pomodoro_break.clamp(1, 60);
         self.pomodoro_long_break = self.pomodoro_long_break.min(60);
         if !SEARCH_ENGINES.iter().any(|e| e.0 == self.search_engine) { self.search_engine = "google".into() }
+        if !PROVIDERS.iter().any(|p| p.id == self.ai_provider) { self.ai_provider = PROVIDERS[0].id.into() }
         if !self.legacy_api_key.is_empty() {
             self.api_keys.entry(self.ai_provider.clone()).or_insert(std::mem::take(&mut self.legacy_api_key));
         }
-        if !PROVIDERS.iter().any(|p| p.id == self.ai_provider) { self.ai_provider = PROVIDERS[0].id.into() }
         self.tidy_profiles();
         self
     }
@@ -1029,7 +1029,7 @@ impl Config {
     pub fn set_api_key(&mut self, key: &str) {
         if key.trim().is_empty() {
             self.api_keys.remove(&self.ai_provider);
-        } else if !self.provider().key_hint.is_empty() {
+        } else {
             self.api_keys.insert(self.ai_provider.clone(), key.into());
         }
     }
