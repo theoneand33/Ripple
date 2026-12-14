@@ -786,6 +786,7 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                         s.save(|c| { c.ai_provider = provider.id.into(); c.ai_model = provider.model.into(); c.ai_url.clear() });
                         s.ai_model.replace_text(provider.model);
                         s.ai_url.clear();
+                        s.api_key.clear();
                     })
                     .build(k, layer)
             }),
@@ -793,8 +794,9 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                 .binds(|s| &mut s.ai_model, |c, v| c.ai_model = v.into()).build(k)),
             stacked(s, "Base URL", TextInput::new(&s.ai_url).width(None).label("Base URL").placeholder(cfg.provider().url)
                 .binds(|s| &mut s.ai_url, |c, v| c.ai_url = v.trim().into()).build(k)),
-            stacked(s, "API key", TextInput::new(&s.api_key).width(None).label("API key").secure().placeholder(match cfg.provider().key_hint { "" => "Not needed", hint => hint })
-                .binds(|s| &mut s.api_key, |c, v| c.api_key = v.into()).build(k)),
+            stacked(s, "API key", TextInput::new(&s.api_key).width(None).label("API key").secure().read_only(cfg.provider().key_hint.is_empty())
+                .placeholder(match cfg.provider().key_hint { "" => "Not needed", _ if !cfg.api_key().is_empty() => "Saved", hint => hint })
+                .binds(|s| &mut s.api_key, Config::set_api_key).build(k)),
         ]),
         Section::T3 => {
             let mut t3 = vec![text("T3 Code on this computer is added by itself; removing it here doesn't end its session, so revoke it in T3's Sharing & access. For another device, run `t3 auth session issue --token-only` there.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6))];

@@ -292,7 +292,7 @@ mod tests {
         rt.update(|s, _| { s.cfg.ai_provider = "groq".into(); s.translate.text.replace_text("Hallo"); s.translate() });
         rt.frame(1.0 / 60.0);
         assert!(rt.state.translate.result.is_none() && rt.find("translate-settings").is_some());
-        rt.update(|s, _| s.cfg.api_key = "gsk".into());
+        rt.update(|s, _| s.cfg.set_api_key("gsk"));
         rt.frame(1.0 / 60.0);
         assert!(rt.find("translate-settings").is_none());
     }

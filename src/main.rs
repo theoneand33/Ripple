@@ -135,7 +135,8 @@ fn mark_up(s: &mut Island, marks: &[Mark]) {
 
 /// Translate on a German result, for the scenes.
 fn translated(s: &mut Island, text: &str, ended: Option<Result<(), String>>) {
-    (s.mode, s.tab, s.cfg.api_key, s.cfg.translate_to) = (Mode::Large, Tab::Translate, "key".into(), config::Language::German);
+    (s.mode, s.tab, s.cfg.translate_to) = (Mode::Large, Tab::Translate, config::Language::German);
+    s.cfg.set_api_key("key");
     let source = "Good morning!\n\nThe train leaves at nine.";
     s.translate.text.replace_text(source);
     s.translate.result = Some(tabs::Translation { source: source.into(), language: config::Language::German, by: ai::recipient(&s.cfg), text: text.into(), ended, copied: false });
@@ -494,7 +495,7 @@ fn island_spec() -> AppSpec<Island> {
                 s.screen_text.result = Some(Ok("Scan to see the menu\nFree Wi-Fi for guests".into()));
             }),
             ("screen-text-download", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText; s.screen_text.step = tabs::ScreenTextStep::Reading(true) }),
-            ("translate", |s| { s.mode = Mode::Large; s.tab = Tab::Translate; s.cfg.api_key = "key".into() }),
+            ("translate", |s| { s.mode = Mode::Large; s.tab = Tab::Translate; s.cfg.set_api_key("key") }),
             ("translate-no-key", |s| { s.mode = Mode::Large; s.tab = Tab::Translate; s.translate.text.replace_text("Guten Morgen!") }),
             ("translate-running", |s| { translated(s, "Guten Morgen!\n\nDer Zug fährt", None) }),
             ("translate-done", |s| { translated(s, "Guten Morgen!\n\nDer Zug fährt um neun Uhr ab.", Some(Ok(()))) }),
@@ -506,7 +507,7 @@ fn island_spec() -> AppSpec<Island> {
             }),
             ("translate-error", |s| translated(s, "Guten Morgen!", Some(Err("Error: connection closed".into())))),
             ("translate-long", |s| { translated(s, "", None); s.translate.result = None; s.translate.text.replace_text(&"The train leaves at nine. ".repeat(250)) }),
-            ("translate-languages", |s| { s.mode = Mode::Large; s.tab = Tab::Translate; s.cfg.api_key = "key".into(); (s.open_select, s.hovered) = (Some("translate-to"), true) }),
+            ("translate-languages", |s| { s.mode = Mode::Large; s.tab = Tab::Translate; s.cfg.set_api_key("key"); (s.open_select, s.hovered) = (Some("translate-to"), true) }),
             ("translate-win95", |s| { s.cfg.set_theme("win95"); translated(s, "Guten Morgen!\n\nDer Zug fährt um neun Uhr ab.", Some(Ok(()))) }),
             ("teleprompter", |s| { teleprompter(s); s.prompter.at = 0.3 }),
             ("teleprompter-playing", |s| { teleprompter(s); s.prompter_toggle(&mut rune::Tx::default()) }),
@@ -1003,6 +1004,7 @@ fn settings_spec() -> AppSpec<Settings> {
             }),
             ("panel-ai", |s| s.page = Page::Tab(Tab::Assistant)),
             ("panel-translate", |s| s.page = Page::Tab(Tab::Translate)),
+            ("panel-ai-key", |s| { s.page = Page::Tab(Tab::Assistant); s.cfg.set_api_key("gsk_example") }),
             ("panel-ai-gemini", |s| { s.page = Page::Tab(Tab::Assistant); s.cfg.ai_provider = "gemini".into(); s.ai_model.replace_text(s.cfg.provider().model) }),
             ("panel-pomodoro", |s| s.page = Page::Tab(Tab::Pomodoro)),
             ("panel-pomodoro-long-break", |s| { s.page = Page::Tab(Tab::Pomodoro); s.cfg.pomodoro_long_break = 15 }),

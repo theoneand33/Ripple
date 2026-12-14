@@ -11,8 +11,7 @@ use crate::net::{Finish, Service};
 /// The provider set in Settings, or what it still needs there.
 pub fn service(cfg: &Config) -> Result<Service, &'static str> {
     let provider = cfg.provider();
-    // A keyless (local) provider never gets the key saved for another one.
-    let key = if provider.key_hint.is_empty() { String::new() } else { cfg.api_key.trim().to_string() };
+    let key = cfg.api_key().to_string();
     let url = cfg.ai_url();
     if key.is_empty() && !provider.key_hint.is_empty() { return Err("Enter your API key in settings") }
     if !key.is_empty() && !url.starts_with("https://") { return Err("Use an https:// Base URL with an API key") }
@@ -111,12 +110,29 @@ mod tests {
 
     #[test]
     fn a_service_needs_its_key_and_keeps_it_off_plain_http() {
-        let cfg = Config::default();
+        let mut cfg = Config::default();
         assert_eq!(service(&cfg), Err("Enter your API key in settings"));
-        let cfg = Config { api_key: " gsk ".into(), ..cfg };
+        cfg.set_api_key(" gsk ");
         assert_eq!(service(&cfg).map(|s| (s.url, s.key)), Ok((cfg.provider().url.into(), "gsk".into())));
         assert_eq!(service(&Config { ai_url: "http://lan/v1".into(), ..cfg.clone() }), Err("Use an https:// Base URL with an API key"));
         assert_eq!(service(&Config { ai_provider: "ollama".into(), ..cfg }).map(|s| s.key), Ok(String::new()), "another provider's key stays here");
+    }
+
+    #[test]
+    fn switching_providers_keeps_each_key_with_its_provider() {
+        let mut cfg = serde_json::from_str::<Config>(r#"{"ai_provider":"openrouter","api_key":"dummy-router"}"#).unwrap().normalized();
+        assert_eq!(service(&cfg).unwrap().key, "dummy-router");
+        cfg.ai_provider = "groq".into();
+        assert_eq!(service(&cfg), Err("Enter your API key in settings"));
+        cfg.set_api_key("dummy-groq");
+        let exported = crate::config::export(&cfg);
+        assert!(!exported.contains(r#""api_key""#));
+        let mut cfg = crate::config::import(&exported).unwrap();
+        assert_eq!(service(&cfg).unwrap().key, "dummy-groq");
+        cfg.set_api_key("");
+        assert!(service(&cfg).is_err());
+        cfg.ai_provider = "openrouter".into();
+        assert_eq!(service(&cfg).unwrap().key, "dummy-router");
     }
 
     #[test]

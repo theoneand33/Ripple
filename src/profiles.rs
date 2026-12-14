@@ -186,18 +186,18 @@ mod tests {
     fn switching_swaps_only_the_kept_settings() {
         let mut c = two();
         c.notes.push(Item::new("before"));
-        c.api_key = "old".into();
+        c.set_api_key("old");
         c.pick_profile("Work", MONDAY);
         assert!((c.standby, c.island_scale) == (false, 100.0) && c.profile == "Work");
         // Data, keys and a look changed while Work is in use.
         c.notes.push(Item::new("at work"));
-        c.api_key = "new".into();
+        c.set_api_key("new");
         c.nextcloud.password = "secret".into();
         c.move_tab(0, 3);
         let order = c.tab_order.clone();
         c.pick_profile("Home", MONDAY);
         assert!((c.standby, c.island_scale) == (true, 150.0) && c.tab_order == Tab::ALL);
-        assert_eq!((c.notes.len(), c.api_key.as_str(), c.nextcloud.password.as_str()), (2, "new", "secret"), "nothing rolled back");
+        assert_eq!((c.notes.len(), c.api_key(), c.nextcloud.password.as_str()), (2, "new", "secret"), "nothing rolled back");
         assert!(!serde_json::to_string(&c.profiles).unwrap().contains("secret"));
         c.pick_profile("Work", MONDAY);
         assert_eq!(c.tab_order, order, "Work kept its own change");
@@ -207,14 +207,14 @@ mod tests {
     fn a_file_cannot_smuggle_data_in_through_a_profile() {
         let mut c = two();
         c.notes.push(Item::new("mine"));
-        c.api_key = "key".into();
+        c.set_api_key("key");
         let work = &mut c.profiles[0].settings;
         work.insert("notes".into(), serde_json::json!([]));
-        work.insert("api_key".into(), "".into());
+        work.insert("api_keys".into(), serde_json::json!({}));
         work.remove("quiet_to");
         c.quiet_to = 5;
         c.pick_profile("Work", MONDAY);
-        assert!(c.profile == "Work" && c.notes.len() == 1 && c.api_key == "key");
+        assert!(c.profile == "Work" && c.notes.len() == 1 && c.api_key() == "key");
         assert_eq!(c.quiet_to, 5, "a setting the profile predates stays as it is");
         c.profiles[1].settings.insert("island_x".into(), "wide".into());
         c.pick_profile("Home", MONDAY);
