@@ -507,12 +507,61 @@ pub struct Nextcloud {
     pub shelf_record: Vec<ShelfSynced>,
 }
 
+/// Keep ordinary Shelf paths as JSON strings. A non-Unicode path needs its native bytes
+/// or UTF-16 units: replacing characters can point at a different file.
+mod saved_path {
+    use std::borrow::Cow;
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Saved<'a> {
+        Text(Cow<'a, str>),
+        Native(Cow<'a, OsStr>),
+    }
+
+    impl<'a> Saved<'a> {
+        fn of(path: &'a Path) -> Self {
+            match path.to_str() {
+                Some(text) => Self::Text(text.into()),
+                None => Self::Native(path.as_os_str().into()),
+            }
+        }
+
+        fn path(self) -> PathBuf {
+            match self {
+                Self::Text(text) => text.into_owned().into(),
+                Self::Native(name) => name.into_owned().into(),
+            }
+        }
+    }
+
+    pub fn serialize<S: Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> { Saved::of(path).serialize(s) }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> { Saved::deserialize(d).map(Saved::path) }
+
+    pub mod list {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(paths: &[PathBuf], s: S) -> Result<S::Ok, S::Error> {
+            s.collect_seq(paths.iter().map(|p| Saved::of(p)))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
+            Ok(Vec::<Saved>::deserialize(d)?.into_iter().map(Saved::path).collect())
+        }
+    }
+}
+
 /// A Shelf file and the Nextcloud file it synced with.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShelfSynced {
     /// The Nextcloud file, as `folder/name`. The name differs from the Shelf file's when two share one.
     pub remote: String,
+    #[serde(with = "saved_path")]
     pub path: std::path::PathBuf,
     /// The Shelf file's size and modified time (ms since 1970) when it last synced; others mean it changed since.
     pub size: u64,
@@ -690,11 +739,14 @@ pub struct Config {
     /// Calendar events already alerted, as `start-minute title` (`tabs::calendar::due_events`).
     pub alerted_events: Vec<String>,
     /// Files dropped on the Island, newest first.
+    #[serde(with = "saved_path::list")]
     pub shelf: Vec<std::path::PathBuf>,
     /// Shelf: folders whose new files join it.
+    #[serde(with = "saved_path::list")]
     pub shelf_folders: Vec<std::path::PathBuf>,
     /// Shelf: the files on it that came from a tracked folder, or were made from one that did.
     /// Nextcloud leaves them alone. One that left the Shelf may linger here (Undo can bring it back).
+    #[serde(with = "saved_path::list")]
     pub shelf_tracked: Vec<std::path::PathBuf>,
     pub ai_provider: String,
     pub ai_model: String,
@@ -1165,6 +1217,20 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shelf_paths_save_as_text_and_others_in_the_os_form() {
+        #[cfg(unix)]
+        let odd = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(vec![0xff]);
+        #[cfg(windows)]
+        let odd = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0xd800]);
+        let mut cfg = Config { shelf: vec!["a b.txt".into(), odd.clone().into()], shelf_folders: vec![odd.clone().into()],
+            shelf_tracked: vec![odd.clone().into()], ..Config::default() };
+        cfg.nextcloud.shelf_record.push(ShelfSynced { path: odd.into(), ..Default::default() });
+        let saved = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(saved["shelf"][0], "a b.txt", "a Unicode path stays text");
+        assert_eq!(import(&export(&cfg)), Ok(cfg));
+    }
 
     #[test]
     fn code_reads_in_every_theme() {
