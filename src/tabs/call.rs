@@ -27,8 +27,7 @@ impl Calls {
     /// Discord's app mute cannot undo a device mute. Keep its device control until readback
     /// confirms it is unmuted, including while a command is still running.
     fn needs_unmute(&self) -> bool {
-        self.detected.is_some_and(|(app, _)| app == App::Discord)
-            && (self.mute_pending || self.mic.as_ref().is_some_and(|m| m.1 != Some(false)))
+        self.mute_pending || self.mic.as_ref().is_some_and(|m| m.1 != Some(false))
     }
 
     fn begin_mute(&mut self) -> Option<(String, bool)> {
@@ -281,6 +280,32 @@ mod tests {
             assert!(!s.visible_tabs().contains(&Tab::Call));
             assert_eq!(super::tab(&s), Tab::Discord);
             assert_eq!(super::live(&s).map(|l| l.key), Some("call"));
+        }
+    }
+
+    #[test]
+    fn discord_keeps_another_apps_device_unmute_accessible() {
+        for app in [App::Teams, App::Zoom, App::Slack, App::FaceTime, App::Browser] {
+            for pending in [false, true] {
+                let mut s = island(Config { hidden_tabs: Vec::new(), discord_id: "1".into(), discord_secret: "s".into(), ..Config::default() });
+                s.calls_set(Some(app), Some(("42".into(), Some(!pending))), Instant::now());
+                s.set_tab(Tab::Call);
+                if pending { assert!(s.calls.begin_mute().is_some()) }
+                s.discord_set(Ok(crate::discord::Voice {
+                    channel: Some(crate::discord::Channel { id: "c".into(), name: "General".into(), members: Vec::new() }),
+                    mute: false, deaf: false,
+                }));
+                assert_eq!(super::tab(&s), Tab::Call, "{app:?}: the activity must open the device control");
+                if pending { s.calls.finish_mute(Some(true), Instant::now()) }
+                assert_eq!(super::live(&s).map(|l| l.key), Some("meeting-muted"), "{app:?}: show the device mute");
+                assert_eq!(s.calls.begin_mute(), Some(("42".into(), true)));
+                s.calls.finish_mute(None, Instant::now());
+                assert_eq!(super::tab(&s), Tab::Call, "failed readback keeps recovery accessible");
+                assert_eq!(s.calls.begin_mute(), Some(("42".into(), true)));
+                s.calls.finish_mute(Some(false), Instant::now());
+                assert_eq!(super::tab(&s), Tab::Discord, "Discord takes over after device unmute");
+                assert_eq!(super::live(&s).map(|l| l.key), Some("call"));
+            }
         }
     }
 

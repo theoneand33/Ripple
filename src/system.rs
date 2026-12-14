@@ -719,10 +719,11 @@ pub fn camera_in_use() -> bool {
 /// A recording process and its input device ID, if the OS can identify a single input.
 pub type Recorder = (String, Option<String>);
 
-/// Keep the privacy dot even where we can't identify the recorder.
-pub fn microphone(identify: bool) -> (bool, Vec<Recorder>) {
-    if let Some(apps) = recorders(identify) { return (!apps.is_empty(), apps) }
-    (microphone_fallback(), Vec::new())
+/// Keep the privacy dot even where we can't identify the recorder. An unavailable reading is
+/// distinct from a successful, empty reading: callers must not end a call on a failed query.
+pub fn microphone(identify: bool) -> (bool, Option<Vec<Recorder>>) {
+    if let Some(apps) = recorders(identify) { return (!apps.is_empty(), Some(apps)) }
+    (microphone_fallback(), None)
 }
 
 fn microphone_fallback() -> bool {

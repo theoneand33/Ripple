@@ -2049,9 +2049,13 @@ impl Island {
         every(3000, move || {
             let sampled = std::time::Instant::now();
             let (m, recording) = system::microphone(store.get().call_controls);
-            let (call, input) = crate::calls::detect(&recording).unzip();
-            let muted = input.flatten().map(|id| (id.to_owned(), crate::audio::mic_muted(id, None)));
-            h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(None, Some(m), tx) | s.calls_set(call, muted, sampled)));
+            let call = recording.map(|recording| {
+                let (call, input) = crate::calls::detect(&recording).unzip();
+                let muted = input.flatten().map(|id| (id.to_owned(), crate::audio::mic_muted(id, None)));
+                (call, muted)
+            });
+            h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(None, Some(m), tx)
+                | call.is_some_and(|(call, muted)| s.calls_set(call, muted, sampled))));
         });
         let h = me.clone();
         std::thread::spawn(move || system::watch_drags(|active| h.update(move |s, _| s.desktop_drag(active))));

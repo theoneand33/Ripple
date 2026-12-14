@@ -81,6 +81,7 @@ pub fn detect(recording: &[crate::system::Recorder]) -> Option<(App, Option<&str
 /// A click can land after the call ended or changed inputs between polls.
 pub fn set_muted(app: App, id: &str, muted: bool) -> Option<bool> {
     let (_, recording) = crate::system::microphone(true);
+    let recording = recording?;
     if detect(&recording) != Some((app, Some(id))) { return None }
     crate::audio::mic_muted(id, Some(muted))
 }
@@ -166,13 +167,20 @@ mod tests {
             assert!(std::path::Path::new("pactl").is_file());
             let (active, apps) = crate::system::microphone(true);
             assert!(active);
-            assert_eq!(detect(&apps), Some((App::Zoom, Some("42"))));
+            assert_eq!(detect(&apps.unwrap()), Some((App::Zoom, Some("42"))));
             assert_eq!(crate::audio::mic_muted("42", None), Some(false));
             assert_eq!(set_muted(App::Zoom, "42", true), Some(true));
             assert_eq!(set_muted(App::Slack, "42", false), None);
             assert_eq!(set_muted(App::Zoom, "12", false), None);
             assert_eq!(crate::audio::mic_muted("42", None), Some(true));
             assert_eq!(set_muted(App::Zoom, "42", false), Some(false));
+            // A failed enumeration keeps no call conclusion; a successful empty one ends it.
+            fs::write("recorders", "failed").unwrap();
+            assert_eq!(crate::system::microphone(true), (true, None), "fallback still reports mic use");
+            assert_eq!(set_muted(App::Zoom, "42", true), None, "unknown input cannot be muted");
+            assert_eq!(crate::audio::mic_muted("42", None), Some(false));
+            fs::write("recorders", "empty").unwrap();
+            assert_eq!(crate::system::microphone(true), (false, Some(vec![])));
             return
         }
         let dir = std::env::temp_dir().join(format!("ripple-call-{}", std::process::id()));
@@ -180,6 +188,14 @@ mod tests {
         std::os::unix::fs::symlink("/usr/bin/env", dir.join("env")).unwrap();
         let pactl = dir.join("pactl");
         fs::write(&pactl, r#"#!/bin/sh
+if [ -f recorders ]; then
+  read recording < recorders
+  case "$*" in
+    "-f json list source-outputs")
+      case "$recording" in failed) exit 1 ;; empty) echo '[]'; exit 0 ;; esac ;;
+    "list short source-outputs") echo '7 42 zoom'; exit 0 ;;
+  esac
+fi
 case "$*" in
   "-f json list sources") echo '[{"index":42,"name":"headset"}]' ;;
   "-f json list source-outputs") echo '[{"source":42,"properties":{"application.process.binary":"zoom"}}]' ;;
