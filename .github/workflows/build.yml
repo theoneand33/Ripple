@@ -224,6 +224,23 @@ jobs:
           path: out/smoke-*
           if-no-files-found: ignore
 
+      # rust-cache keeps every build of a dependency it has seen, so each version or feature change
+      # used to leave the old build in the cache for good (10 GB of the Windows cache's 15).
+      # Asking Cargo again, with nothing to rebuild, names the builds this job used; the rest go.
+      # Only where rust-cache saves (save-if above).
+      - name: Drop unused builds from the Rust cache
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          {
+            # The same builds as Test and Render, which x64 macOS skips.
+            if [ "${{ matrix.target }}" != x86_64-apple-darwin ]; then
+              cargo test --locked --no-run --message-format=json
+              cargo build --locked --message-format=json
+            fi
+            cargo build --release --locked --target ${{ matrix.target }} --message-format=json
+          } | node .github/prune-target.mjs target
+
       # A second Windows cache during a dependency update can evict Linux.
       # Cargo needs the libraries again, but not the MSVC linker side files.
       - name: Trim Windows build cache
