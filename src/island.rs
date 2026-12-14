@@ -1204,6 +1204,8 @@ impl Island {
     }
 
     pub fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
+        #[cfg(target_os = "linux")]
+        if !focused && self.passthrough.still_focused_on_x11() { return }
         self.focused = focused;
         if focused || self.hovered || self.prompting() { return }
         tx.blur();
