@@ -101,10 +101,13 @@ fn gpus(s: &Island, gpus: &[crate::gpu::Gpu], slots: usize) -> El {
             .child(text("GPU").font(s.cfg.font(13.0, 700.0)).color(tint)));
     let mut lines = col().key("gpu-lines").w_full().min_h(0.0).grow(1.0).gap(3.0).scrolls();
     for (i, g) in gpus.iter().enumerate() {
+        let awake = g.activity == crate::gpu::Activity::AwakeEstimate;
         let memory = g.memory.map(|(used, total)| of_total(used, total));
-        let value = match &memory { Some(m) if slots > 1 => format!("{:.0}% · {m}", g.busy), _ => format!("{:.0}%", g.busy) };
-        let label = match &memory { Some(m) => format!("{}: {:.0}% busy, {m} memory", g.name, g.busy), None => format!("{}: {:.0}% busy", g.name, g.busy) };
-        let color = if g.busy >= 85.0 { accent::red() } else { fg };
+        let percent = if awake { format!("≈{:.0}% awake", g.busy) } else { format!("{:.0}%", g.busy) };
+        let value = match &memory { Some(m) if slots > 1 => format!("{percent} · {m}"), _ => percent };
+        let measurement = if awake { "awake (estimate)" } else { "busy" };
+        let label = match &memory { Some(m) => format!("{}: {:.0}% {measurement}, {m} memory", g.name, g.busy), None => format!("{}: {:.0}% {measurement}", g.name, g.busy) };
+        let color = if !awake && g.busy >= 85.0 { accent::red() } else { fg };
         let body = row().w_full().gap(8.0).center_y()
             .child(text(&g.name).font(s.cfg.font(12.0, 500.0)).color(muted).grow(1.0).min_w(0.0).truncate().a11y_hidden())
             .child(text(value).font(s.cfg.font(12.0, 600.0).features("'tnum' 1")).color(color).single_line().a11y_hidden());

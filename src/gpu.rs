@@ -12,10 +12,18 @@
 #[derive(Clone, Debug, PartialEq)]
 pub struct Gpu {
     pub name: String,
-    /// Percent busy: its busiest engine, as Task Manager counts it.
+    /// Percent measured by `activity`.
     pub busy: f32,
+    pub activity: Activity,
     /// Used and total bytes of the driver's dedicated allocation; None when no total is reported.
     pub memory: Option<(u64, u64)>,
+}
+
+/// What the percentage measures: power-state residency is not engine utilisation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Utilization,
+    AwakeEstimate,
 }
 
 /// Keep the driver's dedicated allocation, including integrated GPUs' reserved memory.
@@ -29,7 +37,7 @@ pub use imp::Reader;
 
 #[cfg(target_os = "linux")]
 mod imp {
-    use super::{Gpu, own_memory};
+    use super::{Activity, Gpu, own_memory};
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
     use std::time::Instant;
@@ -75,7 +83,8 @@ mod imp {
                 };
                 let Some(busy) = busy else { continue };
                 let name = self.name(&address, &device, &vendor);
-                gpus.push((address, Gpu { name, busy: busy.clamp(0.0, 100.0), memory }));
+                let activity = if vendor == INTEL { Activity::AwakeEstimate } else { Activity::Utilization };
+                gpus.push((address, Gpu { name, busy: busy.clamp(0.0, 100.0), activity, memory }));
             }
             gpus.extend(self.nvidia());
             gpus.sort_by(|a, b| a.0.cmp(&b.0));
@@ -162,7 +171,7 @@ mod imp {
             } else { HashMap::new() };
             cards.into_iter().filter_map(|(address, name, asleep)| {
                 let (busy, memory) = if asleep { (0.0, None) } else { *readings.get(&address)? };
-                Some((address, Gpu { name, busy, memory }))
+                Some((address, Gpu { name, busy, activity: Activity::Utilization, memory }))
             }).collect()
         }
     }
@@ -209,7 +218,7 @@ mod imp {
 #[cfg(windows)]
 mod imp {
     use super::shared::{adapter, busiest_engines};
-    use super::{Gpu, own_memory};
+    use super::{Activity, Gpu, own_memory};
     use windows_sys::Win32::System::Performance::{
         PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddEnglishCounterW,
         PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
@@ -248,7 +257,7 @@ mod imp {
             adapters().into_iter().filter_map(|(luid, name, total)| {
                 let busy = busy.iter().find(|b| b.0 == luid)?.1;
                 let memory = used.iter().find(|(n, _)| adapter(n).is_some_and(|a| a == luid)).and_then(|u| own_memory(u.1 as u64, total));
-                Some(Gpu { name, busy, memory })
+                Some(Gpu { name, busy, activity: Activity::Utilization, memory })
             }).collect()
         }
     }
@@ -343,7 +352,7 @@ mod shared {
 
 #[cfg(target_os = "macos")]
 mod imp {
-    use super::Gpu;
+    use super::{Activity, Gpu};
     use std::ffi::{c_char, c_void};
 
     type CFTypeRef = *const c_void;
@@ -444,7 +453,7 @@ mod imp {
                         // AMD cards in Intel Macs report their VRAM; Apple silicon shares system memory.
                         let memory = integer(stats.0, "vramUsedBytes").zip(integer(stats.0, "vramFreeBytes"))
                             .map(|(u, f)| (u.max(0) as u64, (u + f).max(0) as u64)).filter(|m| m.1 > 0);
-                        gpus.push(Gpu { name, busy: (busy as f32).clamp(0.0, 100.0), memory });
+                        gpus.push(Gpu { name, busy: (busy as f32).clamp(0.0, 100.0), activity: Activity::Utilization, memory });
                     }
                     IOObjectRelease(entry);
                 }
@@ -484,7 +493,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     mod linux {
-        use crate::gpu::{Gpu, Reader};
+        use crate::gpu::{Activity, Gpu, Reader};
         use std::path::Path;
 
         /// A sysfs with one card at `address` under DRM's `card` name.
@@ -531,8 +540,8 @@ mod tests {
             card(&dir, "card2", "0000:00:01.0", &[("vendor", "0x1af4\n"), ("device", "0x1050\n")]);
             let gpus = Reader::at(&dir).read();
             assert_eq!(gpus, vec![
-                Gpu { name: "AMD Radeon RX 6800/6800 XT / 6900 XT".into(), busy: 37.0, memory: Some((2 << 30, 17163091968)) },
-                Gpu { name: "AMD GPU".into(), busy: 0.0, memory: None },
+                Gpu { name: "AMD Radeon RX 6800/6800 XT / 6900 XT".into(), busy: 37.0, activity: Activity::Utilization, memory: Some((2 << 30, 17163091968)) },
+                Gpu { name: "AMD GPU".into(), busy: 0.0, activity: Activity::Utilization, memory: None },
             ]);
             std::fs::remove_dir_all(dir).unwrap();
         }
@@ -543,9 +552,10 @@ mod tests {
             card(&dir, "card1", "0000:00:02.0", &[("vendor", "0x8086\n"), ("device", "0x3e92\n"), ("drm/card1/gt/gt0/rc6_residency_ms", "1000\n")]);
             let mut reader = Reader::at(&dir);
             // Construction primes the counter: even the first sample has a baseline.
-            // Idle for none of the time since: fully busy.
+            // No RC6 residency accrued: fully awake, without implying engine usage.
             let gpus = reader.read();
             assert_eq!(gpus.len(), 1);
+            assert_eq!(gpus[0].activity, Activity::AwakeEstimate);
             assert_eq!((gpus[0].name.as_str(), gpus[0].busy, gpus[0].memory), ("Intel UHD Graphics 630", 100.0, None));
             std::fs::write(dir.join("sys/devices/pci0000:00/0000:00:02.0/drm/card1/gt/gt0/rc6_residency_ms"), "1000000\n").unwrap();
             assert_eq!(reader.read()[0].busy, 0.0, "idle for longer than the wall time reads as idle, not below it");
@@ -562,7 +572,7 @@ mod tests {
             std::fs::create_dir_all(&power).unwrap();
             std::fs::write(power.join("runtime_status"), "suspended\n").unwrap();
             // Asleep, nvidia-smi isn't run (it isn't installed here either), and the card reads idle.
-            assert_eq!(Reader::at(&dir).read(), vec![Gpu { name: "NVIDIA GeForce RTX 3060 Laptop GPU".into(), busy: 0.0, memory: None }]);
+            assert_eq!(Reader::at(&dir).read(), vec![Gpu { name: "NVIDIA GeForce RTX 3060 Laptop GPU".into(), busy: 0.0, activity: Activity::Utilization, memory: None }]);
             std::fs::remove_dir_all(dir).unwrap();
         }
 
