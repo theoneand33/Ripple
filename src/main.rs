@@ -9,6 +9,7 @@ mod ai;
 mod bluetooth;
 mod brightness;
 mod calc;
+mod calls;
 mod command;
 mod config;
 mod convert;
@@ -789,6 +790,32 @@ fn island_spec() -> AppSpec<Island> {
                 s.set_download(Some(downloads::Progress { fraction: None, count: 2, done: false }), &mut tx);
                 s.set_caps_lock(true);
             }),
+            ("meeting", |s| { meeting_scene(s, Some(false)) }),
+            ("meeting-muted", |s| { meeting_scene(s, Some(true)); s.mode = Mode::Quick }),
+            ("meeting-zoom-muted-discord", |s| { meeting_scene(s, Some(true)); discord_scene(s); s.mode = Mode::Quick }),
+            ("meeting-large", |s| { meeting_scene(s, Some(false)); s.mode = Mode::Large; s.tab = Tab::Call }),
+            ("meeting-large-no-mute", |s| { meeting_scene(s, None); s.mode = Mode::Large; s.tab = Tab::Call }),
+            ("meeting-left-muted", |s| { meeting_scene(s, Some(true)); s.mode = Mode::Large; s.tab = Tab::Call; s.calls_set(None, None, std::time::Instant::now()); }),
+            ("meeting-ended", |s| { meeting_scene(s, None); s.mode = Mode::Large; s.tab = Tab::Call; s.calls_set(None, None, std::time::Instant::now()); }),
+            ("meeting-discord-takeover", |s| {
+                s.calls_set(Some(calls::App::Discord), None, std::time::Instant::now());
+                s.mode = Mode::Large;
+                s.tab = Tab::Call;
+                discord_scene(s);
+            }),
+            ("meeting-discord-muted-takeover", |s| {
+                s.calls_set(Some(calls::App::Discord), Some(("demo".into(), Some(true))), std::time::Instant::now());
+                s.mode = Mode::Large;
+                s.tab = Tab::Call;
+                discord_scene(s);
+            }),
+            ("meeting-discord-unknown-mute", |s| {
+                s.calls_set(Some(calls::App::Discord), Some(("demo".into(), Some(true))), std::time::Instant::now());
+                s.calls_set(Some(calls::App::Discord), Some(("demo".into(), None)), std::time::Instant::now());
+                s.mode = Mode::Large;
+                s.tab = Tab::Call;
+                discord_scene(s);
+            }),
             ("call-agents", |s| {
                 discord_scene(s);
                 s.agents.sessions = vec![agents::Session { key: "a".into(), agent: "claude".into(), working: true, ..Default::default() }];
@@ -1177,6 +1204,13 @@ fn main() {
         let options = options.macos(|m| m.shadow(false).level(101).collection_behavior(1 | 16 | 64 | 256));
         vec![rune::AnyWindowSpec::from(WindowSpec::from_app("island", app).options(options))]
     });
+}
+
+/// A Zoom call 12:34 long, the microphone muted or not (None: no mute Ripple can set).
+fn meeting_scene(s: &mut Island, muted: Option<bool>) {
+    s.cfg.call_controls = true;
+    s.cfg.hidden_tabs.retain(|t| *t != Tab::Call);
+    s.calls_set(Some(calls::App::Zoom), muted.map(|m| ("demo".into(), Some(m))), std::time::Instant::now() - std::time::Duration::from_secs(754));
 }
 
 /// A Discord call for the scenes: four in General, one speaking, one muted and deafened.

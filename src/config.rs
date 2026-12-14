@@ -53,6 +53,7 @@ tabs! {
     ScreenText = 26,
     Translate = 27,
     Teleprompter = 29,
+    Call = 36,
     Plugins = 15,
     Weather = 19,
 }
@@ -89,6 +90,7 @@ impl Tab {
             Tab::ScreenText => "Screen Text",
             Tab::Translate => "Translate",
             Tab::Teleprompter => "Teleprompter",
+            Tab::Call => "Call",
         }
     }
 }
@@ -786,6 +788,9 @@ pub struct Config {
     pub discord_secret: String,
     /// Discord: the token the app was granted, renewed as it nears expiry.
     pub discord_token: Option<DiscordToken>,
+    /// Calls and meetings: a live activity with the call's length and the controls that work for its
+    /// app, found from which app records the microphone (`calls.rs`).
+    pub call_controls: bool,
     /// Named sets of some of these settings (`profiles.rs`), in the order added.
     pub profiles: Vec<crate::profiles::Profile>,
     /// The profile in use, by name; empty while there are none.
@@ -916,6 +921,7 @@ impl Default for Config {
             discord_id: String::new(),
             discord_secret: String::new(),
             discord_token: None,
+            call_controls: true,
             profiles: Vec::new(),
             profile: String::new(),
             profile_start: 0,
