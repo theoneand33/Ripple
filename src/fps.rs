@@ -14,7 +14,8 @@
 //! game, or a full screen app. Blocking; `watch` runs on a thread of its own.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(any(windows, target_os = "linux"))]
 use std::time::Duration;
 
@@ -79,7 +80,7 @@ impl Frames {
         // The frames of the last second, timed between the first and the last of them.
         // ETW hands over batches, sometimes nearly a second late. End the window
         // at the last present so delivery jitter doesn't shrink it to a few frames.
-        let count = self.times.iter().rev().take_while(|t| last - **t <= SECOND).count();
+        let count = self.recent();
         let span = last - self.times[self.times.len() - count];
         if span == 0 { return None }
         let fps = ((count - 1) as f64 * SECOND as f64 / span as f64).round() as u32;
@@ -93,31 +94,31 @@ impl Frames {
         });
         Some(Rate { fps, low })
     }
+
+    /// The frames in the second up to the last one.
+    fn recent(&self) -> usize {
+        let Some(last) = self.times.back() else { return 0 };
+        self.times.iter().rev().take_while(|t| last - **t <= SECOND).count()
+    }
 }
 
 /// Ends the counter for good as Ripple quits: a Windows trace session outlives its process
 /// unless it is stopped, so none may start after this.
 #[derive(Clone, Default)]
-pub struct Quit(Arc<Mutex<bool>>);
+pub struct Quit(Arc<AtomicBool>);
 
 impl Quit {
-    /// Stops the counter, and keeps it from starting again. Blocks for as long as a start takes.
+    /// Stops the counter and keeps it from starting again, without waiting for a start under
+    /// way: the UI thread calls this. A session that start finishes after Ripple exits is the
+    /// stale one the next launch stops.
     pub fn now(&self) {
-        let mut quit = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        *quit = true;
+        self.0.store(true, Ordering::Release);
         #[cfg(windows)]
         etw::stop_active();
     }
 
-    /// Runs `start` unless Ripple is quitting; holds off `now` until it's done.
     #[cfg(any(windows, target_os = "linux"))]
-    fn start<T>(&self, start: impl FnOnce() -> T) -> Option<T> {
-        let quit = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        (!*quit).then(start)
-    }
-
-    #[cfg(any(windows, target_os = "linux"))]
-    fn done(&self) -> bool { *self.0.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn done(&self) -> bool { self.0.load(Ordering::Acquire) }
 }
 
 /// The shared foreground watcher wakes the idle counter; settings wake it immediately.
@@ -161,23 +162,35 @@ pub fn watch(wake: Wake, kicked: std::sync::mpsc::Receiver<Change>, quit: Quit, 
         if let Some(_owner) = etw::Owner::claim() { etw::stop_stale() }
         let mut source = os::Source::default();
         let (mut target, mut counting, mut shown, mut denied) = (None, false, false, false);
+        // The front read after the last sample, reused rather than asked for again.
+        let mut seen = None;
+        // The last failure logged: a busy trace fails again on each foreground check.
+        let mut failed = None;
         loop {
             if quit.done() { return source.stop() }
             if kicked.try_iter().any(|change| change == Change::Setting) {
                 source.stop();
-                (target, counting, denied) = (None, false, false);
+                (target, counting, denied, seen) = (None, false, false, None);
             }
-            let front = if wake.enabled() && !denied { source.front() } else { None };
+            let front = match seen.take() {
+                Some(front) => front,
+                None if wake.enabled() && !denied => source.front(),
+                None => None,
+            };
             if front != target || (front.is_some() && !counting) {
                 source.stop();
                 if std::mem::take(&mut shown) { on(None) }
                 (target, counting) = (front, false);
                 if let Some(t) = target {
-                    match quit.start(|| source.start(t)) {
-                        Some(Ok(())) => counting = true,
-                        Some(Err(Refusal::Denied(why))) => { denied = true; refused(why) }
-                        Some(Err(Refusal::Failed(why))) => eprintln!("Ripple: could not count frames: {why}"),
-                        None => return source.stop(),
+                    match source.start(t) {
+                        // `now` may have run while this started: stop what it couldn't see.
+                        _ if quit.done() => return source.stop(),
+                        Ok(()) => { counting = true; failed = None }
+                        Err(Refusal::Denied(why)) => { denied = true; refused(why) }
+                        Err(Refusal::Failed(why)) => {
+                            if failed.as_ref() != Some(&why) { eprintln!("Ripple: could not count frames: {why}") }
+                            failed = Some(why);
+                        }
                     }
                 }
             }
@@ -188,7 +201,10 @@ pub fn watch(wake: Wake, kicked: std::sync::mpsc::Receiver<Change>, quit: Quit, 
                 continue
             }
             let rate = source.sample(Duration::from_secs(1));
-            if !wake.enabled() || source.front() != target { continue }
+            if !wake.enabled() { continue }
+            let front = source.front();
+            seen = Some(front);
+            if front != target { continue }
             if rate.is_some() || shown { on(rate) }
             shown = rate.is_some();
         }
@@ -207,7 +223,7 @@ enum Refusal {
 /// A known game, or any Steam game (Proton names its window `steam_app_<id>`).
 #[cfg(any(windows, target_os = "linux"))]
 fn is_game<S: AsRef<str>>(names: &[S]) -> bool {
-    crate::games::game(names).is_some() || names.iter().any(|n| n.as_ref().trim().to_ascii_lowercase().starts_with("steam_app_"))
+    crate::games::game(names).is_some() || names.iter().any(|n| n.as_ref().trim().get(..10).is_some_and(|p| p.eq_ignore_ascii_case("steam_app_")))
 }
 
 // --- Windows ---
@@ -257,7 +273,7 @@ mod os {
 // Kept independent of Windows so CI can exercise stream selection on every OS.
 #[cfg(any(windows, test))]
 mod presents {
-    use super::{Frames, Rate, SECOND};
+    use super::{Frames, Rate};
     use std::collections::BTreeMap;
 
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -308,9 +324,7 @@ mod presents {
             let mut best = None;
             self.streams.retain(|(kind, _), frames| {
                 if let Some(rate) = frames.rate(now) {
-                    let last = *frames.times.back().unwrap();
-                    let count = frames.times.iter().rev().take_while(|t| last - **t <= SECOND).count();
-                    let priority = (*kind != Kind::Kernel, count);
+                    let priority = (*kind != Kind::Kernel, frames.recent());
                     if best.as_ref().is_none_or(|(p, _)| priority > *p) { best = Some((priority, rate)) }
                 }
                 !frames.times.is_empty()
@@ -420,7 +434,8 @@ mod etw {
     /// A running session and the thread that reads it. Dropping it stops both.
     pub struct Session {
         _owner: Owner,
-        trace: PROCESSTRACE_HANDLE,
+        /// None until OpenTraceW returns a valid handle.
+        trace: Option<PROCESSTRACE_HANDLE>,
         reader: Option<std::thread::JoinHandle<()>>,
         shared: Arc<Shared>,
     }
@@ -450,7 +465,7 @@ mod etw {
             // SAFETY: a valid out pointer.
             unsafe { QueryPerformanceFrequency(&mut frequency) };
             let shared = Arc::new(Shared { pid, frequency, events: Mutex::default() });
-            let mut session = Session { _owner: owner, trace: PROCESSTRACE_HANDLE { Value: u64::MAX }, reader: None, shared };
+            let mut session = Session { _owner: owner, trace: None, reader: None, shared };
             for (provider, keywords) in [(DXGI, API_KEYWORD), (D3D9, API_KEYWORD), (DXGKRNL, PRESENT_KEYWORD)] {
                 // SAFETY: the session just started; the GUID outlives the call.
                 let code = unsafe { EnableTraceEx2(control, &provider, EVENT_CONTROL_CODE_ENABLE_PROVIDER, TRACE_LEVEL_INFORMATION as u8, keywords, 0, 0, std::ptr::null()) };
@@ -459,18 +474,18 @@ mod etw {
             }
             // SAFETY: a zeroed EVENT_TRACE_LOGFILEW is valid; the name and the context outlive the
             // trace: OpenTraceW copies the name, and `shared` lives until `drop` closed the trace.
-            unsafe {
+            let trace = unsafe {
                 let mut logfile: EVENT_TRACE_LOGFILEW = std::mem::zeroed();
                 let mut name = name;
                 logfile.LoggerName = name.as_mut_ptr();
                 logfile.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
                 logfile.Anonymous2.EventRecordCallback = Some(on_event);
                 logfile.Context = Arc::as_ptr(&session.shared) as *mut _;
-                session.trace = OpenTraceW(&mut logfile);
-            }
+                OpenTraceW(&mut logfile)
+            };
             // INVALID_PROCESSTRACE_HANDLE, as 64-bit and as 32-bit Windows spell it.
-            if session.trace.Value == u64::MAX || session.trace.Value == u32::MAX as u64 { return Err(Refusal::Failed("Windows didn't open the trace session".into())) }
-            let trace = session.trace;
+            if trace.Value == u64::MAX || trace.Value == u32::MAX as u64 { return Err(Refusal::Failed("Windows didn't open the trace session".into())) }
+            session.trace = Some(trace);
             // ProcessTrace blocks, calling `on_event`, until the session stops or the trace closes.
             // SAFETY: a handle OpenTraceW returned, closed only after this thread is joined.
             session.reader = Some(std::thread::spawn(move || unsafe { ProcessTrace(&trace, 1, std::ptr::null(), std::ptr::null()); }));
@@ -492,9 +507,7 @@ mod etw {
             stop_active();
             // SAFETY: the handles this session opened; stopping it ends ProcessTrace, closing it
             // frees the trace once the reader is done, after which no callback reads `shared`.
-            unsafe {
-                if self.trace.Value != u64::MAX { CloseTrace(self.trace); }
-            }
+            if let Some(trace) = self.trace { unsafe { CloseTrace(trace); } }
             if let Some(reader) = self.reader.take() { let _ = reader.join(); }
         }
     }
