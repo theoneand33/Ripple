@@ -52,13 +52,15 @@ mod imp {
         idle: HashMap<String, (u64, Instant)>,
         /// Names from pci.ids by PCI address, looked up once.
         names: HashMap<String, String>,
+        /// NVIDIA's last readings, kept for a query that fails or runs late.
+        nvidia_last: HashMap<String, (f32, Option<(u64, u64)>)>,
     }
 
     impl Reader {
         pub fn new() -> Reader { Reader::at("/") }
 
         pub fn at(root: impl Into<PathBuf>) -> Reader {
-            let mut reader = Reader { root: root.into(), idle: HashMap::new(), names: HashMap::new() };
+            let mut reader = Reader { root: root.into(), idle: HashMap::new(), names: HashMap::new(), nvidia_last: HashMap::new() };
             // Prime Intel's rate counter alongside the CPU baseline, without querying NVIDIA
             // or waking suspended cards. The first sample can then include GPU usage too.
             for (address, device, vendor) in reader.drm_cards() {
@@ -138,7 +140,7 @@ mod imp {
 
         /// Cards on NVIDIA's own driver: listed in /proc/driver/nvidia, read with `nvidia-smi` only
         /// while one is awake (asking wakes a sleeping one, which costs a laptop its battery).
-        fn nvidia(&self) -> Vec<(String, Gpu)> {
+        fn nvidia(&mut self) -> Vec<(String, Gpu)> {
             let Ok(entries) = std::fs::read_dir(self.root.join("proc/driver/nvidia/gpus")) else { return Vec::new() };
             let mut cards: Vec<(String, String, bool)> = entries.flatten().map(|e| {
                 let address = e.file_name().to_string_lossy().to_lowercase();
@@ -151,23 +153,11 @@ mod imp {
             cards.sort();
             let active = cards.iter().filter(|c| !c.2).map(|c| c.0.as_str()).collect::<Vec<_>>().join(",");
             let readings = if !active.is_empty() {
-                let mut cmd = crate::system::command("nvidia-smi");
-                // Even a wedged driver must not leave a helper behind when Ripple exits.
-                use std::os::unix::process::CommandExt;
-                let parent = std::process::id();
-                // SAFETY: only system calls between fork and exec. Check for exit before prctl too.
-                unsafe {
-                    cmd.pre_exec(move || {
-                        if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 || libc::getppid() as u32 != parent {
-                            return Err(std::io::Error::from_raw_os_error(libc::ECHILD))
-                        }
-                        Ok(())
-                    });
-                }
-                // Bound the query to the shortest hardware refresh interval, so a slow driver
-                // cannot hold up CPU, memory and network readings for the usual tool timeout.
-                crate::system::command_output(cmd.args(["-i", &active, "--query-gpu=pci.bus_id,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"]), std::time::Duration::from_millis(500))
-                    .map(|out| nvidia_smi(&out)).unwrap_or_default()
+                // Without persistence mode a query can take a second or two to start the driver.
+                // A late or failed one keeps the last readings, so the card doesn't vanish.
+                let out = crate::system::command_output(crate::system::command("nvidia-smi").args(["-i", &active, "--query-gpu=pci.bus_id,utilization.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"]), std::time::Duration::from_secs(3));
+                if let Some(out) = out { self.nvidia_last = nvidia_smi(&out) }
+                self.nvidia_last.clone()
             } else { HashMap::new() };
             cards.into_iter().filter_map(|(address, name, asleep)| {
                 let (busy, memory) = if asleep { (0.0, None) } else { *readings.get(&address)? };
@@ -254,10 +244,11 @@ mod imp {
             if unsafe { PdhCollectQueryData(self.query) } != 0 { return Vec::new() }
             let busy = busiest_engines(&values(self.engines));
             let used = values(self.memory);
-            adapters().into_iter().filter_map(|(luid, name, total)| {
-                let busy = busy.iter().find(|b| b.0 == luid)?.1;
+            adapters().into_iter().map(|(luid, name, total)| {
+                // An adapter no process is using has no engine counters: it is idle.
+                let busy = busy.iter().find(|b| b.0 == luid).map_or(0.0, |b| b.1);
                 let memory = used.iter().find(|(n, _)| adapter(n).is_some_and(|a| a == luid)).and_then(|u| own_memory(u.1 as u64, total));
-                Some(Gpu { name, busy, activity: Activity::Utilization, memory })
+                Gpu { name, busy, activity: Activity::Utilization, memory }
             }).collect()
         }
     }

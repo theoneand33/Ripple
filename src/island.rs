@@ -2106,8 +2106,13 @@ impl Island {
         self.hardware = Some(send);
         std::thread::spawn(move || {
             use std::sync::mpsc::RecvTimeoutError;
-            let mut monitor = None;
+            let mut monitor: Option<system::Monitor> = None;
             let mut interval = None;
+            // Readings stop: drop the baseline, and the figures with it, so reopening shows "—"
+            // until a new reading rather than old ones.
+            let stop = |monitor: &mut Option<system::Monitor>| {
+                if monitor.take().is_some() { h.update_if(|s, _| { s.stats = None; false }) }
+            };
             loop {
                 // Sleep until opened. A close or a settings change interrupts even a five-second wait.
                 if interval.is_none() {
@@ -2115,7 +2120,7 @@ impl Island {
                     interval = next;
                 }
                 while let Ok(next) = receive.try_recv() { interval = next }
-                let Some(period) = interval else { monitor = None; continue };
+                let Some(period) = interval else { stop(&mut monitor); continue };
                 let start = std::time::Instant::now();
                 let wait = if h.is_visible() {
                     let monitor = monitor.get_or_insert_with(system::Monitor::new);
@@ -2129,9 +2134,9 @@ impl Island {
                         true
                     });
                     wait
-                } else { monitor = None; period };
+                } else { stop(&mut monitor); period };
                 match receive.recv_timeout(wait) {
-                    Ok(next) => { interval = next; if next.is_none() { monitor = None } }
+                    Ok(next) => { interval = next; if next.is_none() { stop(&mut monitor) } }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
