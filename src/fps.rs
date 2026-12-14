@@ -296,6 +296,11 @@ mod presents {
             self.streams.entry((kind, stream)).or_default().push(at);
         }
 
+        /// A kernel present submits a frame only on STATUS_SUCCESS; failures may be retried.
+        pub fn kernel(&mut self, window: u64, result: u32, at: u64) {
+            if result == 0 { self.push(Kind::Kernel, window, 0, at) }
+        }
+
         /// Use the busiest active API swapchain, falling back to a kernel window
         /// only without API frames: those same frames also reach the kernel.
         /// Stable key ordering breaks ties without mixing streams or their lows.
@@ -516,19 +521,24 @@ mod etw {
         let mut events = shared.events.lock().unwrap_or_else(|e| e.into_inner());
         // Cache each manifest version and pointer width, including unsupported layouts.
         let key = (kind, id, header.EventDescriptor.Version, header.Flags & (EVENT_HEADER_FLAG_32_BIT_HEADER | EVENT_HEADER_FLAG_64_BIT_HEADER) as u16);
-        let Some(layout) = events.layouts.entry(key).or_insert_with(|| Layout::load(record, property, kind == Kind::Dxgi && !stop)) else { return };
+        let extra = match kind {
+            Kind::Dxgi if !stop => Some("Flags"),
+            Kind::Kernel => Some("ReturnStatus"),
+            _ => None,
+        };
+        let Some(layout) = events.layouts.entry(key).or_insert_with(|| Layout::load(record, property, extra)) else { return };
         if record.UserData.is_null() { return }
         // SAFETY: ETW owns UserDataLength bytes for the duration of the callback.
         let data = unsafe { std::slice::from_raw_parts(record.UserData as *const u8, record.UserDataLength as usize) };
         let Some(value) = layout.value.read(data) else { return };
-        let flags = match layout.flags { Some(field) => { let Some(flags) = field.read(data) else { return }; flags as u32 }, None => 0 };
+        let extra = match layout.extra { Some(field) => { let Some(value) = field.read(data) else { return }; value as u32 }, None => 0 };
         let at = to_ns(header.TimeStamp, shared.frequency);
         if stop {
             events.presents.end(kind, header.ThreadId, value as u32);
         } else if kind == Kind::Kernel {
-            events.presents.push(kind, value, flags, at);
+            events.presents.kernel(value, extra, at);
         } else {
-            events.presents.begin(kind, header.ThreadId, value, flags, at);
+            events.presents.begin(kind, header.ThreadId, value, extra, at);
         }
     }
 
@@ -549,12 +559,12 @@ mod etw {
         }
     }
 
-    struct Layout { value: Field, flags: Option<Field> }
+    struct Layout { value: Field, extra: Option<Field> }
 
     impl Layout {
         /// Resolve fixed scalar fields once per schema. No TDH calls on subsequent frames.
         /// Reject variable-length or structured prefixes: their offsets cannot be cached.
-        fn load(record: &EVENT_RECORD, value_name: &str, needs_flags: bool) -> Option<Self> {
+        fn load(record: &EVENT_RECORD, value_name: &str, extra_name: Option<&str>) -> Option<Self> {
             let mut bytes = 0;
             // SAFETY: the record is valid during this callback; the first call queries size.
             unsafe { TdhGetEventInformation(record, 0, std::ptr::null(), std::ptr::null_mut(), &mut bytes); }
@@ -565,7 +575,7 @@ mod etw {
             if unsafe { TdhGetEventInformation(record, 0, std::ptr::null(), info, &mut bytes) } != ERROR_SUCCESS { return None }
             let data = unsafe { std::slice::from_raw_parts(storage.as_ptr() as *const u8, bytes as usize) };
             let mut offset = 0usize;
-            let (mut value, mut flags) = (None, None);
+            let (mut value, mut extra) = (None, None);
             for i in 0..unsafe { (*info).TopLevelPropertyCount } as usize {
                 let start = std::mem::offset_of!(TRACE_EVENT_INFO, EventPropertyInfoArray).checked_add(i.checked_mul(size_of::<EVENT_PROPERTY_INFO>())?)?;
                 let property = data.get(start..start.checked_add(size_of::<EVENT_PROPERTY_INFO>())?)?;
@@ -585,8 +595,8 @@ mod etw {
                 let field = Field { offset, size: size as usize };
                 let name = String::from_utf16(&name[..name.len() - 1]).ok()?;
                 if name == value_name { value = Some(field) }
-                if needs_flags && name == "Flags" { flags = Some(field) }
-                if value.is_some() && (!needs_flags || flags.is_some()) { return Some(Self { value: value?, flags }) }
+                if extra_name == Some(name.as_str()) { extra = Some(field) }
+                if value.is_some() && (extra_name.is_none() || extra.is_some()) { return Some(Self { value: value?, extra }) }
                 offset = offset.checked_add(size as usize)?;
             }
             None
@@ -603,6 +613,41 @@ mod etw {
             assert_eq!(Field { offset: 1, size: 4 }.read(&bytes), Some(0x12345678));
             assert_eq!(Field { offset: 1, size: 8 }.read(&bytes), None);
             assert_eq!(Field { offset: usize::MAX, size: 4 }.read(&bytes), None);
+        }
+
+        #[test]
+        fn kernel_manifest_return_status_filters_failed_presents() {
+            let shared = Shared { pid: 123, frequency: 1000, events: Mutex::default() };
+            for i in 0..=200 {
+                for (offset, result) in [(0, 0u32), (1, 0xc000000d)] {
+                    // Present_Info v1, with 64-bit pointers: hContext, hWindow,
+                    // VidPnSourceId, FlipInterval, Flags, ReturnStatus, allocation handles.
+                    let mut payload = [0u8; 44];
+                    payload[4..12].copy_from_slice(&7u64.to_le_bytes());
+                    payload[24..28].copy_from_slice(&result.to_le_bytes());
+                    let mut record = EVENT_RECORD {
+                        EventHeader: EVENT_HEADER {
+                            Size: size_of::<EVENT_HEADER>() as u16,
+                            ProviderId: DXGKRNL,
+                            ProcessId: shared.pid,
+                            Flags: EVENT_HEADER_FLAG_64_BIT_HEADER as u16,
+                            EventDescriptor: EVENT_DESCRIPTOR { Id: 184, Version: 1, Keyword: PRESENT_KEYWORD, ..Default::default() },
+                            TimeStamp: i * 10 + offset,
+                            ..Default::default()
+                        },
+                        UserData: payload.as_mut_ptr() as *mut _,
+                        UserDataLength: payload.len() as u16,
+                        UserContext: &shared as *const Shared as *mut _,
+                        ..Default::default()
+                    };
+                    // SAFETY: the record, payload and context live through the callback.
+                    unsafe { on_event(&mut record) };
+                }
+            }
+            let mut events = shared.events.lock().unwrap();
+            assert_eq!(events.layouts.len(), 1);
+            assert!(events.layouts.values().all(Option::is_some));
+            assert_eq!(events.presents.rate(2 * super::super::SECOND), Some(super::super::Rate { fps: 100, low: Some(100) }));
         }
 
         #[test]
@@ -829,6 +874,21 @@ mod tests {
     use super::*;
 
     const MS: u64 = 1_000_000;
+
+    #[test]
+    fn failed_kernel_presents_do_not_inflate_fps_or_keep_it_alive() {
+        let mut p = presents::Presents::default();
+        for i in 0..=200 {
+            let at = i * 10 * MS;
+            p.kernel(1, 0, at); // STATUS_SUCCESS
+            for retry in 1..10 {
+                p.kernel(1, 0xc000000d, at + retry * MS); // STATUS_INVALID_PARAMETER
+            }
+        }
+        assert_eq!(p.rate(2009 * MS), Some(Rate { fps: 100, low: Some(100) }));
+        p.kernel(1, 0xc000000d, 4 * SECOND);
+        assert_eq!(p.rate(4 * SECOND), None);
+    }
 
     #[test]
     fn failed_present_retries_do_not_inflate_fps_or_keep_it_alive() {
