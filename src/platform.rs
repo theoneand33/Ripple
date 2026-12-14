@@ -391,7 +391,8 @@ fn x11_front() -> Result<Result<Option<Front>, &'static str>, Box<dyn std::error
 
 /// Brings forward the topmost window whose program or class names (no title: a document can be
 /// called anything) `wanted` accepts. False when there is none, or none can be asked for: on
-/// Wayland that takes GNOME or Plasma. Blocks; call it off the UI thread.
+/// Wayland that takes GNOME or Plasma. True once one is found, even when Windows refuses it focus:
+/// the app is running, so starting it again would only open a second copy. Blocks; call it off the UI thread.
 pub fn raise_window(wanted: impl Fn(&[String]) -> bool) -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -406,19 +407,50 @@ pub fn raise_window(wanted: impl Fn(&[String]) -> bool) -> bool {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync};
-        let Some(hwnd) = app_windows().into_iter().find(|w| window_program(*w).is_some_and(|p| wanted(&[p]))) else { return false };
-        let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
-        // SAFETY: a stale handle only makes the calls fail. The user just pressed the Island, so Windows should allow it.
-        unsafe {
-            // A restored window is on screen even if Windows then refuses it focus.
-            let restored = IsIconic(hwnd) != 0 && ShowWindowAsync(hwnd, SW_RESTORE) != 0;
-            SetForegroundWindow(hwnd) != 0 || restored
-        }
+        let window = app_windows().into_iter().find(|w| window_program(*w).is_some_and(|p| wanted(&[p])));
+        raise_found(window, focus_quick_app, flash_window)
     }
     // Starting an app on macOS (`open -a`) already brings a running one forward.
     #[cfg(target_os = "macos")]
     { let _ = wanted; false }
+}
+
+/// Only a missing window should cause the launcher to start another instance.
+#[cfg(any(windows, test))]
+fn raise_found(window: Option<isize>, focus: impl FnOnce(isize) -> bool, flash: impl FnOnce(isize)) -> bool {
+    let Some(hwnd) = window else { return false };
+    if !focus(hwnd) { flash(hwnd); }
+    true
+}
+
+#[cfg(windows)]
+fn focus_quick_app(hwnd: isize) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindowAsync};
+    let hwnd = hwnd as windows_sys::Win32::Foundation::HWND;
+    // SAFETY: a stale handle only makes the calls fail.
+    unsafe {
+        if IsIconic(hwnd) != 0 { ShowWindowAsync(hwnd, SW_RESTORE); }
+        SetForegroundWindow(hwnd) != 0
+    }
+}
+
+#[cfg(windows)]
+fn flash_window(hwnd: isize) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FLASHW_TRAY, FLASHWINFO, FlashWindowEx};
+    let info = FLASHWINFO {
+        cbSize: size_of::<FLASHWINFO>() as u32, hwnd: hwnd as _, dwFlags: FLASHW_TRAY, uCount: 3, dwTimeout: 0,
+    };
+    // SAFETY: info is sized and lives through the call.
+    unsafe { FlashWindowEx(&info); }
+}
+
+#[test]
+fn refused_focus_flashes_instead_of_launching_again() {
+    let mut flashed = None;
+    assert!(raise_found(Some(42), |_| false, |hwnd| flashed = Some(hwnd)));
+    assert_eq!(flashed, Some(42));
+    assert!(raise_found(Some(42), |_| true, |_| panic!("already focused")));
+    assert!(!raise_found(None, |_| unreachable!(), |_| unreachable!()));
 }
 
 #[cfg(target_os = "linux")]
