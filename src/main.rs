@@ -784,6 +784,7 @@ fn island_spec() -> AppSpec<Island> {
             ("meeting-zoom-muted-discord", |s| { meeting_scene(s, Some(true)); discord_scene(s); s.mode = Mode::Quick }),
             ("meeting-large", |s| { meeting_scene(s, Some(false)); s.mode = Mode::Large; s.tab = Tab::Call }),
             ("meeting-large-no-mute", |s| { meeting_scene(s, None); s.mode = Mode::Large; s.tab = Tab::Call }),
+            ("meeting-left-muted", |s| { meeting_scene(s, Some(true)); s.mode = Mode::Large; s.tab = Tab::Call; s.calls_set(None, None, std::time::Instant::now()); }),
             ("meeting-ended", |s| { meeting_scene(s, None); s.mode = Mode::Large; s.tab = Tab::Call; s.calls_set(None, None, std::time::Instant::now()); }),
             ("meeting-discord-takeover", |s| {
                 s.calls_set(Some(calls::App::Discord), None, std::time::Instant::now());

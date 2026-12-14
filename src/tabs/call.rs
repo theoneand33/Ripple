@@ -59,8 +59,13 @@ impl Island {
         });
         // A failed read preserves recovery for a previously controllable input. An input that
         // never exposed a mute (common on macOS) must not gain a nonworking control.
-        let mic = app.and(mic).filter(|(id, state)| state.is_some()
-            || before.map(|(app, _)| app) == app && self.calls.mic.as_ref().is_some_and(|(old, _)| old == id));
+        let mic = match app {
+            Some(_) => mic.filter(|(id, state)| state.is_some()
+                || before.map(|(app, _)| app) == app && self.calls.mic.as_ref().is_some_and(|(old, _)| old == id)),
+            // The device mute outlives the call: keep the input until it reads back unmuted, so the
+            // user can still unmute it here.
+            None => self.calls.mic.clone().filter(|(_, state)| *state != Some(false)),
+        };
         let old = std::mem::replace(&mut self.calls.mic, mic);
         self.call_tab_refresh();
         before != self.calls.detected || old != self.calls.mic
@@ -75,11 +80,14 @@ impl Island {
 
     /// Mutes or unmutes the microphone for every app, then reads back what the OS made of it.
     fn call_mute(&mut self) {
-        let Some(call) = current(self) else { return };
+        let call = current(self).map(|(app, _)| app);
+        if call.is_none() && !left_muted(self) { return }
         let Some(me) = self.me.clone() else { return };
         let Some((id, muted)) = self.calls.begin_mute() else { return };
-        me.spawn(move || {
-            calls::set_muted(call.0, &id, !muted)
+        me.spawn(move || match call {
+            Some(app) => calls::set_muted(app, &id, !muted),
+            // No call to check against: only ever unmute a device left muted.
+            None => crate::audio::mic_muted(&id, Some(false)),
         }, move |s, read| {
             s.calls.finish_mute(read, Instant::now());
             s.call_tab_refresh();
@@ -97,6 +105,11 @@ pub fn current(s: &Island) -> Option<(App, Instant)> {
     s.calls.detected.filter(|(app, _)| *app != App::Discord || !discord_owns_call(s))
 }
 
+/// No call, but the device Ripple controlled is still muted (or unknown): Unmute stays offered.
+pub fn left_muted(s: &Island) -> bool {
+    s.cfg.call_controls && s.calls.detected.is_none() && s.calls.mic.as_ref().is_some_and(|m| m.1 != Some(false))
+}
+
 pub fn tab(s: &Island) -> Tab {
     if discord_owns_call(s) && !s.cfg.hidden_tabs.contains(&Tab::Discord) { Tab::Discord } else { Tab::Call }
 }
@@ -106,8 +119,12 @@ fn length(since: Instant) -> String { calls::duration(since.elapsed().as_secs_f6
 /// The call as a live activity: Discord's, else the one found, with its length; red while muted.
 pub fn live(s: &Island) -> Option<Live> {
     if discord_owns_call(s) && let Some(live) = discord::live(s) { return Some(live) }
-    let (app, since) = current(s)?;
     if s.cfg.hidden_tabs.contains(&crate::config::Tab::Call) { return None }
+    if left_muted(s) {
+        return Some(Live { key: "mic-left-muted", glyph: &icons::MIC_OFF, tint: accent::red(), label: "Mic muted".into(),
+            spoken: "Call ended, microphone still muted".into(), progress: None });
+    }
+    let (app, since) = current(s)?;
     let muted = s.calls.mic.as_ref().is_some_and(|m| m.1 == Some(true));
     let length = length(since);
     let (key, glyph, tint) = if muted { ("meeting-muted", &icons::MIC_OFF, accent::red()) } else { ("meeting", &icons::PHONE, accent::green()) };
@@ -131,6 +148,13 @@ pub fn view(s: &Island) -> El {
     let fg = s.cfg.text();
     let muted = fg.alpha(0.55 * fg.a);
     let root = col().key("call").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(12.0);
+    if left_muted(s) {
+        return root.child(text("Microphone still muted").font(s.cfg.font(17.0, 700.0)).color(fg))
+            .child(row().key("call-controls").w_full().justify_center()
+                .child(control(s, "call-mute", &icons::MIC_OFF, "Unmute this microphone for all apps", "Unmute", true).on_press(Island::call_mute)))
+            .child(el().grow(1.0))
+            .child(text("The call ended with this microphone muted for all apps.").key("call-note").font(s.cfg.font(12.0, 400.0)).color(muted).wrap().align(rune::Align::Center).w_full());
+    }
     let Some((app, since)) = current(s) else {
         return root.child(text("Call").font(s.cfg.font(17.0, 700.0)).color(fg)).child(empty(s, "Not in a call"));
     };
@@ -337,6 +361,24 @@ mod tests {
             assert!(super::current(&s).is_none());
             assert_eq!(super::live(&s).map(|l| l.key), Some("call"));
         }
+    }
+
+    #[test]
+    fn a_microphone_left_muted_after_the_call_stays_unmutable_until_it_reads_back_unmuted() {
+        let mut s = island(Config { hidden_tabs: Vec::new(), ..Config::default() });
+        let start = Instant::now();
+        s.calls_set(Some(App::Zoom), Some(("42".into(), Some(true))), start);
+        s.calls_set(None, None, start + Duration::from_secs(3));
+        assert!(super::current(&s).is_none() && super::left_muted(&s));
+        assert!(s.visible_tabs().contains(&Tab::Call), "the Unmute control stays reachable");
+        assert_eq!(super::live(&s).map(|l| l.key), Some("mic-left-muted"));
+        assert_eq!(s.calls.begin_mute(), Some(("42".into(), true)), "offers unmute");
+        s.calls.finish_mute(Some(false), start + Duration::from_secs(4));
+        s.call_tab_refresh();
+        assert!(!super::left_muted(&s) && super::live(&s).is_none() && !s.visible_tabs().contains(&Tab::Call));
+        s.calls_set(Some(App::Zoom), Some(("42".into(), Some(false))), start + Duration::from_secs(6));
+        s.calls_set(None, None, start + Duration::from_secs(9));
+        assert!(s.calls.mic.is_none(), "an unmuted input is let go when the call ends");
     }
 
     #[test]

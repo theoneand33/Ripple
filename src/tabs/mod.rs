@@ -183,7 +183,7 @@ pub fn has_content(s: &Island, tab: Tab) -> bool {
     match tab {
         Tab::T3 => !s.cfg.t3_devices.is_empty(),
         Tab::Discord => s.discord_app().is_some(),
-        Tab::Call => call::current(s).is_some(),
+        Tab::Call => call::current(s).is_some() || call::left_muted(s),
         Tab::Limits => !s.limits.usage.as_ref().is_some_and(Vec::is_empty),
         _ => true,
     }
