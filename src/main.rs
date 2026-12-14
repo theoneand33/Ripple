@@ -804,6 +804,12 @@ fn island_spec() -> AppSpec<Island> {
                 let mut tx = rune::Tx::default();
                 s.set_track(Some(system::Track { name: "Song".into(), artist: "Artist".into(), playing: true, progress: Some((89, 200)), ..Default::default() }), &mut tx);
             }),
+            ("overview-playing-long", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Overview;
+                let mut tx = rune::Tx::default();
+                s.set_track(Some(system::Track { name: "A Long Mix".into(), artist: "Artist".into(), playing: true, progress: Some((3912, 4512)), ..Default::default() }), &mut tx);
+            }),
             ("overview-length", |s| {
                 s.show_track_length = true;
                 s.mode = Mode::Large;
