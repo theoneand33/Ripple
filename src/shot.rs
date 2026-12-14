@@ -98,18 +98,21 @@ fn windows() -> Result<Option<Vec<u8>>, String> {
     use std::time::{Duration, Instant};
     use windows_sys::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable, OpenClipboard};
     use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_ESCAPE};
     const CF_DIB: u32 = 8;
     // SAFETY: a plain counter query.
     let before = unsafe { GetClipboardSequenceNumber() };
     std::process::Command::new("explorer.exe").arg("ms-screenclip:").spawn().map_err(|e| e.to_string())?;
-    // Polled: hearing of a change needs a window with a message loop, and the selector says
-    // nothing when cancelled, so only the deadline ends a cancelled snip.
+    // The selector gives no cancellation result. Observe Escape as well as the clipboard so a
+    // canceled selection cannot consume a later screenshot the user takes independently.
     let start = Instant::now();
     loop {
+        // SAFETY: a plain virtual-key query; the high bit says Escape is held now.
+        if unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE)) } < 0 { return Ok(None) }
         // SAFETY: as above.
         if unsafe { GetClipboardSequenceNumber() } != before { break }
         if start.elapsed() > LIMIT { return Ok(None) }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(10));
     }
     // The first change is the snip's; anything else (text copied meanwhile) is not a snip.
     // SAFETY: a plain format query.

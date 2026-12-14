@@ -27,26 +27,24 @@ pub struct Screenshots {
     tracker: Tracker,
     /// The screenshot the alert shows, and its thumbnail when the image could be read.
     pub shown: Option<(PathBuf, Option<Pixels>)>,
-    /// When Ripple's own capture (Screen Text) began, and ended: a screenshot the OS tool saves
-    /// for it (Windows' Snipping Tool keeps every snip) is Ripple's, not the user's.
-    ours: Option<(SystemTime, Option<SystemTime>)>,
+    /// When Ripple's own capture completed: Windows' Snipping Tool may autosave it then.
+    ours: Option<SystemTime>,
 }
 
 impl Screenshots {
-    /// Only Windows autosaves Ripple's capture into a watched folder: macOS uses a temporary
-    /// file, and Linux's portal file is removed after reading.
-    pub fn taking(&mut self) { self.ours = cfg!(windows).then(|| (SystemTime::now(), None)) }
+    /// A pending selection has saved nothing to suppress, and may be canceled.
+    pub fn taking(&mut self) { self.ours = None }
 
-    /// A canceled or failed capture saved nothing to suppress.
+    /// Only Windows autosaves Ripple's capture into a watched folder: macOS uses a temporary
+    /// file, and Linux's portal file is removed after reading. Cancellation saves nothing.
     pub fn taken(&mut self, saved: bool) {
-        if !saved { self.ours = None }
-        else if let Some((_, end)) = &mut self.ours { *end = Some(SystemTime::now()) }
+        self.ours = (saved && cfg!(windows)).then(SystemTime::now);
     }
 
     /// Whether a file written at `at` came from Ripple's own capture. Filesystem times can be a
     /// moment coarse, and the tool saves a moment after it hands the shot over.
     fn ours(&self, at: SystemTime) -> bool {
-        self.ours.is_some_and(|(from, to)| at + Duration::from_secs(1) >= from && to.is_none_or(|to| at <= to + Duration::from_secs(3)))
+        self.ours.is_some_and(|completed| at + Duration::from_secs(1) >= completed && at <= completed + Duration::from_secs(3))
     }
 }
 
@@ -259,16 +257,30 @@ mod tests {
     }
 
     #[test]
-    fn a_screenshot_written_during_ripples_own_capture_is_ripples() {
+    fn only_a_completed_capture_suppresses_its_autosave() {
         let mut s = Screenshots::default();
         let now = SystemTime::now();
         assert!(!s.ours(now), "none taken");
         s.taking();
-        assert_eq!(s.ours(SystemTime::now()), cfg!(windows), "only Windows autosaves Ripple's capture");
+        assert!(!s.ours(SystemTime::now()), "a pending selection may have been canceled");
         s.taken(true);
         assert_eq!(s.ours(SystemTime::now() + Duration::from_secs(2)), cfg!(windows), "Windows saves a moment after");
         assert!(!s.ours(SystemTime::now() + Duration::from_secs(10)), "a later one is the user's");
         assert!(!s.ours(now - Duration::from_secs(10)), "and so is an earlier one");
+    }
+
+    #[test]
+    fn suppression_does_not_cover_the_time_spent_selecting() {
+        let mut s = Screenshots::default();
+        let completed = SystemTime::now();
+        // Exercise Windows' completed-capture window on every OS.
+        s.ours = Some(completed);
+        assert!(!s.ours(completed - Duration::from_secs(30)), "a screenshot during the wait is the user's");
+        assert!(s.ours(completed - Duration::from_secs(1)), "the autosave may precede the clipboard result");
+        assert!(s.ours(completed + Duration::from_secs(3)), "or follow it");
+        assert!(!s.ours(completed + Duration::from_secs(4)), "a later screenshot is the user's");
+        s.taking();
+        assert!(!s.ours(completed), "starting another selection clears the previous suppression");
     }
 
     #[test]
