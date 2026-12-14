@@ -1618,20 +1618,21 @@ impl Island {
         if !self.cfg.mirror_notifications { return }
         let Some(button) = self.shown_actions().get(i) else { return };
         if button.reply && self.reply.text.trim().is_empty() { return }
-        let send_text = button.reply;
-        let mut draft = std::mem::take(&mut self.reply);
-        let response = send_text.then(|| std::mem::take(&mut draft.text));
+        let response = button.reply.then(|| std::mem::take(&mut self.reply.text));
+        self.reply = Default::default();
         let Some(actions) = self.reminder_actions.take() else { return };
         if let Some(me) = self.me.clone() {
-            std::thread::spawn(move || if let Err(why) = crate::mirror::act(&actions, i, response.as_deref()) { me.update(move |s, tx| s.unsent(why, tx)) });
+            std::thread::spawn(move || if let Err(why) = crate::mirror::act(&actions, i, response.as_deref()) { me.update(move |s, tx| s.unsent(why, response, tx)) });
         }
         self.reminders.ended();
         self.show_alert(Alert::Reminder, tx.clock(), &[]);
     }
 
-    fn unsent(&mut self, why: crate::mirror::Unsent, tx: &mut Tx) {
+    /// A press that didn't reach the app. A typed reply goes to the clipboard rather than be lost.
+    fn unsent(&mut self, why: crate::mirror::Unsent, draft: Option<String>, tx: &mut Tx) {
         let title = match why { crate::mirror::Unsent::Gone => "Already dismissed", crate::mirror::Unsent::Unreachable => "Not sent" };
-        if self.reminding() { self.script_alert(title.into()) } else { self.remind(title.into(), tx.clock()) }
+        let title = if let Some(draft) = draft { tx.copy(draft); format!("{title}: reply copied") } else { title.into() };
+        if self.reminding() { self.script_alert(title) } else { self.remind(title, tx.clock()) }
     }
 
     /// Once a second: the alerts `ripple notify` queued, to show like any reminder.
@@ -2859,6 +2860,15 @@ mod tests {
         s.poll(25.0, &mut tx);
         assert!(s.reply.text.is_empty());
         assert!(!s.has_button());
+    }
+
+    #[test]
+    fn a_reply_that_fails_to_send_is_kept_on_the_clipboard() {
+        let mut s = island(Config { standby: false, ..Config::default() });
+        let mut tx = Tx::default();
+        s.unsent(crate::mirror::Unsent::Unreachable, Some("On my way".into()), &mut tx);
+        s.poll(1.0, &mut tx);
+        assert_eq!(s.reminder, "Not sent: reply copied");
     }
 
     #[test]

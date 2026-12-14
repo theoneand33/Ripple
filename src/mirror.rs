@@ -266,6 +266,9 @@ struct Stream {
     // A serial is unique only within the sending connection.
     pending: std::collections::HashMap<(String, u32), (Notice, Vec<Button>)>,
     live: std::collections::HashMap<Key, Weak<AtomicBool>>,
+    /// Portal notifications shown with a reply box: the backend forwards each to the server
+    /// as well, and that copy must not show a second alert.
+    forwarded: Vec<(std::time::Instant, String, String)>,
 }
 
 #[cfg(target_os = "linux")]
@@ -278,7 +281,7 @@ impl Drop for Stream {
 #[cfg(target_os = "linux")]
 impl Stream {
     fn new(server: Option<(String, Daemon)>) -> Self {
-        Self { server, pending: Default::default(), live: Default::default() }
+        Self { server, pending: Default::default(), live: Default::default(), forwarded: Vec::new() }
     }
 
     fn retire(&mut self, key: &Key) {
@@ -289,6 +292,14 @@ impl Stream {
         self.retire(&key);
         self.live.retain(|_, w| w.strong_count() > 0);
         if let Some(a) = actions { self.live.insert(key, Arc::downgrade(&a.current.0)); }
+    }
+
+    /// Whether this text is the forwarded copy of a portal notification already shown.
+    fn forwarded(&mut self, summary: &str, body: &str) -> bool {
+        self.forwarded.retain(|(t, ..)| t.elapsed() < std::time::Duration::from_secs(5));
+        let Some(i) = self.forwarded.iter().position(|(_, s, b)| s == summary && b == body) else { return false };
+        self.forwarded.remove(i);
+        true
     }
 
     fn read(&mut self, msg: &zbus::Message) -> Option<Notice> {
@@ -324,6 +335,7 @@ impl Stream {
         match (header.interface()?.as_str(), header.member()?.as_str()) {
             (SERVER, "Notify") => {
                 let (app, replaces, _, summary, body, actions, ..) = msg.body().deserialize::<Notify>().ok()?;
+                if self.forwarded(&summary, &body) { return None }
                 let n = Notice { app, summary, body, update: replaces != 0, actions: None };
                 let Some((owner, _)) = &self.server else { return Some(n) };
                 let dest = header.destination()?.as_str();
@@ -352,6 +364,7 @@ impl Stream {
                 let (app, id, fields) = msg.body().deserialize::<(String, String, HashMap<String, OwnedValue>)>().ok()?;
                 let text = |k: &str| fields.get(k).and_then(|v| v.downcast_ref::<&str>().ok()).unwrap_or_default().to_string();
                 let portal = interface == PORTAL;
+                if !portal && self.forwarded(&text("title"), &text("body")) { return None }
                 let key = if portal { Key::Portal(app.clone(), id) } else { Key::Gtk(sender.clone(), id) };
                 self.retire(&key);
                 let message = portal && text("category") == "im.received";
@@ -359,10 +372,10 @@ impl Stream {
                     Some(zbus::zvariant::Value::Array(list)) => list.iter().filter_map(|v| gtk_button(v, message)).collect(),
                     _ => Vec::new(),
                 };
+                // Plasma handles these natively. Other backends can forward them
+                // through Notify or GTK, where we already pick up ordinary buttons.
+                let native = header.destination().is_some_and(|d| d.as_str() == "org.freedesktop.impl.portal.desktop.plasmanotify");
                 let sender = if portal {
-                    // Plasma handles these natively. Other backends can forward them
-                    // through Notify or GTK, where we already pick up ordinary buttons.
-                    let native = header.destination().is_some_and(|d| d.as_str() == "org.freedesktop.impl.portal.desktop.plasmanotify");
                     if !native && !buttons.iter().any(|b| b.reply) { return None }
                     buttons.sort_by_key(|b| !b.reply);
                     // A single input must have exactly one recipient.
@@ -371,6 +384,7 @@ impl Stream {
                 } else { Some(sender) };
                 let actions = sender.and_then(|sender| Actions::new(Route::App { sender, app: app.clone() }, buttons));
                 self.replace(key, actions.as_ref());
+                if portal && !native { self.forwarded.push((std::time::Instant::now(), text("title"), text("body"))) }
                 Some(Notice { summary: text("title"), body: text("body"), update: false, actions, app })
             }
             _ => None,
@@ -576,6 +590,10 @@ mod tests {
             assert!(got[0].1[0].downcast_ref::<&str>().unwrap() == "room-1");
             assert!(got[0].1[1].downcast_ref::<&str>().unwrap() == "test");
             drop(got);
+            let forwarded = zbus::Message::method_call("/org/freedesktop/Notifications", "Notify").unwrap().interface(SERVER).unwrap().destination(SERVER).unwrap().sender(":1.5").unwrap()
+                .build(&("Chat", 0u32, "", "Ana", "", Vec::<&str>::new(), HashMap::<&str, Value>::new(), -1i32)).unwrap();
+            assert!(stream.read(&forwarded).is_none(), "the backend's forwarded copy shows no second alert");
+            assert!(stream.read(&forwarded).is_some(), "only once");
             stream.read(&call("RemoveNotification").build(&("org.example.Chat", "msg")).unwrap());
             assert_eq!(act_over(&conn, &actions, 0, Some("test")), Err(Unsent::Gone));
         }
