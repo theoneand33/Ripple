@@ -135,7 +135,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
         .child(text("Translate to").font(s.cfg.font(14.0, 600.0)).color(fg).single_line().a11y_hidden())
         .child(languages)
         .child(el().grow(1.0))
-        .child(pill(s, "translate-copied", "Use copied text").on_press_tx(Island::translate_copied));
+        .child(pill(s, "translate-copied", "Use copied text").on_press(Island::translate_copied));
     if !t.text.text.is_empty() || t.result.is_some() { header = header.child(tool(s, "translate-clear", &icons::X, "Clear").on_press(|s: &mut Island| s.translate.clear())) }
 
     let input = text_input(&t.text, s.cfg.font(14.0, 400.0).lh(20.0)).key("translate-text").label("Text to translate").w_full()
@@ -184,7 +184,7 @@ fn translation(s: &Island, r: &Translation) -> El {
         // Here, not in the Translate button's place, where a second click would send the text again.
         head = head.child(pill(s, "translate-cancel", "Cancel").on_press(|s: &mut Island| s.translate.cancel()));
     } else if !r.text.is_empty() {
-        head = head.child(pill(s, "translation-copy", if r.copied { "Copied" } else { "Copy" }).on_press_tx(|s: &mut Island, tx: &mut Tx| if let Some(r) = &mut s.translate.result {
+        head = head.child(pill(s, "translation-copy", if r.copied { "Copied" } else { "Copy" }).on_press(|s: &mut Island, tx: &mut Tx| if let Some(r) = &mut s.translate.result {
             tx.copy(r.text.clone());
             r.copied = true;
         }));
@@ -292,7 +292,7 @@ mod tests {
         rt.update(|s, _| { s.cfg.ai_provider = "groq".into(); s.translate.text.replace_text("Hallo"); s.translate() });
         rt.frame(1.0 / 60.0);
         assert!(rt.state.translate.result.is_none() && rt.find("translate-settings").is_some());
-        rt.update(|s, _| s.cfg.api_key = "gsk".into());
+        rt.update(|s, _| s.cfg.set_api_key("gsk"));
         rt.frame(1.0 / 60.0);
         assert!(rt.find("translate-settings").is_none());
     }

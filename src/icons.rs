@@ -55,6 +55,7 @@ icons! {
         MIC_OFF = MicOff,
         HEADPHONE_OFF = HeadphoneOff,
         PHONE_OFF = PhoneOff,
+        PHONE = Phone,
         WIFI = Wifi,
         WIFI_OFF = WifiOff,
         FOLDER_PLUS = FolderPlus,

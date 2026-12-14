@@ -237,19 +237,19 @@ fn play_bar(s: &Island) -> El {
     let left = f64::from(1.0 - s.prompter_share(s.prompter.now)) * s.prompter_secs();
     let figure = |t: String| text(t).font(s.cfg.font(13.0, 600.0).features("'tnum' 1")).single_line();
     row().key("prompter-bar").w_full().h(28.0).gap(6.0).center_y()
-        .child(tool(s, "prompter-play", if playing { &icons::PAUSE } else { &icons::PLAY }, if playing { "Pause" } else { "Play" }).on_press_tx(Island::prompter_toggle))
-        .child(tool(s, "prompter-restart", &icons::SKIP_BACK, "Back to start").on_press_tx(Island::prompter_restart))
+        .child(tool(s, "prompter-play", if playing { &icons::PAUSE } else { &icons::PLAY }, if playing { "Pause" } else { "Play" }).on_press(Island::prompter_toggle))
+        .child(tool(s, "prompter-restart", &icons::SKIP_BACK, "Back to start").on_press(Island::prompter_restart))
         .child(figure(clock_label(left.ceil())).key("prompter-left").label(format!("{} left", clock_label(left.ceil()))).color(muted).px(4.0))
         .child(el().grow(1.0))
-        .child(tool(s, "prompter-slower", &icons::MINUS, "Slower").on_press_tx(|s: &mut Island, tx| s.prompter_faster(-1, tx)))
+        .child(tool(s, "prompter-slower", &icons::MINUS, "Slower").on_press(|s: &mut Island, tx: &mut Tx| s.prompter_faster(-1, tx)))
         .child(figure(format!("{speed} wpm")).key("prompter-speed").label(format!("{speed} words a minute")).color(fg))
-        .child(tool(s, "prompter-faster", &icons::PLUS, "Faster").on_press_tx(|s: &mut Island, tx| s.prompter_faster(1, tx)))
+        .child(tool(s, "prompter-faster", &icons::PLUS, "Faster").on_press(|s: &mut Island, tx: &mut Tx| s.prompter_faster(1, tx)))
         .child(el().w(6.0))
-        .child(tool(s, "prompter-smaller", &icons::MINUS, "Smaller text").on_press_tx(|s: &mut Island, tx| s.prompter_larger(-1, tx)))
+        .child(tool(s, "prompter-smaller", &icons::MINUS, "Smaller text").on_press(|s: &mut Island, tx: &mut Tx| s.prompter_larger(-1, tx)))
         .child(figure(format!("{size} pt")).key("prompter-size").label(format!("Text size {size}")).color(fg))
-        .child(tool(s, "prompter-larger", &icons::PLUS, "Larger text").on_press_tx(|s: &mut Island, tx| s.prompter_larger(1, tx)))
+        .child(tool(s, "prompter-larger", &icons::PLUS, "Larger text").on_press(|s: &mut Island, tx: &mut Tx| s.prompter_larger(1, tx)))
         .child(el().w(6.0))
-        .child(tool(s, "prompter-edit", &icons::PENCIL, "Edit script").on_press_tx(Island::prompter_edit))
+        .child(tool(s, "prompter-edit", &icons::PENCIL, "Edit script").on_press(Island::prompter_edit))
 }
 
 fn editor(s: &Island) -> El {
@@ -299,7 +299,7 @@ fn edit_bar(s: &Island, layer: &mut Vec<El>) -> El {
         )
         .children(undo_button(s, Tab::Teleprompter))
         .child(el().grow(1.0))
-        .children((!s.prompter.editor.text.trim().is_empty()).then(|| pill(s, "prompter-done", "Done").on_press_tx(|s: &mut Island, tx| { tx.blur(); s.prompter.editing = false })))
+        .children((!s.prompter.editor.text.trim().is_empty()).then(|| pill(s, "prompter-done", "Done").on_press(|s: &mut Island, tx: &mut Tx| { tx.blur(); s.prompter.editing = false })))
 }
 
 #[cfg(test)]

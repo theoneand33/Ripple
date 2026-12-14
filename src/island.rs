@@ -7,7 +7,7 @@ use std::sync::mpsc::Sender;
 
 use rune::time::LocalTime;
 use rune::{
-    Align, AppHandle, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, ExclusiveZone, GesturePhase, El, Image, ImageCache, Key, KeyEvent, Live, LoopSpec, OverlayHandle, OverlayInput, OverlayPlacement,
+    Align, AppHandle, Color, Curve, Cx, DisplayTarget, Drag, Easing, Edge, Effect, ExclusiveZone, GesturePhase, El, Image, ImageCache, Key, KeyEvent, Live, LoopSpec, OverlayHandle, OverlayPlacement,
     Phase, ScreenEdge, Shadow, Shortcut, ShortcutId, Spring, SurfaceFit, SystemMaterial, Transition, Tx, Vec2, Waker, WheelEvent, WindowHandle, col, el, icon, row, text,
 };
 
@@ -138,7 +138,7 @@ pub enum Bubble {
     Phone,
     Pomodoro,
     Download,
-    /// A Discord voice call.
+    /// A call or meeting: Discord's, or one found from the app recording the microphone.
     Call,
     /// Coding agents working, or one waiting on the user.
     Agents,
@@ -153,8 +153,8 @@ pub enum Bubble {
 
 impl Bubble {
     /// The tab a press opens, when the activity has one.
-    fn tab(self) -> Option<Tab> {
-        match self { Bubble::Phone => Some(Tab::Shelf), Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(Tab::Discord), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
+    fn tab(self, s: &Island) -> Option<Tab> {
+        match self { Bubble::Phone => Some(Tab::Shelf), Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(tabs::call_tab(s)), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
     }
 }
 
@@ -212,13 +212,6 @@ impl Host {
     pub fn spawn<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(&mut Island, T) + Send + 'static) {
         let me = self.clone();
         std::thread::spawn(move || { let answer = work(); me.update(move |s, _| done(s, answer)) });
-    }
-
-    /// Rune gives a layer-shell overlay input only where an open modal allows: an open menu alone.
-    /// The whole overlay takes input while one is open, so a press outside the menu reaches it and
-    /// closes it, and the pointer doesn't leave the overlay for the window under the Island.
-    fn take_all_input(&self, all: bool) {
-        if let Host::Overlay(h, ..) = self { h.set_input(if all { OverlayInput::All } else { OverlayInput::Regions }) }
     }
 
     /// Lets a click give the overlay keyboard focus; a window takes it on click already.
@@ -341,6 +334,7 @@ pub struct Island {
     pub charging: bool,
     pub weather: Weather,
     pub track: Option<Track>,
+    pub show_track_length: bool,
     /// The visualizer's bars, driven by the audio output's level.
     pub meter: Meter,
     /// The output's level has been read, so the bars follow it instead of a canned motion.
@@ -451,6 +445,7 @@ pub struct Island {
     pub clocks: tabs::Clocks,
     pub rain: tabs::RainMap,
     pub discord: tabs::Discord,
+    pub calls: tabs::Calls,
     pub screen_time: tabs::ScreenTime,
     /// Wakes the watcher of the app in front, which sleeps while nothing needs it.
     front_kick: Option<std::sync::mpsc::Sender<()>>,
@@ -545,6 +540,7 @@ impl Island {
             charging: false,
             weather: Weather::default(),
             track: None,
+            show_track_length: false,
             meter: Meter::default(),
             metered: false,
             lyrics: None,
@@ -613,6 +609,7 @@ impl Island {
             clocks: tabs::Clocks::default(),
             rain: tabs::RainMap::default(),
             discord: tabs::Discord::default(),
+            calls: tabs::Calls::default(),
             screen_time: tabs::ScreenTime::new(store.dir().as_deref()),
             front_kick: None,
             controls: tabs::Controls::default(),
@@ -750,7 +747,7 @@ impl Island {
         phone.into_iter().chain([
             (self.pomodoro.active(), Bubble::Pomodoro),
             (self.download.is_some(), Bubble::Download),
-            (tabs::discord_live(self).is_some(), Bubble::Call),
+            (tabs::call_live(self).is_some(), Bubble::Call),
             (tabs::agents_live(self).is_some(), Bubble::Agents),
             (self.offline, Bubble::Offline),
         ].into_iter()
@@ -765,7 +762,7 @@ impl Island {
             Bubble::Phone => tabs::phone_live(self).map(|l| l.label),
             Bubble::Pomodoro => Some(self.pomodoro.live_label()),
             Bubble::Download => self.download.map(|d| d.label()),
-            Bubble::Call => tabs::discord_live(self).map(|l| l.label),
+            Bubble::Call => tabs::call_live(self).map(|l| l.label),
             Bubble::Agents => tabs::agents_live(self).map(|l| l.label),
             Bubble::Offline => Some("Offline".into()),
             Bubble::Plugin(i) => tabs::plugin_live(self, *i).map(|l| l.label),
@@ -1023,7 +1020,7 @@ impl Island {
         self.cfg.tab_order.iter().copied().filter(|t| !self.cfg.hidden_tabs.contains(t) && tabs::has_content(self, *t)).collect()
     }
 
-    fn first_tab(&self) -> Tab {
+    pub(crate) fn first_tab(&self) -> Tab {
         let visible = self.visible_tabs();
         if visible.contains(&self.cfg.default_tab) { self.cfg.default_tab } else { visible.first().copied().unwrap_or(Tab::Search) }
     }
@@ -1118,7 +1115,7 @@ impl Island {
         tx.blur();
         self.set_mode(Mode::Large);
         if let Bubble::Plugin(i) = kind { self.plugins.open = i }
-        if let Some(tab) = kind.tab().filter(|t| self.visible_tabs().contains(t)) {
+        if let Some(tab) = kind.tab(self).filter(|t| self.visible_tabs().contains(t)) {
             self.set_tab(tab);
         }
         // The bubble is gone in Large, so its hover is too; the Island closes unless the pointer reaches it.
@@ -1155,7 +1152,9 @@ impl Island {
     pub fn toggle(&mut self, tx: &mut Tx) {
         tx.blur();
         let closing = self.mode == Mode::Large;
+        let call = !closing && self.alert().is_none() && !self.shows_track() && self.activities().first() == Some(&Bubble::Call);
         self.set_mode(if closing { Mode::Quick } else { Mode::Large });
+        if call && let Some(tab) = Bubble::Call.tab(self) { self.set_tab(tab) }
         if closing { self.give_focus_back() }
     }
 
@@ -1213,6 +1212,8 @@ impl Island {
     }
 
     pub fn window_focus(&mut self, focused: bool, tx: &mut Tx) {
+        #[cfg(target_os = "linux")]
+        if !focused && self.passthrough.still_focused_on_x11() { return }
         self.focused = focused;
         if focused || self.hovered || self.prompting() { return }
         tx.blur();
@@ -1715,7 +1716,9 @@ impl Island {
     /// stays until it rests.
     fn set_app_state(&mut self, state: fn(&mut Island) -> &mut bool, on: bool) -> bool {
         // Hovered or focused, the focused-window check may read Ripple itself; keep the last reading.
-        if on == *state(self) || self.hovered || self.focused { return false }
+        // A hidden Island can inherit focus when the last app closes. It isn't being used,
+        // so let the next reading clear the rule that hid it.
+        if on == *state(self) || self.hovered || (self.focused && !self.put_away()) { return false }
         let before = self.rest();
         let resting = self.mode == before && !self.large_by_hand;
         *state(self) = on;
@@ -1974,7 +1977,6 @@ impl Island {
 
         let menu_open = self.open_select.is_some();
         if std::mem::replace(&mut self.menu_was_open, menu_open) != menu_open {
-            if let Some(me) = &self.me { me.take_all_input(menu_open) }
             // The menu closed. Rune reports the Island's hover again only once layout settles, so a
             // pointer last on the menu or the Island gets a moment to reach the Island (its hover
             // cancels the close); elsewhere, the next poll lets the Island rest.
@@ -2011,6 +2013,7 @@ impl Island {
 
     /// Runs once the window exists: the pollers start here, after the first frame.
     pub fn start(&mut self, waker: Waker) {
+        if !rune::is_headless() { self.clipboard.watch(waker.clone()) }
         self.images = Some(ImageCache::new(waker));
         self.clipboard_decode();
         self.begin();
@@ -2045,8 +2048,18 @@ impl Island {
         every(10000, move || { let b = crate::bluetooth::connected(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_bluetooth(b, tx))); });
         let h = me.clone();
         every(3000, move || { let c = system::camera_in_use(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(Some(c), None, tx))); });
-        let h = me.clone();
-        every(3000, move || { let m = system::microphone_in_use(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(None, Some(m), tx))); });
+        let (h, store) = (me.clone(), self.store.clone());
+        every(3000, move || {
+            let sampled = std::time::Instant::now();
+            let (m, recording) = system::microphone(store.get().call_controls);
+            let call = recording.map(|recording| {
+                let (call, input) = crate::calls::detect(&recording).unzip();
+                let muted = input.flatten().map(|id| (id.to_owned(), crate::audio::mic_muted(id, None)));
+                (call, muted)
+            });
+            h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(None, Some(m), tx)
+                | call.is_some_and(|(call, muted)| s.calls_set(call, muted, sampled))));
+        });
         let h = me.clone();
         std::thread::spawn(move || system::watch_drags(|active| h.update(move |s, _| s.desktop_drag(active))));
         let h = me.clone();
@@ -2247,7 +2260,7 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     let mut island = glass(cfg, el().key("island").role("group").label("Ripple").hit(), bg)
         .absolute(left, top).size(w, h)
         .corners(radii).clip_corners(radii)
-        .motion(if tucked { TUCK } else if s.hiding() && s.mode == Mode::Quick { REVEAL } else if s.mode == Mode::Still { COLLAPSE } else { SPRING })
+        .motion(cfg.spring(if tucked { TUCK } else if s.hiding() && s.mode == Mode::Quick { REVEAL } else if s.mode == Mode::Still { COLLAPSE } else { SPRING }))
         // Large is always under the pointer, so the hover lift only tells the compact Island apart.
         // Hover passes are frequent: no bounce.
         .scale(if s.hovered && !large { HOVER_SCALE } else { 1.0 })
@@ -2313,7 +2326,7 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     // Behind everything, so the Island, its dock and bubbles still take their own presses.
     for (i, Rounded { rect: [x, y, w, h], .. }) in s.safe_zones().into_iter().enumerate() {
         canvas = canvas.child(el().key(format!("safe-zone-{i}")).hit().absolute(x, y).size(w, h).a11y_hidden()
-            .on_press_tx(Island::close)
+            .on_press(Island::close)
             .on_hover_change(move |s: &mut Island, hovered, tx| s.set_over(4 + i, hovered, tx)));
     }
     // Windows lets the window take a held drag near the Island (platform::DROP_NEAR); this catches it there, behind the Island.
@@ -2359,7 +2372,7 @@ fn dock(s: &Island, [x, y, w, h]: [f32; 4]) -> El {
     // It grows out of the Island's edge, not its own centre.
     let enter = Transition::blur_replace();
     let edge = Effect { anchor: Vec2::new(0.5, if s.placement.top { 0.0 } else { 1.0 }), ..enter.insertion };
-    let zone = el().key("dock-zone").hit().absolute(x, y).size(w, h).motion(SPRING)
+    let zone = el().key("dock-zone").hit().absolute(x, y).size(w, h).motion(s.cfg.spring(SPRING))
         .transition(Transition { insertion: edge, removal: Effect { opacity: 0.0, ..edge }, ..enter })
         .on_hover_change(Island::hover_dock);
     if s.placement.top { zone.pt(gap) } else { zone.pb(gap) }.child(pill)
@@ -2373,7 +2386,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Phone => ("bubble-phone".into(), tabs::phone_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Pomodoro => ("bubble-pomodoro".to_string(), tabs::pomodoro_bubble(&s.pomodoro, h * 0.6)),
         Bubble::Download => ("bubble-download".into(), s.download.map_or_else(el, |d| download_ring(s, d, h * 0.6))),
-        Bubble::Call => ("bubble-call".into(), tabs::discord_live(s).map_or_else(el, |l| l.bubble(h))),
+        Bubble::Call => ("bubble-call".into(), tabs::call_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Agents => ("bubble-agents".into(), tabs::agents_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Offline => ("bubble-offline".into(), icon(&icons::WIFI_OFF, h * 0.45).color(accent::red())),
         Bubble::Plugin(i) => (format!("bubble-plugin-{i}"), tabs::plugin_live(s, i).map_or_else(el, |l| l.bubble(h))),
@@ -2385,7 +2398,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Phone => "Phone transfer open: open the Shelf".into(),
         Bubble::Pomodoro => "Pomodoro: open its tab".to_string(),
         Bubble::Download => "Downloading: open Ripple".into(),
-        Bubble::Call => "Discord call: open its tab".into(),
+        Bubble::Call => tabs::call_live(s).map_or_else(|| "Call".into(), |l| format!("{}: open its tab", l.spoken)),
         Bubble::Agents => "Coding agents: open their tab".into(),
         Bubble::Offline => "Offline: open Controls".into(),
         Bubble::Plugin(i) => format!("{}: open its plugin", s.plugins.list.get(i).map_or("Plugin", |p| p.name.as_str())),
@@ -2395,13 +2408,13 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
     glass(cfg, bubble, cfg.bg()).hit().absolute(x, y).size(w, h).center().radius(cfg.radius(h / 2.0))
         .border(1.0, fg.alpha(0.12 * fg.a))
         .box_shadow(Shadow { x: 0.0, y: 0.0, blur: 24.0, spread: 0.0, color: Color::BLACK.alpha(0.12), inset: false })
-        .motion(SPRING).transition(Transition { removal: Effect { opacity: 0.0, ..enter.insertion }, ..enter })
+        .motion(cfg.spring(SPRING)).transition(Transition { removal: Effect { opacity: 0.0, ..enter.insertion }, ..enter })
         .hover(fg.alpha(0.1 * fg.a)).press_scale(0.95)
         .on_hover_change(move |s: &mut Island, hovered, tx| {
             s.bubble_hovered = hovered.then_some(kind);
             s.set_over(2, hovered, tx)
         })
-        .on_press_tx(move |s: &mut Island, tx| s.open_bubble(kind, tx))
+        .on_press(move |s: &mut Island, tx: &mut Tx| s.open_bubble(kind, tx))
         .child(content)
 }
 
@@ -2479,7 +2492,7 @@ fn glance(s: &Island, fg: Color) -> El {
         // A code goes before a meeting batched with it: it expires in minutes.
         Some(alert) if let Some(code) = s.reminder_code.as_deref().filter(|_| s.copyable()) => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(alert)).font(style).color(color))
-            .child(alert_button(cfg, "copy-code", format!("Copy code {code}"), code).on_press_tx(Island::copy_code)),
+            .child(alert_button(cfg, "copy-code", format!("Copy code {code}"), code).on_press(Island::copy_code)),
         Some(alert) if s.joinable() => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(alert)).font(style).color(color))
             // The button shows the host: a shared event's link is someone else's, so the user sees where it goes.
@@ -2495,7 +2508,7 @@ fn glance(s: &Island, fg: Color) -> El {
             Bubble::Download => s.download.map_or_else(el, |d| row().key("download").gap(6.0).center_y()
                 .child(download_ring(s, d, 18.0))
                 .child(text(d.label()).font(style.features("'tnum' 1")).color(download_color(s)).a11y_hidden())),
-            Bubble::Call => tabs::discord_live(s).map_or_else(el, |l| l.view(style)),
+            Bubble::Call => tabs::call_live(s).map_or_else(el, |l| l.view(style.features("'tnum' 1"))),
             Bubble::Agents => tabs::agents_live(s).map_or_else(el, |l| l.view(style)),
             Bubble::Offline => row().key("offline").gap(6.0).center_y()
                 .child(icon(&icons::WIFI_OFF, 16.0).color(accent::red()))
@@ -2689,8 +2702,9 @@ pub fn visualizer(playing: bool, meter: Option<&Meter>, fg: Color) -> El {
         let pill = el().key("pill").size(3.0, PILL).radius(1.5).fill(fg);
         let pill = match meter {
             _ if !playing => pill.absolute(0.0, PILL * rest),
-            // Readings come about 30 times a second; the spring glides between them.
-            Some(m) => pill.live_offset(m.bars[i].smooth(Spring::new(0.08, 0.0))),
+            // A new key drops the looping animation when the first audio reading arrives.
+            // Otherwise its offset keeps overriding the meter, even during silence.
+            Some(m) => pill.key("metered-pill").live_offset(m.bars[i].smooth(Spring::new(0.08, 0.0))),
             // Each period the bar snaps full and falls 70% down its clip, the way a level meter decays.
             None => pill.looping(LoopSpec::slide(period, [0.0, 0.0], [0.0, 0.7]).easing(Easing::EASE_OUT)),
         };
@@ -2743,6 +2757,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_levels_take_over_from_the_looping_visualizer() {
+        let meter = Meter::default();
+        let mut rt = rune::Runtime::new(None::<Meter>, |m, _| visualizer(true, m.as_ref(), accent::pink()),
+            (25.0, 24.0), rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(1.0 / 60.0);
+        rt.update(|m, _| *m = Some(meter.clone()));
+        for offset in [12.0, 0.0] {
+            for bar in &meter.bars { bar.set([0.0, offset]); }
+            for _ in 0..40 { rt.frame(1.0 / 60.0); }
+            let pills: Vec<_> = rt.elements().into_iter().filter(|e| e.key.as_deref().is_some_and(|k| k.ends_with("pill"))).collect();
+            assert_eq!(pills.len(), 4);
+            for pill in pills {
+                assert!((pill.rect[1] - (5.0 + offset)).abs() < 0.5, "offset {offset}, rect {:?}", pill.rect);
+            }
+        }
+    }
+
+    #[test]
     fn bars_jump_with_the_level_and_fall_slowly() {
         // Silence rests at the floor; full scale fills the bar.
         assert_eq!(bar_level(0.0, 0.0), 0.15);
@@ -2755,6 +2787,31 @@ mod tests {
 
     fn island(cfg: Config) -> Island {
         Island::new(Store::memory(cfg), Vec::new())
+    }
+
+    /// The Island's drawn height on each frame of the second and a half after it opens to Large,
+    /// and the height it opens to.
+    fn opening(bounce: bool, system_reduced_motion: bool) -> (Vec<f32>, f32) {
+        let mut rt = rune::Runtime::new(island(Config { standby: false, bounce, ..Config::default() }), view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+        rt.set_system_reduced_motion(system_reduced_motion);
+        rt.frame(0.0);
+        rt.frame(1.0 / 60.0);
+        rt.update(|s, _| s.set_mode(Mode::Large));
+        let heights = (0..90).map(|_| { rt.frame(1.0 / 60.0); rt.presented("island").unwrap().0[3] }).collect();
+        (heights, rt.state.rect()[3])
+    }
+
+    #[test]
+    fn bounce_off_opens_without_overshoot_and_reduced_motion_lands_at_once() {
+        let tallest = |h: &[f32]| h.iter().copied().fold(0.0, f32::max);
+        let (springy, large) = opening(true, false);
+        assert!(tallest(&springy) > large + 1.0, "the default overshoots: {} past {large}", tallest(&springy));
+        let (calm, large) = opening(false, false);
+        assert!(tallest(&calm) <= large + 0.5, "no overshoot: {} past {large}", tallest(&calm));
+        assert!(calm[2] < large - 1.0 && (calm[89] - large).abs() < 0.5, "still moves, and arrives: {calm:?}");
+        // The OS asking to reduce motion wins over Bounce on: Rune lands the change at once.
+        let (reduced, large) = opening(true, true);
+        assert!((reduced[0] - large).abs() < 0.5 && tallest(&reduced) <= large + 0.5, "{reduced:?}");
     }
 
     #[test]
@@ -3225,6 +3282,25 @@ mod tests {
     }
 
     #[test]
+    fn closing_the_app_hidden_for_brings_the_island_back_when_the_island_gets_focus() {
+        let tx = &mut Tx::default();
+        let mut s = island(Config { hide_apps: vec![crate::config::QuickApp { name: "XTerm".into(), launch: "xterm".into() }], ..Config::default() });
+        s.set_hide_app(true);
+        assert!(s.hidden());
+        // The app closed and the window manager handed focus to the Island, the only window left.
+        s.window_focus(true, tx);
+        s.set_hide_app(false);
+        assert!(!s.hidden(), "no app is in front now");
+        // Held open by hand, the Island keeps the reading it had.
+        s.window_focus(false, tx);
+        s.set_hide_app(true);
+        s.set_mode(Mode::Large);
+        s.window_focus(true, tx);
+        s.set_hide_app(false);
+        assert!(s.hide_app, "the focused-window check reads Ripple itself while it is used");
+    }
+
+    #[test]
     fn removing_the_last_app_to_hide_for_brings_the_island_back() {
         let mut s = island(Config { hide_apps: vec![crate::config::QuickApp { name: "Zoom".into(), launch: "zoom".into() }], ..Config::default() });
         s.set_hide_app(true);
@@ -3638,6 +3714,18 @@ mod tests {
     }
 
     #[test]
+    fn pressing_the_call_timer_opens_its_controls() {
+        let mut s = island(Config { hide_inactive: true, ..Config::default() });
+        s.calls_set(Some(crate::calls::App::Zoom), None, std::time::Instant::now());
+        assert!(!s.hidden());
+        assert_eq!(s.activities(), [Bubble::Call]);
+        s.toggle(&mut Tx::default());
+        assert_eq!((s.mode, s.tab), (Mode::Large, Tab::Call));
+        s.calls_set(None, None, std::time::Instant::now());
+        assert!(s.activities().is_empty());
+    }
+
+    #[test]
     fn a_discord_call_and_working_agents_are_live_activities() {
         let mut s = island(Config { hide_inactive: true, discord_id: "1".into(), discord_secret: "s".into(), ..Config::default() });
         let mut tx = Tx::default();
@@ -3646,14 +3734,16 @@ mod tests {
         let call = |speaking, mute| Ok(crate::discord::Voice { channel: Some(crate::discord::Channel { id: "c".into(), name: "General".into(), members: vec![member(speaking)] }), mute, deaf: false });
         s.discord_set(call(false, false));
         assert!(!s.hidden(), "a call shows even when the Island hides");
-        assert_eq!(s.live().as_deref(), Some("General"));
+        assert!(s.live().unwrap().ends_with(" · General"));
+        let since = s.discord.since;
         s.discord_set(call(true, false));
-        assert_eq!(s.live().as_deref(), Some("Ada"), "the speaker shows");
-        assert_eq!(tabs::discord_live(&s).map(|l| l.key), Some("call-speaking"));
+        assert!(s.live().unwrap().ends_with(" · Ada"), "the speaker shows");
+        assert_eq!(s.discord.since, since);
+        assert_eq!(tabs::call_live(&s).map(|l| l.key), Some("call-speaking"));
         s.discord_set(call(true, true));
-        assert_eq!(tabs::discord_live(&s).map(|l| l.key), Some("call-muted"));
+        assert_eq!(tabs::call_live(&s).map(|l| l.key), Some("call-muted"));
         s.discord_set(Ok(crate::discord::Voice { deaf: true, ..call(true, true).unwrap() }));
-        assert_eq!(tabs::discord_live(&s).map(|l| l.key), Some("call-deaf"));
+        assert_eq!(tabs::call_live(&s).map(|l| l.key), Some("call-deaf"));
 
         let session = |key: &str, working| crate::agents::Session { key: key.into(), agent: "claude".into(), working, ..Default::default() };
         s.agents.sessions = vec![session("a", false)];
@@ -3789,6 +3879,7 @@ mod tests {
         let t3 = crate::config::T3Device { name: "t".into(), url: "u".into(), token: "t".into(), detected: false };
         let mut s = island(Config { hidden_tabs: Vec::new(), t3_devices: vec![t3], discord_id: "1".into(), discord_secret: "s".into(), ..Config::default() });
         s.mode = Mode::Large;
+        s.calls_set(Some(crate::calls::App::Zoom), None, std::time::Instant::now());
         assert_eq!(s.visible_tabs().len(), Tab::ALL.len());
         let [x, _, w, _] = s.dock_rect().unwrap();
         assert!(x >= 4.0 && x + w <= s.placement.canvas_w - 4.0, "dock spans {x}..{}", x + w);
@@ -4018,7 +4109,8 @@ mod tests {
             t3_devices: vec![crate::config::T3Device { name: "Laptop".into(), url: "http://127.0.0.1:3773".into(), token: "t".into(), detected: false }],
             ..Config::default()
         });
-        let mut rt = rune::Runtime::new(s, view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+        let size = (s.placement.canvas_w, CANVAS.1);
+        let mut rt = rune::Runtime::new(s, view, size, rune::Env { system_dark: true, scale: 1.0 });
         let mut t = 0.0;
         let mut step = |rt: &mut rune::Runtime<Island>, n: usize| for _ in 0..n {
             t += 1.0 / 60.0;
@@ -4081,9 +4173,15 @@ mod tests {
         // A press outside the Island closes the menu, and the Island rests.
         click(&mut rt, &mut step, trigger);
         assert_eq!(rt.state.open_select, Some("model"));
-        click(&mut rt, &mut step, (lx + lw + 100.0, ly + lh / 2.0));
+        let outside = (lx + lw + 100.0, ly + lh / 2.0);
+        let takes_click = |rt: &rune::Runtime<Island>| rt.hit_regions().iter().any(|&[l, t, r, b]| {
+            (l..r).contains(&outside.0) && (t..b).contains(&outside.1)
+        });
+        assert!(takes_click(&rt), "outside press {outside:?} missing from overlay regions {:?}", rt.hit_regions());
+        click(&mut rt, &mut step, outside);
         step(&mut rt, 120);
         assert_eq!((rt.state.open_select, rt.state.mode), (None, Mode::Still));
+        assert!(!takes_click(&rt), "the overlay becomes click-through again");
     }
 
     #[test]

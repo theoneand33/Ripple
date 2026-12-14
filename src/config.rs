@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use rune::Color;
+use rune::{Color, Spring};
 use rune::prefs::Prefs;
 use rune::tok::{Family, TextStyle};
 use rune_kit::syntax::{Syntax, SyntaxTheme};
@@ -53,6 +53,7 @@ tabs! {
     ScreenText = 26,
     Translate = 27,
     Teleprompter = 29,
+    Call = 36,
     Plugins = 15,
     Weather = 19,
 }
@@ -89,6 +90,7 @@ impl Tab {
             Tab::ScreenText => "Screen Text",
             Tab::Translate => "Translate",
             Tab::Teleprompter => "Teleprompter",
+            Tab::Call => "Call",
         }
     }
 }
@@ -507,12 +509,61 @@ pub struct Nextcloud {
     pub shelf_record: Vec<ShelfSynced>,
 }
 
+/// Keep ordinary Shelf paths as JSON strings. A non-Unicode path needs its native bytes
+/// or UTF-16 units: replacing characters can point at a different file.
+mod saved_path {
+    use std::borrow::Cow;
+    use std::ffi::OsStr;
+    use std::path::{Path, PathBuf};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Saved<'a> {
+        Text(Cow<'a, str>),
+        Native(Cow<'a, OsStr>),
+    }
+
+    impl<'a> Saved<'a> {
+        fn of(path: &'a Path) -> Self {
+            match path.to_str() {
+                Some(text) => Self::Text(text.into()),
+                None => Self::Native(path.as_os_str().into()),
+            }
+        }
+
+        fn path(self) -> PathBuf {
+            match self {
+                Self::Text(text) => text.into_owned().into(),
+                Self::Native(name) => name.into_owned().into(),
+            }
+        }
+    }
+
+    pub fn serialize<S: Serializer>(path: &Path, s: S) -> Result<S::Ok, S::Error> { Saved::of(path).serialize(s) }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> { Saved::deserialize(d).map(Saved::path) }
+
+    pub mod list {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(paths: &[PathBuf], s: S) -> Result<S::Ok, S::Error> {
+            s.collect_seq(paths.iter().map(|p| Saved::of(p)))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
+            Ok(Vec::<Saved>::deserialize(d)?.into_iter().map(Saved::path).collect())
+        }
+    }
+}
+
 /// A Shelf file and the Nextcloud file it synced with.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShelfSynced {
     /// The Nextcloud file, as `folder/name`. The name differs from the Shelf file's when two share one.
     pub remote: String,
+    #[serde(with = "saved_path")]
     pub path: std::path::PathBuf,
     /// The Shelf file's size and modified time (ms since 1970) when it last synced; others mean it changed since.
     pub size: u64,
@@ -570,6 +621,9 @@ pub struct Config {
     pub island_border: bool,
     /// The Island, its dock and bubbles are Liquid Glass. macOS 26 only (`island::liquid_glass`).
     pub glass: bool,
+    /// The Island and its panels overshoot and settle as they open, close and change. Off, they
+    /// take as long and stop without overshoot (`Config::spring`).
+    pub bounce: bool,
     /// The Island's size, in percent (80-200).
     pub island_scale: f32,
     /// The Island colour's opacity in percent, compact and open (Large).
@@ -689,17 +743,23 @@ pub struct Config {
     /// Calendar events already alerted, as `start-minute title` (`tabs::calendar::due_events`).
     pub alerted_events: Vec<String>,
     /// Files dropped on the Island, newest first.
+    #[serde(with = "saved_path::list")]
     pub shelf: Vec<std::path::PathBuf>,
     /// Shelf: folders whose new files join it.
+    #[serde(with = "saved_path::list")]
     pub shelf_folders: Vec<std::path::PathBuf>,
     /// Shelf: the files on it that came from a tracked folder, or were made from one that did.
     /// Nextcloud leaves them alone. One that left the Shelf may linger here (Undo can bring it back).
+    #[serde(with = "saved_path::list")]
     pub shelf_tracked: Vec<std::path::PathBuf>,
     pub ai_provider: String,
     pub ai_model: String,
     /// The provider's API base, for a server elsewhere; empty means the provider's own `url`.
     pub ai_url: String,
-    pub api_key: String,
+    pub api_keys: std::collections::BTreeMap<String, String>,
+    /// Older settings had one key for whichever provider was selected.
+    #[serde(rename = "api_key", skip_serializing)]
+    pub legacy_api_key: String,
     /// Translate: the language texts are translated into.
     pub translate_to: Language,
     pub t3_devices: Vec<T3Device>,
@@ -730,6 +790,9 @@ pub struct Config {
     pub discord_secret: String,
     /// Discord: the token the app was granted, renewed as it nears expiry.
     pub discord_token: Option<DiscordToken>,
+    /// Calls and meetings: a live activity with the call's length and the controls that work for its
+    /// app, found from which app records the microphone (`calls.rs`).
+    pub call_controls: bool,
     /// Named sets of some of these settings (`profiles.rs`), in the order added.
     pub profiles: Vec<crate::profiles::Profile>,
     /// The profile in use, by name; empty while there are none.
@@ -759,6 +822,7 @@ impl Default for Config {
             hardware_refresh: 2.0,
             island_border: false,
             glass: false,
+            bounce: true,
             island_scale: 100.0,
             compact_opacity: 100.0,
             large_opacity: 100.0,
@@ -840,7 +904,8 @@ impl Default for Config {
             ai_provider: "groq".into(),
             ai_model: PROVIDERS[0].model.into(),
             ai_url: String::new(),
-            api_key: String::new(),
+            api_keys: Default::default(),
+            legacy_api_key: String::new(),
             translate_to: Language::default(),
             t3_devices: Vec::new(),
             agent_dirs: Vec::new(),
@@ -859,6 +924,7 @@ impl Default for Config {
             discord_id: String::new(),
             discord_secret: String::new(),
             discord_token: None,
+            call_controls: true,
             profiles: Vec::new(),
             profile: String::new(),
             profile_start: 0,
@@ -900,6 +966,9 @@ impl Config {
         self.pomodoro_long_break = self.pomodoro_long_break.min(60);
         if !SEARCH_ENGINES.iter().any(|e| e.0 == self.search_engine) { self.search_engine = "google".into() }
         if !PROVIDERS.iter().any(|p| p.id == self.ai_provider) { self.ai_provider = PROVIDERS[0].id.into() }
+        if !self.legacy_api_key.is_empty() {
+            self.api_keys.entry(self.ai_provider.clone()).or_insert(std::mem::take(&mut self.legacy_api_key));
+        }
         self.tidy_profiles();
         self
     }
@@ -967,6 +1036,14 @@ impl Config {
     pub fn zoom(&self) -> f32 { self.island_scale / 100.0 }
 
     pub fn win95(&self) -> bool { self.theme == "win95" }
+
+    /// The spring the Island and its panels move on: `spring` as designed, or, with Bounce off,
+    /// one as long that settles without overshoot. The system's reduce-motion setting needs
+    /// nothing here: Rune reads it on every OS and lands this motion at once.
+    pub fn spring(&self, spring: Spring) -> Spring {
+        if self.bounce { spring } else { Spring { bounce: 0.0, ..spring } }
+    }
+
     pub fn bg(&self) -> Color { parse_color(&self.bg_color).unwrap_or(Color::BLACK) }
     pub fn text(&self) -> Color { parse_color(&self.text_color).unwrap_or(Color::WHITE) }
 
@@ -1016,6 +1093,19 @@ impl Config {
 
     pub fn provider(&self) -> &'static Provider {
         PROVIDERS.iter().find(|p| p.id == self.ai_provider).unwrap_or(&PROVIDERS[0])
+    }
+
+    pub fn api_key(&self) -> &str {
+        if self.provider().key_hint.is_empty() { return "" }
+        self.api_keys.get(&self.ai_provider).map_or("", |key| key.trim())
+    }
+
+    pub fn set_api_key(&mut self, key: &str) {
+        if key.trim().is_empty() {
+            self.api_keys.remove(&self.ai_provider);
+        } else {
+            self.api_keys.insert(self.ai_provider.clone(), key.into());
+        }
     }
 
     /// The chat completions base: the one set in Settings, else the provider's.
@@ -1129,7 +1219,7 @@ impl Store {
         f(&mut inner.cfg);
         let Inner { cfg, prefs } = &mut *inner;
         if let Err(e) = prefs.set("settings", cfg) { eprintln!("Ripple: {e}") }
-        // The file holds the AI key and T3 tokens: the folder is the user's alone, as Electron's was.
+        // The file holds the AI keys and T3 tokens: the folder is the user's alone, as Electron's was.
         #[cfg(unix)]
         if let Some(dir) = prefs.path().and_then(|p| p.parent()) {
             use std::os::unix::fs::PermissionsExt;
@@ -1157,6 +1247,20 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shelf_paths_save_as_text_and_others_in_the_os_form() {
+        #[cfg(unix)]
+        let odd = <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(vec![0xff]);
+        #[cfg(windows)]
+        let odd = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0xd800]);
+        let mut cfg = Config { shelf: vec!["a b.txt".into(), odd.clone().into()], shelf_folders: vec![odd.clone().into()],
+            shelf_tracked: vec![odd.clone().into()], ..Config::default() };
+        cfg.nextcloud.shelf_record.push(ShelfSynced { path: odd.into(), ..Default::default() });
+        let saved = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(saved["shelf"][0], "a b.txt", "a Unicode path stays text");
+        assert_eq!(import(&export(&cfg)), Ok(cfg));
+    }
 
     #[test]
     fn code_reads_in_every_theme() {
@@ -1264,7 +1368,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = std::env::temp_dir().join(format!("ripple-prefs-{}", std::process::id()));
         let store = Store(Arc::new(Mutex::new(Inner { cfg: Config::default(), prefs: Prefs::at(dir.join("prefs.json")) })));
-        store.update(|c| c.api_key = "secret".into());
+        store.update(|c| c.set_api_key("secret"));
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(mode, 0o700);

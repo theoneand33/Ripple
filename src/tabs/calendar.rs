@@ -285,7 +285,7 @@ pub fn view(s: &Island) -> El {
         .child(
             row().key("event-input").w_full().gap(8.0).center_y()
                 .child(field(s, "new-event", &s.calendar.event, if editing { "Event title" } else { "New event…" }, |s: &mut Island| &mut s.calendar.event, add_event))
-                .child(button(s, "add-event", if editing { "Save" } else { "Add" }, true).on_press_tx(add_event)),
+                .child(button(s, "add-event", if editing { "Save" } else { "Add" }, true).on_press(add_event)),
         );
 
     row().key("calendar").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(16.0)

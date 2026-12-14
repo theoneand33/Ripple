@@ -87,6 +87,6 @@ pub fn view(s: &Island) -> El {
         .child(
             row().key("habit-input").w_full().gap(8.0).center_y()
                 .child(field(s, "new-habit", &s.habits.field, "New habit…", |s: &mut Island| &mut s.habits.field, add))
-                .child(button(s, "add-habit", "Add", true).on_press_tx(add)),
+                .child(button(s, "add-habit", "Add", true).on_press(add)),
         )
 }

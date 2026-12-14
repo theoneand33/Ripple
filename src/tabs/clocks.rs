@@ -104,7 +104,7 @@ pub fn view(s: &Island) -> El {
         .child(col().key("clock-scroll").w_full().grow(1.0).min_h(0.0).scrolls().child(list))
         .child(row().key("clock-input").w_full().gap(8.0).center_y()
             .child(field(s, "new-city", &s.clocks.add, "Add a city…", |s: &mut Island| &mut s.clocks.add, Island::clocks_add))
-            .child(button(s, "add-city", "Add", true).on_press_tx(Island::clocks_add)))
+            .child(button(s, "add-city", "Add", true).on_press(Island::clocks_add)))
 }
 
 #[cfg(test)]
