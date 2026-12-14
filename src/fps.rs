@@ -168,7 +168,7 @@ pub fn watch(wake: Wake, kicked: std::sync::mpsc::Receiver<Change>, quit: Quit, 
                 (target, counting, denied) = (None, false, false);
             }
             let front = if wake.enabled() && !denied { source.front() } else { None };
-            if front != target {
+            if front != target || (front.is_some() && !counting) {
                 source.stop();
                 if std::mem::take(&mut shown) { on(None) }
                 (target, counting) = (front, false);
@@ -200,7 +200,7 @@ pub fn watch(wake: Wake, kicked: std::sync::mpsc::Receiver<Change>, quit: Quit, 
 enum Refusal {
     /// The OS doesn't allow it: shown in Settings; not tried again until a setting changes.
     Denied(String),
-    /// Anything else, such as a window that just closed: tried again with the next game in front.
+    /// Anything else, such as a busy trace: tried again on the next foreground check.
     Failed(String),
 }
 
