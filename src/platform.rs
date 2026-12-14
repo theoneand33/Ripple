@@ -885,15 +885,18 @@ fn x11_sticky(window: u32) -> Result<(), Box<dyn std::error::Error>> {
     let state = atom("_NET_WM_STATE")?;
     let wanted = [atom("_NET_WM_STATE_STICKY")?, atom("_NET_WM_STATE_SKIP_TASKBAR")?, atom("_NET_WM_STATE_SKIP_PAGER")?, atom("_NET_WM_STATE_ABOVE")?];
     conn.change_property32(PropMode::REPLACE, window, state, AtomEnum::ATOM, &wanted)?;
-    // All desktops.
-    conn.change_property32(PropMode::REPLACE, window, atom("_NET_WM_DESKTOP")?, AtomEnum::CARDINAL, &[u32::MAX])?;
+    // The property is for an unmapped window. Once mapped, only the window manager
+    // can move it to all desktops, and sticky alone need not do that.
+    let desktop = atom("_NET_WM_DESKTOP")?;
+    conn.change_property32(PropMode::REPLACE, window, desktop, AtomEnum::CARDINAL, &[u32::MAX])?;
     // A user time of 0 asks the window manager not to focus the window when it maps.
     conn.change_property32(PropMode::REPLACE, window, atom("_NET_WM_USER_TIME")?, AtomEnum::CARDINAL, &[0])?;
     for pair in wanted.chunks(2) {
         let event = ClientMessageEvent::new(32, window, state, [1, pair[0], *pair.get(1).unwrap_or(&0), 1, 0]);
         conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?;
     }
-    conn.flush()?;
+    let event = ClientMessageEvent::new(32, window, desktop, [u32::MAX, 1, 0, 0, 0]);
+    conn.send_event(false, root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, event)?.check()?;
     Ok(())
 }
 
@@ -954,6 +957,30 @@ mod tests {
         assert_eq!(super::focused_in(&list), Some(&list[2]));
         assert_eq!(super::focused_in(&list[..2]), None);
         assert_eq!(super::gnome_names(&list[2]), ["firefox"]);
+    }
+
+    #[test]
+    #[ignore = "needs a private X server, e.g. xvfb-run"]
+    fn a_mapped_island_asks_the_window_manager_for_every_desktop() -> Result<(), Box<dyn std::error::Error>> {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::{Event, xproto::{ChangeWindowAttributesAux, ConnectionExt, CreateWindowAux, EventMask, WindowClass}};
+        let (conn, screen) = x11rb::connect(None)?;
+        let root = conn.setup().roots[screen].root;
+        let desktop = conn.intern_atom(false, b"_NET_WM_DESKTOP")?.reply()?.atom;
+        let window = conn.generate_id()?;
+        conn.create_window(0, window, root, 0, 0, 1, 1, 0, WindowClass::INPUT_OUTPUT, 0, &CreateWindowAux::new())?;
+        conn.map_window(window)?.check()?;
+        // Listen as a window manager would. A property change alone cannot move a mapped window.
+        conn.change_window_attributes(root, &ChangeWindowAttributesAux::new().event_mask(EventMask::SUBSTRUCTURE_NOTIFY))?.check()?;
+        super::x11_sticky(window)?;
+        conn.get_input_focus()?.reply()?;
+        while let Some(event) = conn.poll_for_event()? {
+            if let Event::ClientMessage(e) = event && e.window == window && e.type_ == desktop {
+                assert_eq!(e.data.as_data32(), [u32::MAX, 1, 0, 0, 0]);
+                return Ok(())
+            }
+        }
+        panic!("no _NET_WM_DESKTOP request for the mapped Island")
     }
 
     #[test]
