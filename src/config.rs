@@ -1167,12 +1167,6 @@ impl Store {
         Store(Arc::new(Mutex::new(Inner { cfg: cfg.normalized(), prefs: Prefs::memory() })))
     }
 
-    /// The settings as last saved, read back the way the next start reads them.
-    #[cfg(all(test, unix))]
-    pub fn saved(&self) -> Option<Config> {
-        self.0.lock().unwrap().prefs.get("settings")
-    }
-
     pub fn get(&self) -> Config {
         self.0.lock().unwrap().cfg.clone()
     }
