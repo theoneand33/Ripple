@@ -163,7 +163,6 @@ fn island_spec() -> AppSpec<Island> {
         on_key: Some(Island::key),
         scenes: &[
             ("quick", |s| { s.cfg.standby = true; s.mode = Mode::Quick }),
-            ("quick-no-bounce", |s| { s.cfg.bounce = false; s.cfg.standby = true; s.mode = Mode::Quick }),
             ("charging", |s| { s.cfg.standby = true; s.mode = Mode::Quick; (s.percent, s.charging) = (Some(80), true) }),
             ("volume", |s| { let tx = &mut rune::Tx::default(); s.set_levels(Some(40), None, tx); s.set_levels(Some(70), None, tx); }),
             ("brightness", |s| { let tx = &mut rune::Tx::default(); s.set_levels(None, Some(40), tx); s.set_levels(None, Some(85), tx); }),
