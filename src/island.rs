@@ -1492,7 +1492,7 @@ impl Island {
 
     /// While a reply is being typed, the alert waits its turn rather than take the draft away.
     pub fn show_reminder(&mut self, alert: crate::reminders::Alert, now: f64) {
-        if self.drafting() { return self.offer_script(alert.title, alert.code, alert.actions) }
+        if self.drafting() { return self.offer(Reminder { title: alert.title, link: alert.link, code: alert.code, actions: alert.actions, tab: alert.tab, ..Self::script(String::new()) }) }
         self.reminders.ended();
         self.put_up(alert, now)
     }
@@ -1668,21 +1668,21 @@ impl Island {
         let (title, code) = (notice.title(), notice.code());
         // An update (a download's progress, the next track) is news only when it brings a code.
         if title.is_empty() || (notice.update && code.is_none()) { return }
-        self.offer_script(title, code, notice.actions)
+        self.offer(Reminder { code, actions: notice.actions, ..Self::script(title) })
     }
 
     /// A script's or a plugin's alert, or Ripple's own news: it goes stale like a queued one.
     /// A code in its text gets a Copy button.
     pub fn script_alert(&mut self, title: String) {
         let code = crate::mirror::code(&title);
-        self.offer_script(title, code, None)
+        self.offer(Reminder { code, ..Self::script(title) })
     }
 
-    fn offer_script(&mut self, title: String, code: Option<String>, actions: Option<crate::mirror::Actions>) {
+    fn script(title: String) -> Reminder {
         // The count keeps two equal texts offered in one millisecond two alerts.
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.offer(Reminder { source: Source::Script, id: format!("{}-{n}", crate::date::now_ms()), title, link: None, code, actions })
+        Reminder { source: Source::Script, id: format!("{}-{n}", crate::date::now_ms()), title, link: None, code: None, actions: None, tab: None }
     }
 
     /// An alert shows on the compact Island, except over a playing teleprompter: a call turning
@@ -2931,7 +2931,7 @@ mod tests {
         s.script_alert("Deploy done".into());
         s.script_alert("Deploy done".into());
         // Offered at 1970: stale by the time it may show.
-        s.offer(Reminder { source: Source::Script, id: "0".into(), title: "Old news".into(), link: None, code: None, actions: None });
+        s.offer(Reminder { source: Source::Script, id: "0".into(), title: "Old news".into(), link: None, code: None, actions: None, tab: None });
         s.poll(1.0, &mut Tx::default());
         assert!(!s.reminding(), "quiet");
         s.cfg.quiet_hours = false;
@@ -3010,6 +3010,18 @@ mod tests {
         s.reply.insert("On my way");
         s.remind("Drink water".into(), 1.0);
         assert_eq!((s.reminder.as_str(), s.reply.text.as_str()), ("Ana", "On my way"));
+    }
+
+    #[test]
+    fn an_alert_that_waits_for_a_draft_keeps_its_tab() {
+        let mut s = island(Config { standby: false, mirror_notifications: true, ..Config::default() });
+        s.show_reminder(crate::reminders::Alert::new("Ana".into(), None).with_actions(Some(crate::mirror::Actions::reply_example())), 0.0);
+        s.reply.insert("On my way");
+        s.show_reminder(crate::reminders::Alert { tab: Some(Tab::Clipboard), ..crate::reminders::Alert::new("Copied only".into(), None) }, 1.0);
+        let mut tx = Tx::default();
+        s.poll(25.0, &mut tx);
+        s.poll(26.0, &mut tx);
+        assert_eq!((s.reminder.as_str(), s.tab), ("Copied only", Tab::Clipboard));
     }
 
     #[test]

@@ -41,6 +41,8 @@ pub struct Reminder {
     pub code: Option<String>,
     /// A mirrored notification's buttons.
     pub actions: Option<crate::mirror::Actions>,
+    /// The tab Large opens on, where its source names none.
+    pub tab: Option<Tab>,
 }
 
 /// The one alert that shows for a batch, and for how many seconds.
@@ -114,7 +116,7 @@ impl Reminders {
         // The newest code: one resent replaces the one before.
         let code = batch.iter().rev().find_map(|r| r.code.clone());
         let actions = match batch { [one] => one.actions.clone(), _ => None };
-        Some(Alert { tab: batch.iter().find_map(|r| r.source.tab()), fresh, ..Alert::new(title, link).with_code(code).with_actions(actions) })
+        Some(Alert { tab: batch.iter().find_map(|r| r.tab.or(r.source.tab())), fresh, ..Alert::new(title, link).with_code(code).with_actions(actions) })
     }
 
     /// The reminder on screen ended, or another took its place.
@@ -125,7 +127,7 @@ impl Reminders {
 mod tests {
     use super::*;
 
-    fn r(source: Source, title: &str) -> Reminder { Reminder { source, id: title.into(), title: title.into(), link: None, code: None, actions: None } }
+    fn r(source: Source, title: &str) -> Reminder { Reminder { source, id: title.into(), title: title.into(), link: None, code: None, actions: None, tab: None } }
 
     #[test]
     fn waiting_reminders_share_one_alert_worded_by_their_source() {
