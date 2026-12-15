@@ -17,6 +17,7 @@ mod date;
 mod desktop;
 mod discord;
 mod downloads;
+mod fps;
 mod games;
 mod gpu;
 mod hotkeys;
@@ -552,6 +553,13 @@ fn island_spec() -> AppSpec<Island> {
                 s.set_game(Some(games::Match { game: "Counter-Strike 2", target: games::Target::Window(window) }));
             }),
             ("match-league", |s| { s.set_game(Some(games::Match { game: "League of Legends", target: games::Target::League(Default::default()) })); }),
+            ("fps", |s| { s.cfg.fps_counter = true; s.set_fps(Some(fps::Rate { fps: 144, low: Some(97) })); }),
+            ("fps-starting", |s| { s.cfg.fps_counter = true; s.set_fps(Some(fps::Rate { fps: 60, low: None })); }),
+            ("fps-bubble", |s| {
+                s.cfg.fps_counter = true;
+                s.set_track(Some(system::Track { name: "Song".into(), artist: "Artist".into(), playing: true, ..Default::default() }), &mut rune::Tx::default());
+                s.set_fps(Some(fps::Rate { fps: 144, low: Some(97) }));
+            }),
             ("download", |s| { s.set_download(Some(downloads::Progress { fraction: Some(0.42), count: 1, done: false }), &mut rune::Tx::default()); }),
             ("download-done", |s| { let mut tx = rune::Tx::default(); s.set_download(Some(downloads::Progress { fraction: Some(0.9), count: 1, done: false }), &mut tx); s.set_download(Some(downloads::Progress { fraction: Some(1.0), count: 1, done: true }), &mut tx); }),
             ("calculator", |s| {
@@ -1022,6 +1030,11 @@ fn settings_spec() -> AppSpec<Settings> {
             ("appearance-no-bounce", |s| { s.page = Page::Appearance; s.cfg.bounce = false }),
             ("appearance-sun", |s| { s.page = Page::Appearance; s.cfg.auto_theme = true }),
             ("features", |s| s.page = Page::Features),
+            ("features-fps-refused", |s| {
+                s.page = Page::Features;
+                s.cfg.fps_counter = true;
+                s.fps_refused = Some(fps::WINDOWS_REFUSAL.into());
+            }),
             ("features-quiet", |s| { s.page = Page::Features; s.cfg.quiet_hours = true; s.cfg.quiet_fullscreen = true }),
             ("features-hide-apps", |s| {
                 let app = |name: &str, launch: &str| config::QuickApp { name: name.into(), launch: launch.into() };
