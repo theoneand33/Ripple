@@ -2530,7 +2530,7 @@ fn glance(s: &Island, fg: Color) -> El {
                     r.child(el().w(168.0).h(26.0).radius(cfg.radius(13.0)).fill(fg.alpha(0.12)).center().child(input))
                 } else { r };
                 let send = sized_alert_button(cfg, ["action-0", "action-1"][i], b.label.clone(), &b.label, ACTION_MAX_W);
-                r.child(send.on_press_tx(move |s: &mut Island, tx| s.act(i, tx)))
+                r.child(send.on_press(move |s: &mut Island, tx: &mut Tx| s.act(i, tx)))
             }),
         Some(Alert::Match) if let Some(game) = &s.game => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(Alert::Match)).font(style).color(color))
