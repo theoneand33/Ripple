@@ -11,7 +11,8 @@
 //!   app's object path). Address the original sender, never a name supplied in the payload.
 //! - mako and Plasma expose InvokeAction by notification id. Only the server sends ActionInvoked.
 //! - The notification portal can explicitly request text via im.reply-with-text on an
-//!   exported action. Only the portal can identify the app for this route. Never synthesize
+//!   exported action. The portal names the app id, which an unsandboxed caller can choose, so
+//!   reply only when the app that called the portal owns that id. Never synthesize
 //!   NotificationReplied or take ownership of the desktop's notification service.
 
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
@@ -206,6 +207,10 @@ const GTK: &str = "org.gtk.Notifications";
 #[cfg(target_os = "linux")]
 const PORTAL: &str = "org.freedesktop.impl.portal.Notification";
 
+/// The portal apps call; its sender is the app itself, where the backend's call comes from the portal.
+#[cfg(target_os = "linux")]
+const FRONTEND: &str = "org.freedesktop.portal.Notification";
+
 #[cfg(target_os = "linux")]
 const PATH: &str = "/org/freedesktop/Notifications";
 
@@ -240,6 +245,7 @@ fn monitor(conn: zbus::blocking::Connection, server: Option<&(String, Daemon)>) 
     let mut rules = vec![
         "type='method_call',interface='org.freedesktop.Notifications',member='Notify'",
         "type='method_call',interface='org.gtk.Notifications',member='AddNotification'",
+        "type='method_call',interface='org.freedesktop.portal.Notification',member='AddNotification'",
         "type='method_call',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.impl.portal.Notification',member='AddNotification'",
         "type='method_call',sender='org.freedesktop.portal.Desktop',interface='org.freedesktop.impl.portal.Notification',member='RemoveNotification'",
         "type='method_call',interface='org.gtk.Notifications',member='RemoveNotification'",
@@ -269,6 +275,9 @@ struct Stream {
     /// Portal notifications shown with a reply box: the backend forwards each to the server
     /// as well, and that copy must not show a second alert.
     forwarded: Vec<(std::time::Instant, String, String)>,
+    /// Apps' calls to the portal, oldest first: who sent each notification id. The portal
+    /// names the app id itself, which an unsandboxed caller can choose.
+    callers: Vec<(std::time::Instant, String, String)>,
 }
 
 #[cfg(target_os = "linux")]
@@ -281,7 +290,7 @@ impl Drop for Stream {
 #[cfg(target_os = "linux")]
 impl Stream {
     fn new(server: Option<(String, Daemon)>) -> Self {
-        Self { server, pending: Default::default(), live: Default::default(), forwarded: Vec::new() }
+        Self { server, pending: Default::default(), live: Default::default(), forwarded: Vec::new(), callers: Vec::new() }
     }
 
     fn retire(&mut self, key: &Key) {
@@ -333,6 +342,13 @@ impl Stream {
             }
         }
         match (header.interface()?.as_str(), header.member()?.as_str()) {
+            (FRONTEND, "AddNotification") => {
+                let (id, _) = msg.body().deserialize::<(String, HashMap<String, OwnedValue>)>().ok()?;
+                self.callers.retain(|(t, ..)| t.elapsed() < std::time::Duration::from_secs(5));
+                if self.callers.len() >= 64 { self.callers.remove(0); }
+                self.callers.push((std::time::Instant::now(), sender, id));
+                None
+            }
             (SERVER, "Notify") => {
                 let (app, replaces, _, summary, body, actions, ..) = msg.body().deserialize::<Notify>().ok()?;
                 if self.forwarded(&summary, &body) { return None }
@@ -365,7 +381,7 @@ impl Stream {
                 let text = |k: &str| fields.get(k).and_then(|v| v.downcast_ref::<&str>().ok()).unwrap_or_default().to_string();
                 let portal = interface == PORTAL;
                 if !portal && self.forwarded(&text("title"), &text("body")) { return None }
-                let key = if portal { Key::Portal(app.clone(), id) } else { Key::Gtk(sender.clone(), id) };
+                let key = if portal { Key::Portal(app.clone(), id.clone()) } else { Key::Gtk(sender.clone(), id.clone()) };
                 self.retire(&key);
                 let message = portal && text("category") == "im.received";
                 let mut buttons: Vec<_> = match fields.get("buttons").map(|v| plain(v)) {
@@ -380,7 +396,9 @@ impl Stream {
                     buttons.sort_by_key(|b| !b.reply);
                     // A single input must have exactly one recipient.
                     if buttons.get(1).is_some_and(|b| b.reply) { return None }
-                    if buttons.is_empty() { None } else { owner(&app) }
+                    // Reply only where the app id's owner is the app that called the portal.
+                    let caller = self.callers.iter().position(|(_, _, i)| *i == id).map(|i| self.callers.remove(i).1);
+                    if buttons.is_empty() { None } else { owner(&app).filter(|o| caller.as_ref() == Some(o)) }
                 } else { Some(sender) };
                 let actions = sender.and_then(|sender| Actions::new(Route::App { sender, app: app.clone() }, buttons));
                 self.replace(key, actions.as_ref());
@@ -575,9 +593,16 @@ mod tests {
             ]);
             let call = |name| zbus::Message::method_call("/org/freedesktop/portal/desktop", name).unwrap()
                 .interface(PORTAL).unwrap().sender(":1.4").unwrap();
-            let msg = call("AddNotification").build(&("org.example.Chat", "msg", fields)).unwrap();
+            let msg = call("AddNotification").build(&("org.example.Chat", "msg", fields.clone())).unwrap();
             let mut stream = Stream::new(None);
-            let n = stream.read_with(&msg, |name| (name == "org.example.Chat").then(|| ":1.2".into())).unwrap();
+            let sent = |caller| zbus::Message::method_call("/org/freedesktop/portal/desktop", "AddNotification").unwrap()
+                .interface(FRONTEND).unwrap().sender(caller).unwrap().build(&("msg", HashMap::<&str, Value>::new())).unwrap();
+            let owner = |name: &str| (name == "org.example.Chat").then(|| ":1.2".into());
+            let mut spoofed = Stream::new(None);
+            assert!(spoofed.read_with(&sent(":1.9"), owner).is_none());
+            assert_eq!(spoofed.read_with(&msg, owner).unwrap().actions, None, "another app naming Chat's id gets no reply route");
+            assert!(stream.read_with(&sent(":1.2"), owner).is_none());
+            let n = stream.read_with(&msg, owner).unwrap();
             assert_eq!(labels(&n), ["Send", "Read"]);
             let actions = n.actions.unwrap();
             assert!(act_over(&conn, &actions, 0, Some(" ")).is_err());
