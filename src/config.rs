@@ -610,6 +610,9 @@ pub struct Config {
     /// The user's own service for a VPN's exit IP and country; empty for ipinfo.io, which also
     /// stands in when this one fails (Settings says so).
     pub vpn_lookup: String,
+    /// The game in front's frames per second and 1% low as a live activity (Windows, Linux X11).
+    /// Off by default: on Windows it runs a trace session, which takes extra rights.
+    pub fps_counter: bool,
     /// Other apps' desktop notifications shown as alerts, a code in one with a Copy button (Linux).
     pub mirror_notifications: bool,
     /// 20-20-20: every 20 minutes, look 20 feet away for 20 seconds.
@@ -815,6 +818,7 @@ impl Default for Config {
             safe_zone: 16.0,
             battery_alerts: true,
             vpn_alerts: false,
+            fps_counter: false,
             vpn_lookup: String::new(),
             mirror_notifications: false,
             eye_breaks: false,

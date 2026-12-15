@@ -118,6 +118,8 @@ pub struct Settings {
     recorders: HashMap<Hotkey, ShortcutRecorderState>,
     /// The saved chords that could not be registered, at launch or on an import.
     refused: Vec<(Shortcut, ShortcutError)>,
+    /// Why the OS won't let the FPS counter read frames, until it is turned off.
+    pub fps_refused: Option<String>,
     /// The recorder last seen recording, and when.
     recording: Option<(Hotkey, Instant)>,
     /// A chord Ripple already uses, pressed into this recorder.
@@ -176,6 +178,7 @@ impl Settings {
             stocks_currency: edit(&cfg.stocks_currency),
             recorders: recorders(&cfg, &[]),
             refused: Vec::new(),
+            fps_refused: None,
             recording: None,
             clash: None,
             github_user: edit(&cfg.github_user),
@@ -1092,13 +1095,22 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
         }
         Page::Features => {
             sections.extend(profile_note(s, "Standby, hiding, closing and quiet hours are"));
-            sections.push(section(s, "features", "Alerts and standby", vec![
+            let mut features = vec![
                 toggle(s, k, "Low battery alerts", cfg.battery_alerts, |c| c.battery_alerts = !c.battery_alerts),
                 toggle(s, k, "Call and meeting controls", cfg.call_controls, |c| c.call_controls = !c.call_controls),
                 toggle(s, k, "VPN alerts", cfg.vpn_alerts, |c| c.vpn_alerts = !c.vpn_alerts),
                 stacked(s, "VPN lookup URL (ipinfo.io when empty or down)", TextInput::new(&s.vpn_lookup).width(None).label("VPN lookup URL").placeholder("https://ipinfo.io/json")
                     .binds(|s| &mut s.vpn_lookup, |c, v| c.vpn_lookup = v.into()).build(k)),
                 toggle(s, k, if cfg!(target_os = "linux") { "Mirror notifications" } else { "Mirror notifications (Linux only)" }, cfg.mirror_notifications, |c| c.mirror_notifications = !c.mirror_notifications),
+            ];
+            #[cfg(any(windows, target_os = "linux"))]
+            {
+                features.push(toggle(s, k, "FPS counter in games and full screen apps", cfg.fps_counter, |c| c.fps_counter = !c.fps_counter));
+                if let Some(why) = s.fps_refused.as_ref().filter(|_| cfg.fps_counter) {
+                    features.push(text(why).key("fps-refused").font(cfg.font(12.0, 500.0)).color(crate::tabs::accent::low()).wrap());
+                }
+            }
+            features.extend([
                 toggle(s, k, "Standby mode", cfg.standby, |c| c.standby = !c.standby),
                 toggle(s, k, "Large standby mode", cfg.large_standby, |c| c.large_standby = !c.large_standby),
                 setting(s, "When an app is full screen", pick(s, k, layer, "fullscreen", "When an app is full screen",
@@ -1108,7 +1120,8 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                 col().key("safe-zone-row").w_full().gap(8.0).py(6.0)
                     .child(text(format!("Safe zone around the Island ({:.0}pt)", cfg.safe_zone)).font(cfg.font(14.0, 500.0)).color(fg.alpha(0.85)))
                     .child(slider(s, "safe-zone", "Safe zone around the Island", (0.0, 60.0, 4.0), |c| c.safe_zone, |c, v| c.safe_zone = v)),
-            ]));
+            ]);
+            sections.push(section(s, "features", "Alerts and standby", features));
             let hour = |h: u32| crate::date::hour_label(h, cfg.hour12);
             let mut hide = add_app(s, k, "add-hide-app", "Hide for app", "Add app, like Spotify", &s.hide_app, |s| &mut s.hide_app, Settings::add_hide_app);
             for (i, app) in cfg.hide_apps.iter().enumerate() {

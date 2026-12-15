@@ -148,13 +148,15 @@ pub enum Bubble {
     Plugin(usize),
     /// A VPN is up: its exit country and IP.
     Vpn,
+    /// The game in front's frame rate (`fps::watch`).
+    Fps,
     CapsLock,
 }
 
 impl Bubble {
     /// The tab a press opens, when the activity has one.
     fn tab(self, s: &Island) -> Option<Tab> {
-        match self { Bubble::Phone => Some(Tab::Shelf), Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(tabs::call_tab(s)), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::CapsLock => None }
+        match self { Bubble::Phone => Some(Tab::Shelf), Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(tabs::call_tab(s)), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::Fps | Bubble::CapsLock => None }
     }
 }
 
@@ -387,6 +389,12 @@ pub struct Island {
     pub game: Option<crate::games::Match>,
     /// The match the user just answered, ignored until the game stops reporting it.
     answered: Option<crate::games::Match>,
+    /// The game in front's frame rate while the FPS counter is on (`fps::watch`).
+    pub fps: Option<crate::fps::Rate>,
+    /// Wakes the FPS counter when a setting changes; it sleeps while off.
+    fps_kick: Option<crate::fps::Wake>,
+    /// Stops the FPS counter as Ripple quits.
+    fps_quit: crate::fps::Quit,
     /// The focused app is full screen.
     fullscreen: bool,
     /// The focused app is one of `cfg.hide_apps`.
@@ -502,7 +510,7 @@ pub struct Island {
 }
 
 /// Whether a setting needs to know which app is in front.
-fn needs_front(cfg: &Config) -> bool { cfg.screen_time || !cfg.hide_apps.is_empty() }
+fn needs_front(cfg: &Config) -> bool { cfg.screen_time || !cfg.hide_apps.is_empty() || (cfg!(any(windows, target_os = "linux")) && cfg.fps_counter) }
 
 /// The first of `tabs` whose name, or one of its words, starts with `typed` (lower case).
 fn tab_named(tabs: &[Tab], typed: &str) -> Option<Tab> {
@@ -617,6 +625,9 @@ impl Island {
             calls: tabs::Calls::default(),
             screen_time: tabs::ScreenTime::new(store.dir().as_deref()),
             front_kick: None,
+            fps: None,
+            fps_kick: None,
+            fps_quit: crate::fps::Quit::default(),
             controls: tabs::Controls::default(),
             colors: tabs::Colors::default(),
             screen_text: tabs::ScreenText::default(),
@@ -716,6 +727,8 @@ impl Island {
         self.store.flush();
         if self.cfg.screen_time { self.screen_time.log.finish() }
         self.reserved = Reserved::default();
+        // A Windows trace session outlives Ripple unless it is stopped.
+        self.fps_quit.now();
     }
 
     // --- What it shows ---
@@ -750,6 +763,8 @@ impl Island {
         // Plugins tick only while their tab is visible (not hidden), so their activities show only then.
         let plugins = if self.visible_tabs().contains(&Tab::Plugins) { self.plugins.list.len() } else { 0 };
         phone.into_iter().chain([
+            // First: in a game, its frame rate is what the user turned this on to watch.
+            (self.shows_fps(), Bubble::Fps),
             (self.pomodoro.active(), Bubble::Pomodoro),
             (self.download.is_some(), Bubble::Download),
             (tabs::call_live(self).is_some(), Bubble::Call),
@@ -759,6 +774,12 @@ impl Island {
             .chain((0..plugins).map(|i| (tabs::plugin_live(self, i).is_some(), Bubble::Plugin(i))))
             .chain([(self.cfg.vpn_alerts && self.vpn.is_some(), Bubble::Vpn), (self.caps_lock, Bubble::CapsLock)])
             .filter_map(|(on, kind)| on.then_some(kind))).collect()
+    }
+
+    /// The FPS counter shows while a game reports frames, unless the focused app's rule hides the
+    /// Island (it would bring a hidden Island out over the game) or it's quiet, as downloads are.
+    fn shows_fps(&self) -> bool {
+        self.cfg.fps_counter && self.fps.is_some() && self.app_rule() != FullscreenRule::Hidden && !self.quiet()
     }
 
     /// The label of the live activity the glance shows beside the time; Caps Lock shows as an alert instead.
@@ -772,6 +793,7 @@ impl Island {
             Bubble::Offline => Some("Offline".into()),
             Bubble::Plugin(i) => tabs::plugin_live(self, *i).map(|l| l.label),
             Bubble::Vpn => self.vpn.as_ref().map(crate::vpn::Exit::label),
+            Bubble::Fps => self.fps.map(|r| r.label()),
             Bubble::CapsLock => None,
         }
     }
@@ -1416,6 +1438,12 @@ impl Island {
         if old.location != self.cfg.location { self.location_changed() } else if old.weather_unit != self.cfg.weather_unit { self.refresh_weather() }
         if old.bg_image != self.cfg.bg_image { self.load_background() }
         if old.hour12 != self.cfg.hour12 { self.set_clock() }
+        if old.fps_counter != self.cfg.fps_counter {
+            if !self.cfg.fps_counter { self.fps = None }
+            // Turned off and on, it tries again: a refusal shown before may no longer hold.
+            if let Some(settings) = &self.settings_app { settings.update(|s, _| s.fps_refused = None) }
+            if let Some(kick) = &self.fps_kick { kick.set(self.cfg.fps_counter) }
+        }
         if old.hide_from_capture != self.cfg.hide_from_capture && let Some(w) = self.passthrough.window() { platform::hide_from_capture(w, self.cfg.hide_from_capture) }
         if !old.lyrics && self.cfg.lyrics { self.fetch_lyrics() }
         if old.auto_launch != self.cfg.auto_launch {
@@ -1821,6 +1849,12 @@ impl Island {
         true
     }
 
+    /// The FPS counter's reading: None when no game is in front, or it stopped presenting.
+    pub fn set_fps(&mut self, rate: Option<crate::fps::Rate>) -> bool {
+        let rate = rate.filter(|_| self.cfg.fps_counter);
+        rate != self.fps && { self.fps = rate; true }
+    }
+
     /// The match alert's button: brings the game forward, or accepts League's match.
     fn answer_match(&mut self) {
         let Some(game) = self.game.take() else { return };
@@ -2137,17 +2171,23 @@ impl Island {
         let store = self.store.clone();
         // No rule and no break reminders, no query: the default pays nothing.
         every(1000, move || { let f = { let c = store.get(); (c.fullscreen != FullscreenRule::NoChange || c.eye_breaks || c.hourly_breaks || c.quiet_fullscreen) && platform::fullscreen() }; h.update_if(move |s, _| s.set_fullscreen(f)); });
+        let (fps, fps_changes) = crate::fps::Wake::new(self.cfg.fps_counter);
+        self.fps_kick = Some(fps.clone());
+        let focus = fps.clone();
         let (h, store) = (me.clone(), self.store.clone());
         let (kick, kicked) = std::sync::mpsc::channel();
         self.front_kick = Some(kick);
-        // One watcher of the app in front for Hide for apps and Screen Time, asleep while both are off.
+        // One foreground watcher for Hide for apps, Screen Time and FPS, asleep while all are off.
         std::thread::spawn(move || {
             use std::sync::mpsc::RecvTimeoutError::Disconnected;
             let mut presence = crate::presence::Watch::default();
             loop {
                 let cfg = store.get();
                 if !needs_front(&cfg) { if kicked.recv().is_err() { return } else { continue } }
-                let front = platform::front();
+                focus.changed();
+                // FPS resolves its own presentation target: XWayland can work even when
+                // this desktop cannot name the native Wayland app in front.
+                let front = if cfg.screen_time || !cfg.hide_apps.is_empty() { platform::front() } else { Ok(None) };
                 let on = matches!(&front, Ok(Some(f)) if cfg.hide_apps.iter().any(|a| a.owns(&f.names)));
                 let reading = cfg.screen_time.then(|| crate::screentime::Reading::now(front.map(|f| f.map(|f| f.program)).and_then(|f| Ok((f, presence.read()?)))));
                 h.update_if(move |s, tx| {
@@ -2180,6 +2220,11 @@ impl Island {
         });
         let h = me.clone();
         std::thread::spawn(move || crate::games::watch(|g| h.update_if(move |s, tx| s.report(tx, |s, _| s.set_game(g)))));
+        let (h, quit) = (me.clone(), self.fps_quit.clone());
+        let refused = me.clone();
+        std::thread::spawn(move || crate::fps::watch(fps, fps_changes, quit,
+            |r| h.update_if(move |s, tx| s.report(tx, |s, _| s.set_fps(r))),
+            |why| refused.update(move |s, _| if let Some(settings) = &s.settings_app { settings.update(move |s, _| s.fps_refused = Some(why)) })));
         self.discord_watch();
         let h = me.clone();
         every(5000, move || { let o = system::online(); h.update_if(move |s, tx| s.report(tx, |s, _| s.set_online(o))); });
@@ -2462,6 +2507,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Offline => ("bubble-offline".into(), icon(&icons::WIFI_OFF, h * 0.45).color(accent::red())),
         Bubble::Plugin(i) => (format!("bubble-plugin-{i}"), tabs::plugin_live(s, i).map_or_else(el, |l| l.bubble(h))),
         Bubble::Vpn => ("bubble-vpn".into(), s.vpn.as_ref().map_or_else(el, |exit| vpn_bubble(cfg, exit, h))),
+        Bubble::Fps => ("bubble-fps".into(), s.fps.map_or_else(el, |r| text(r.fps.to_string()).font(cfg.font(h * 0.36, 700.0).features("'tnum' 1")).color(fg).a11y_hidden())),
         Bubble::CapsLock => ("bubble-caps-lock".into(), el().role("img").label("Caps Lock").child(icon(Alert::CapsLock.icon(), h * 0.45).color(fg).a11y_hidden())),
     };
     let enter = Transition::blur_replace();
@@ -2474,6 +2520,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Offline => "Offline: open Controls".into(),
         Bubble::Plugin(i) => format!("{}: open its plugin", s.plugins.list.get(i).map_or("Plugin", |p| p.name.as_str())),
         Bubble::Vpn => s.vpn.as_ref().map_or_else(|| "VPN".into(), |e| format!("VPN, {}: open Ripple", vpn_spoken(e))),
+        Bubble::Fps => s.fps.map_or_else(|| "Frame rate".into(), |r| format!("{}: open Ripple", r.spoken())),
         Bubble::CapsLock => "Caps Lock is on: open Ripple".into(),
     });
     glass(cfg, bubble, cfg.bg()).hit().absolute(x, y).size(w, h).center().radius(cfg.radius(h / 2.0))
@@ -2601,6 +2648,9 @@ fn glance(s: &Island, fg: Color) -> El {
             Bubble::Vpn => s.vpn.as_ref().map_or_else(el, |exit| row().key("vpn").role("img").label(format!("VPN, {}", vpn_spoken(exit))).gap(6.0).center_y()
                 .child(icon(&icons::SHIELD, 14.0).color(accent::green()).a11y_hidden())
                 .child(text(exit.label()).font(style.features("'tnum' 1")).color(fg).a11y_hidden())),
+            Bubble::Fps => s.fps.map_or_else(el, |r| row().key("fps").role("img").label(r.spoken()).gap(6.0).center_y()
+                .child(icon(&icons::GAUGE, 14.0).color(fg).a11y_hidden())
+                .child(text(r.label()).font(style.features("'tnum' 1")).color(fg).a11y_hidden())),
             Bubble::CapsLock => el(),
         },
         None if cfg.standby && s.percent.is_some() => battery(),
@@ -3976,6 +4026,45 @@ mod tests {
         // A hidden Plugins tab stops their ticks, so their activities go with it.
         s.cfg.hidden_tabs.push(Tab::Plugins);
         assert!(s.activities().is_empty());
+    }
+
+    #[test]
+    fn fps_alone_keeps_foreground_monitoring_awake_on_supported_platforms() {
+        let mut cfg = Config::default();
+        cfg.screen_time = false;
+        cfg.hide_apps.clear();
+        assert!(!needs_front(&cfg));
+        cfg.fps_counter = true;
+        assert_eq!(needs_front(&cfg), cfg!(any(windows, target_os = "linux")));
+        cfg.fps_counter = false;
+        assert!(!needs_front(&cfg));
+    }
+
+    #[test]
+    fn the_fps_counter_shows_the_games_rate_within_the_full_screen_rules() {
+        use crate::fps::Rate;
+        let rate = Some(Rate { fps: 144, low: Some(97) });
+        assert!(!Config::default().fps_counter, "off until the user turns it on");
+        let mut s = island(Config::default());
+        assert!(!s.set_fps(rate), "off: a stray reading shows nothing");
+        s.cfg.fps_counter = true;
+        assert!(s.set_fps(rate) && !s.set_fps(rate));
+        assert_eq!(s.live().as_deref(), Some("144 fps · 1% 97"));
+        // Beside a track it takes a bubble.
+        s.set_track(Some(Track { name: "Song".into(), playing: true, ..Default::default() }), &mut Tx::default());
+        assert_eq!(s.bubbles().iter().map(|b| b.0).collect::<Vec<_>>(), [Bubble::Fps]);
+        // A full screen game the Island hides for stays clear of it.
+        s.cfg.fullscreen = FullscreenRule::Hidden;
+        s.set_fullscreen(true);
+        assert!(s.activities().is_empty());
+        s.cfg.fullscreen = FullscreenRule::NoChange;
+        assert_eq!(s.activities(), [Bubble::Fps]);
+        // Quiet hours hold it back, as they do downloads.
+        s.cfg.quiet_hours = true;
+        (s.cfg.quiet_from, s.cfg.quiet_to) = (0, 24);
+        assert!(s.activities().is_empty());
+        s.cfg.quiet_hours = false;
+        assert!(s.set_fps(None) && s.activities().is_empty(), "the game stopped presenting");
     }
 
     #[test]
