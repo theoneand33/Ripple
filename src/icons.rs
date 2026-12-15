@@ -22,6 +22,7 @@ icons! {
     lucide {
         ACTIVITY = Activity,
         CPU = Cpu,
+        GPU = Gpu,
         MEMORY = MemoryStick,
         HARD_DRIVE = HardDrive,
         GLOBE = Globe,

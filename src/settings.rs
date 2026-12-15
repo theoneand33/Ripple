@@ -960,6 +960,8 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                     .build(k, layer)));
             }
             for which in [Hotkey::Large, Hotkey::Screenshot] { general.push(setting(s, &which.name(cfg), recorder(s, k, which))) }
+            general.push(setting(s, &format!("Hardware refresh ({:.1} s)", cfg.hardware_refresh),
+                slider(s, "hardware-refresh", "Hardware refresh in seconds", (0.5, 5.0, 0.5), |c| c.hardware_refresh, |c, v| c.hardware_refresh = v)));
             general.push(toggle(s, k, "Check for updates daily", cfg.update_check, |c| c.update_check = !c.update_check));
             sections.push(section(s, "general", "System", general));
             sections.push(profiles(s, k));
