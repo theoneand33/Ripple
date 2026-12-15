@@ -49,7 +49,7 @@ kept! {
     island_scale, compact_opacity, large_opacity, position_mode, island_x, island_y,
     notch_mode, notch_auto_size, notch_mini, overlap_panels, reserve_space, hide_inactive, hide_from_capture,
     // When it rests, opens and hides.
-    standby, large_standby, show_info_idle, close_on_leave, safe_zone, fullscreen, hide_apps,
+    hardware_refresh, standby, large_standby, show_info_idle, close_on_leave, safe_zone, fullscreen, hide_apps,
     // Quiet hours.
     quiet_hours, quiet_from, quiet_to, quiet_fullscreen,
 }
