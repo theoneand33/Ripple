@@ -1640,6 +1640,16 @@ impl Island {
         if self.reminding() { self.script_alert(title) } else { self.remind(title, tx.clock()) }
     }
 
+    /// The alert or its notification ended mid-draft: the text goes to the clipboard, as a failed send's does.
+    fn keep_draft(&mut self, why: crate::mirror::Unsent, tx: &mut Tx) {
+        let draft = std::mem::take(&mut self.reply.text);
+        self.reply = Default::default();
+        if draft.trim().is_empty() { return }
+        // The draft's own alert: the note takes its place now rather than queue behind it.
+        self.timed.retain(|t| t.0 != Alert::Reminder);
+        self.unsent(why, Some(draft), tx)
+    }
+
     /// Once a second: the alerts `ripple notify` queued, to show like any reminder.
     fn notifications(&mut self) {
         let Some(dir) = self.store.dir() else { return };
@@ -1964,7 +1974,7 @@ impl Island {
             changed |= tabs::each_second(self, now);
             if self.reminder_actions.as_ref().is_some_and(|a| !a.current() || !self.cfg.mirror_notifications) {
                 self.reminder_actions = None;
-                self.reply = Default::default();
+                self.keep_draft(crate::mirror::Unsent::Gone, tx);
                 changed = true;
             }
             self.notifications();
@@ -1993,7 +2003,7 @@ impl Island {
                 // Leaves Large alone, as `set_levels` did.
                 Alert::Volume | Alert::Brightness => self.mode != Mode::Large,
                 Alert::Camera | Alert::Microphone => { self.next_capture(tx); !self.capturing() }
-                Alert::Reminder => { self.reply = Default::default(); (self.reminder_link, self.reminder_code, self.reminder_actions) = (None, None, None); true }
+                Alert::Reminder => { self.keep_draft(crate::mirror::Unsent::Unreachable, tx); (self.reminder_link, self.reminder_code, self.reminder_actions) = (None, None, None); true }
                 _ => true,
             };
         }
@@ -2970,6 +2980,21 @@ mod tests {
         s.poll(25.0, &mut tx);
         assert!(s.reply.text.is_empty());
         assert!(!s.has_button());
+        s.poll(26.0, &mut tx);
+        assert_eq!(s.reminder, "Not sent: reply copied", "an unsent draft outlives the alert");
+    }
+
+    #[test]
+    fn a_draft_outlives_its_notification_closing_on_the_clipboard() {
+        let mut s = island(Config { standby: false, mirror_notifications: true, ..Config::default() });
+        let actions = crate::mirror::Actions::reply_example();
+        s.show_reminder(crate::reminders::Alert::new("Ana".into(), None).with_actions(Some(actions.clone())), 0.0);
+        s.reply.insert("On my way");
+        actions.close();
+        let mut tx = Tx::default();
+        s.poll(1.0, &mut tx);
+        assert!(!s.has_button());
+        assert_eq!(s.reminder, "Already dismissed: reply copied");
     }
 
     #[test]

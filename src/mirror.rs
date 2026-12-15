@@ -90,6 +90,9 @@ impl Actions {
 
     pub fn current(&self) -> bool { self.current.0.load(Ordering::Acquire) }
 
+    #[cfg(test)]
+    pub fn close(&self) { self.current.0.store(false, Ordering::Release) }
+
     pub fn reply_example() -> Actions {
         let mut a = Self::for_app("org.example.Chat", &[("Send", "app.reply"), ("Mark read", "app.read")]).unwrap();
         a.buttons[0].reply = true;
