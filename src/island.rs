@@ -806,6 +806,9 @@ impl Island {
     /// A reminder shows: other alerts of its kind wait their turn.
     fn reminding(&self) -> bool { self.shown_until(Alert::Reminder).is_some() }
 
+    /// A reply is being typed into the alert showing: other alerts wait for it.
+    fn drafting(&self) -> bool { self.reminding() && !self.reply.text.is_empty() }
+
     /// Live activities the compact Island has no room for, each in a circle of its own beside it:
     /// away from the display edge the Island hugs, or taking turns right then left when centred.
     pub fn bubbles(&self) -> Vec<(Bubble, [f32; 4])> {
@@ -1487,7 +1490,9 @@ impl Island {
     /// Shows `title` now, in place of any reminder showing.
     pub fn remind(&mut self, title: String, now: f64) { self.show_reminder(crate::reminders::Alert::new(title, None), now) }
 
+    /// While a reply is being typed, the alert waits its turn rather than take the draft away.
     pub fn show_reminder(&mut self, alert: crate::reminders::Alert, now: f64) {
+        if self.drafting() { return self.offer_script(alert.title, alert.code, alert.actions) }
         self.reminders.ended();
         self.put_up(alert, now)
     }
@@ -1510,7 +1515,7 @@ impl Island {
     /// Once a second: what waits shows as one alert, unless reminders are held or one from
     /// elsewhere shows.
     fn deliver(&mut self, now: f64) {
-        if self.holds_reminders() || (self.reminding() && !self.reply.text.is_empty()) { return }
+        if self.holds_reminders() || self.drafting() { return }
         let mut reminders = std::mem::take(&mut self.reminders);
         reminders.retain(|r| self.stands(r));
         // One that ends this tick no longer shows: the poll after this second sweeps it.
@@ -1624,13 +1629,14 @@ impl Island {
         let Some(button) = self.shown_actions().get(i) else { return };
         if button.reply && self.reply.text.trim().is_empty() { return }
         let response = button.reply.then(|| std::mem::take(&mut self.reply.text));
-        self.reply = Default::default();
         let Some(actions) = self.reminder_actions.take() else { return };
         if let Some(me) = self.me.clone() {
             std::thread::spawn(move || if let Err(why) = crate::mirror::act(&actions, i, response.as_deref()) { me.update(move |s, tx| s.unsent(why, response, tx)) });
         }
         self.reminders.ended();
         self.show_alert(Alert::Reminder, tx.clock(), &[]);
+        // Another button, such as Mark read, sends no reply: a typed one goes to the clipboard.
+        self.keep_draft(crate::mirror::Unsent::Unreachable, tx);
     }
 
     /// A press that didn't reach the app. A typed reply goes to the clipboard rather than be lost.
@@ -2975,13 +2981,35 @@ mod tests {
         assert!(s.has_button());
         s.reply.insert("draft");
         s.show_reminder(message(), 1.0);
-        assert!(s.reply.text.is_empty());
-        s.reply.insert("draft");
+        assert_eq!(s.reply.text, "draft", "another alert waits for the draft");
         s.poll(25.0, &mut tx);
         assert!(s.reply.text.is_empty());
         assert!(!s.has_button());
-        s.poll(26.0, &mut tx);
         assert_eq!(s.reminder, "Not sent: reply copied", "an unsent draft outlives the alert");
+        s.poll(26.0, &mut tx);
+        assert_eq!(s.reminder, "Ana", "then the alert that waited");
+    }
+
+    #[test]
+    fn another_button_keeps_the_typed_reply_on_the_clipboard() {
+        let mut s = island(Config { standby: false, mirror_notifications: true, ..Config::default() });
+        let actions = crate::mirror::Actions::for_app("org.example.Chat", &[("Reply", "app.reply"), ("Mark read", "app.mark-read")]);
+        s.show_reminder(crate::reminders::Alert::new("Ana".into(), None).with_actions(actions), 0.0);
+        s.reply.insert("On my way");
+        let mut tx = Tx::default();
+        let read = s.shown_actions().iter().position(|b| !b.reply).unwrap();
+        s.act(read, &mut tx);
+        assert!(s.reply.text.is_empty());
+        assert_eq!(s.reminder, "Not sent: reply copied");
+    }
+
+    #[test]
+    fn an_alert_waits_while_a_reply_is_typed() {
+        let mut s = island(Config { standby: false, mirror_notifications: true, ..Config::default() });
+        s.show_reminder(crate::reminders::Alert::new("Ana".into(), None).with_actions(Some(crate::mirror::Actions::reply_example())), 0.0);
+        s.reply.insert("On my way");
+        s.remind("Drink water".into(), 1.0);
+        assert_eq!((s.reminder.as_str(), s.reply.text.as_str()), ("Ana", "On my way"));
     }
 
     #[test]
