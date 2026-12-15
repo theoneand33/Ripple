@@ -46,8 +46,13 @@ const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Trimmed stdout, or None when the program is missing, failed or ran past `TIMEOUT`.
 pub(crate) fn output(program: &str, args: &[&str]) -> Option<String> {
+    command_output(command(program).args(args), TIMEOUT)
+}
+
+/// Trimmed stdout with a caller-supplied deadline, including reading the stdout pipe.
+pub(crate) fn command_output(cmd: &mut Command, timeout: std::time::Duration) -> Option<String> {
     use std::io::Read;
-    let mut child = command(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     // Read stdout on its own thread: a full pipe would otherwise block the child forever.
     let mut stdout = child.stdout.take()?;
     let (tx, rx) = std::sync::mpsc::channel();
@@ -56,12 +61,12 @@ pub(crate) fn output(program: &str, args: &[&str]) -> Option<String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < TIMEOUT => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Ok(None) if started.elapsed() < timeout => std::thread::sleep(std::time::Duration::from_millis(20)),
             _ => { let _ = child.kill(); let _ = child.wait(); return None }
         }
     };
     // A process the child left behind can hold stdout open long after it exits: wait only until the same deadline.
-    let out = rx.recv_timeout(TIMEOUT.saturating_sub(started.elapsed())).ok()?;
+    let out = rx.recv_timeout(timeout.saturating_sub(started.elapsed())).ok()?;
     status.success().then(|| String::from_utf8_lossy(&out).trim().to_string())
 }
 
@@ -1550,9 +1555,11 @@ pub struct Stats {
     pub down: u64,
     pub up: u64,
     /// The apps using the most CPU (percent of all cores) and memory (bytes), processes of the
-    /// same name added up; empty unless sampled with `processes`.
+    /// same name added up.
     pub top_cpu: Vec<(String, f32)>,
     pub top_mem: Vec<(String, u64)>,
+    /// Each graphics card that can be read.
+    pub gpus: Vec<crate::gpu::Gpu>,
 }
 
 /// The `n` largest of each name's summed values.
@@ -1654,6 +1661,7 @@ pub struct Monitor {
     sys: sysinfo::System,
     disks: sysinfo::Disks,
     nets: sysinfo::Networks,
+    gpus: crate::gpu::Reader,
     at: std::time::Instant,
 }
 
@@ -1661,11 +1669,18 @@ impl Monitor {
     pub fn new() -> Monitor {
         let mut sys = sysinfo::System::new();
         sys.refresh_cpu_usage();
-        Monitor { sys, disks: sysinfo::Disks::new_with_refreshed_list(), nets: sysinfo::Networks::new_with_refreshed_list(), at: std::time::Instant::now() }
+        sys.refresh_processes_specifics(sysinfo::ProcessesToUpdate::All, true, sysinfo::ProcessRefreshKind::nothing().with_cpu().with_memory());
+        Monitor { sys, disks: sysinfo::Disks::new_with_refreshed_list(), nets: sysinfo::Networks::new_with_refreshed_list(), gpus: crate::gpu::Reader::new(), at: std::time::Instant::now() }
     }
 
-    /// `processes` reads every process too, which costs more than the totals.
-    pub fn sample(&mut self, processes: bool) -> Stats {
+    /// How much longer the rate baseline needs before a sample can be read.
+    pub fn ready_in(&self) -> std::time::Duration {
+        sysinfo::MINIMUM_CPU_UPDATE_INTERVAL.saturating_sub(self.at.elapsed())
+    }
+
+    /// Rate measurements need a baseline at least one CPU update interval old.
+    pub fn sample(&mut self) -> Option<Stats> {
+        if !self.ready_in().is_zero() { return None }
         self.sys.refresh_cpu_usage();
         self.sys.refresh_memory();
         // Re-list, so a mounted or unmounted disk is noticed.
@@ -1688,17 +1703,14 @@ impl Monitor {
             (d, u, 1..) => (d, u),
             _ => nets.iter().filter(|(name, _)| !(*name == "lo" || *name == "lo0" || name.contains("Loopback"))).fold((0, 0), |(d, u), (_, n)| (d.max(n.received()), u.max(n.transmitted()))),
         };
-        let (mut top_cpu, mut top_mem) = (Vec::new(), Vec::new());
-        if processes {
-            use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
-            self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cpu().with_memory());
-            let cores = self.sys.cpus().len().max(1) as f32;
-            let name = |p: &sysinfo::Process| { let n = p.name().to_string_lossy(); n.strip_suffix(".exe").unwrap_or(&n).to_string() };
-            let procs = self.sys.processes().values();
-            top_cpu = top(procs.clone().map(|p| (name(p), p.cpu_usage() / cores)), 3);
-            top_mem = top(procs.map(|p| (name(p), p.memory())), 3);
-        }
-        Stats {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate};
+        self.sys.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing().with_cpu().with_memory());
+        let cores = self.sys.cpus().len().max(1) as f32;
+        let name = |p: &sysinfo::Process| { let n = p.name().to_string_lossy(); n.strip_suffix(".exe").unwrap_or(&n).to_string() };
+        let procs = self.sys.processes().values();
+        let top_cpu = top(procs.clone().map(|p| (name(p), p.cpu_usage() / cores)), 3);
+        let top_mem = top(procs.map(|p| (name(p), p.memory())), 3);
+        Some(Stats {
             cpu: self.sys.global_cpu_usage(),
             mem_used: self.sys.used_memory(),
             mem_total: self.sys.total_memory(),
@@ -1708,7 +1720,8 @@ impl Monitor {
             up: (up as f64 / secs) as u64,
             top_cpu,
             top_mem,
-        }
+            gpus: self.gpus.read(),
+        })
     }
 }
 
@@ -2146,6 +2159,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hardware_rates_wait_for_a_cpu_baseline() {
+        let mut monitor = Monitor::new();
+        // Fix the baseline's age so scheduling delays cannot change which path is tested.
+        monitor.at = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        assert_eq!(monitor.ready_in(), sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+        assert!(monitor.sample().is_none());
+        monitor.at = std::time::Instant::now() - sysinfo::MINIMUM_CPU_UPDATE_INTERVAL;
+        assert!(monitor.ready_in().is_zero());
+        assert!(monitor.sample().is_some());
+    }
+
+    #[test]
     fn float_peak_is_the_loudest_sample_within_full_scale() {
         assert_eq!(float_peak(&[]), 0.0);
         assert_eq!(float_peak(&[0.1, -0.5, 0.25]), 0.5);
@@ -2335,6 +2360,15 @@ mod tests {
         assert_eq!(output("sh", &["-c", "echo hi"]).as_deref(), Some("hi"));
         assert_eq!(output("sh", &["-c", "exit 3"]), None);
         assert_eq!(output("ripple-no-such-program", &[]), None);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_slow_tool_is_killed_at_the_callers_deadline() {
+        let started = std::time::Instant::now();
+        // exec keeps the sleeper in the child process, so timing out kills it too.
+        assert_eq!(command_output(command("sh").args(["-c", "exec sleep 30"]), std::time::Duration::from_millis(100)), None);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "the caller's deadline must replace the default 30 seconds");
     }
 
     /// Asks this machine's media player, battery, Bluetooth, camera and microphone, as the
