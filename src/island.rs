@@ -71,12 +71,13 @@ pub enum Alert {
     Vpn,
     /// A VPN dropped.
     VpnOff,
-    /// The OS's own tool saved a screenshot; a click opens it.
-    Screenshot,
     /// A task fell due, an event starts, or a script's or agent's alert.
     Reminder,
     Camera,
     Microphone,
+    /// The OS's own tool saved a screenshot; a click opens it. Below
+    /// the alerts above: it must not hide a camera, a microphone, or a reminder's button.
+    Screenshot,
     CapsLock,
 }
 
@@ -3838,6 +3839,15 @@ mod tests {
             assert!(rt.state.screenshots.shown.is_none());
             assert_eq!((rt.state.alert(), rt.state.mode), (None, rt.state.rest()));
         }
+    }
+
+    #[test]
+    fn a_screenshot_waits_behind_a_camera_alert() {
+        let mut s = island(Config { screenshot_alerts: true, ..Config::default() });
+        let mut tx = Tx::default();
+        s.show_alert(Alert::Camera, 3.0, &[]);
+        assert!(s.screenshot_saved("Screenshot.png".into(), std::time::SystemTime::now(), None, &mut tx));
+        assert_eq!(s.alert(), Some(Alert::Camera));
     }
 
     #[test]
