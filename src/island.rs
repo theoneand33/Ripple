@@ -445,6 +445,8 @@ pub struct Island {
     pub stremflix: tabs::Stremflix,
     /// The System tab's figures; None until the first sample.
     pub stats: Option<system::Stats>,
+    hardware: Option<Sender<Option<std::time::Duration>>>,
+    hardware_interval: std::cell::Cell<Option<std::time::Duration>>,
     pub limits: tabs::Limits,
     pub stocks: tabs::Stocks,
     pub contributions: tabs::Contributions,
@@ -607,6 +609,8 @@ impl Island {
             nextcloud: Default::default(),
             stremflix: tabs::Stremflix::default(),
             stats: None,
+            hardware: None,
+            hardware_interval: Default::default(),
             limits: tabs::Limits::default(),
             stocks: tabs::Stocks::default(),
             contributions: tabs::Contributions::default(),
@@ -2156,21 +2160,44 @@ impl Island {
         let h = me.clone();
         every(5000, move || { let b = system::battery(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_battery(b, tx))); });
         let h = me.clone();
+        let (send, receive) = std::sync::mpsc::channel::<Option<std::time::Duration>>();
+        self.hardware = Some(send);
         std::thread::spawn(move || {
-            let mut monitor = system::Monitor::new();
-            let showing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            use std::sync::mpsc::RecvTimeoutError;
+            let mut monitor: Option<system::Monitor> = None;
+            let mut interval = None;
+            // Readings stop: drop the baseline, and the figures with it, so reopening shows "—"
+            // until a new reading rather than old ones.
+            let stop = |monitor: &mut Option<system::Monitor>| {
+                if monitor.take().is_some() { h.update_if(|s, _| { s.stats = None; false }) }
+            };
             loop {
-                std::thread::sleep(std::time::Duration::from_secs(2));
-                let stats = Some(monitor.sample(showing.load(std::sync::atomic::Ordering::Relaxed)));
-                let showing = showing.clone();
-                // Redraw only while the System tab shows; otherwise just keep the latest figures.
-                h.update_if(move |s, _| {
-                    let shows = tabs::shows(s, Tab::System);
-                    showing.store(shows, std::sync::atomic::Ordering::Relaxed);
-                    let changed = s.stats != stats;
-                    s.stats = stats;
-                    changed && shows
-                });
+                // Sleep until opened. A close or a settings change interrupts even a five-second wait.
+                if interval.is_none() {
+                    let Ok(next) = receive.recv() else { break };
+                    interval = next;
+                }
+                while let Ok(next) = receive.try_recv() { interval = next }
+                let Some(period) = interval else { stop(&mut monitor); continue };
+                let start = std::time::Instant::now();
+                let wait = if h.is_visible() {
+                    let monitor = monitor.get_or_insert_with(system::Monitor::new);
+                    let stats = monitor.sample();
+                    // The first reading follows the baseline, rather than waiting a full
+                    // refresh period. Later readings keep the user's chosen cadence.
+                    let wait = if stats.is_none() { monitor.ready_in() } else { period.saturating_sub(start.elapsed()) };
+                    h.update_if(move |s, _| {
+                        if stats.is_none() || !tabs::shows(s, Tab::System) || s.stats == stats { return false }
+                        s.stats = stats;
+                        true
+                    });
+                    wait
+                } else { stop(&mut monitor); period };
+                match receive.recv_timeout(wait) {
+                    Ok(next) => { interval = next; if next.is_none() { stop(&mut monitor) } }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
             }
         });
 
@@ -2259,6 +2286,12 @@ pub fn fetch_image(me: &Host, url: String, foreign: bool, put: impl FnOnce(&mut 
 
 pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     let cfg = &s.cfg;
+    // A panel can appear via a tab, an Overview edit or a profile change. Notify the worker
+    // only when the visible view asks for a different interval.
+    if let Some(hardware) = &s.hardware {
+        let interval = tabs::shows(s, Tab::System).then(|| std::time::Duration::from_secs_f32(cfg.hardware_refresh));
+        if s.hardware_interval.replace(interval) != interval { let _ = hardware.send(interval); }
+    }
     cx.zoom(s.placement.zoom);
     let mut layer = Vec::new();
     let [left, top, w, h] = s.rect();
@@ -2829,6 +2862,26 @@ mod tests {
         // The OS asking to reduce motion wins over Bounce on: Rune lands the change at once.
         let (reduced, large) = opening(true, true);
         assert!((reduced[0] - large).abs() < 0.5 && tallest(&reduced) <= large + 0.5, "{reduced:?}");
+    }
+
+    #[test]
+    fn hardware_readings_follow_the_visible_system_panel() {
+        use crate::config::{Tile, Widget};
+        let mut s = island(Config { dashboard: vec![Tile::new(Widget::Panel(Tab::System))], ..Config::default() });
+        let (send, receive) = std::sync::mpsc::channel();
+        s.hardware = Some(send);
+        let mut rt = rune::Runtime::new(s, view, CANVAS, rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        assert!(receive.try_recv().is_err());
+        rt.update(|s, _| { s.mode = Mode::Large; s.tab = Tab::System });
+        rt.frame(0.016);
+        assert_eq!(receive.try_recv(), Ok(Some(std::time::Duration::from_secs(2))));
+        rt.update(|s, _| { s.tab = Tab::Overview; s.cfg.hardware_refresh = 0.5 });
+        rt.frame(0.016);
+        assert_eq!(receive.try_recv(), Ok(Some(std::time::Duration::from_millis(500))));
+        rt.update(|s, _| s.mode = Mode::Quick);
+        rt.frame(0.016);
+        assert_eq!(receive.try_recv(), Ok(None));
     }
 
     #[test]
