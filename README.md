@@ -99,7 +99,13 @@ Click a screenshot alert to open the image in its default app. Ripple waits for 
 
 When the computer goes offline, an Offline live activity shows until it is back (see [The three modes](#the-three-modes)).
 
-On Linux, Mirror notifications (Settings → Features) shows other apps' notifications as alerts. Windows and macOS don't allow this.
+On Linux, **Mirror notifications** (Settings → Features) shows other apps' notifications as Island alerts. A single alert can show up to two buttons, such as Reply or Mark read. If there's a verification code, Copy comes first.
+
+Type a reply and press Enter or **Send** when a running app offers an exported `app.` action with `im.reply-with-text` through the [notification portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Notification.html). Ripple keeps the draft in memory and never logs it. A plain **Reply** button runs the app's own action, which may open its composer.
+
+Buttons also work with mako and KDE Plasma versions that expose `InvokeAction`, and with GNOME apps that send GNotification buttons backed by their own `app.` actions. Ordinary freedesktop notifications on GNOME and dunst are display-only. For the separate `inline-reply` extension, use the desktop notification. Only the server can reliably send `NotificationReplied`. Ripple leaves the desktop in charge of notifications, history and Do Not Disturb.
+
+Windows Setup installs an unpackaged app. Even with MSIX/Store packaging, the [Windows notification listener](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/notification-listener) needs a manifest capability and your permission. It can read or dismiss notifications but can't invoke another app's buttons. On macOS, [Notification Center](https://developer.apple.com/documentation/usernotifications/unusernotificationcenter) only lets an app read its own delivered notifications.
 
 Alerts that hold a verification code get a Copy button. Scripts can raise their own alert: `ripple notify "Build passed"`.
 
