@@ -400,8 +400,9 @@ impl Stream {
                     // A single input must have exactly one recipient.
                     if buttons.get(1).is_some_and(|b| b.reply) { return None }
                     // Reply only where the app id's owner is the app that called the portal.
-                    let caller = self.callers.iter().position(|(_, _, i)| *i == id).map(|i| self.callers.remove(i).1);
-                    if buttons.is_empty() { None } else { owner(&app).filter(|o| caller.as_ref() == Some(o)) }
+                    // Match the owner's own call: another app's call with the same id must not take its place.
+                    let owner = if buttons.is_empty() { None } else { owner(&app) };
+                    owner.filter(|o| self.callers.iter().position(|(_, c, i)| *i == id && c == o).map(|i| self.callers.remove(i)).is_some())
                 } else { Some(sender) };
                 let actions = sender.and_then(|sender| Actions::new(Route::App { sender, app: app.clone() }, buttons));
                 self.replace(key, actions.as_ref());
@@ -604,6 +605,7 @@ mod tests {
             let mut spoofed = Stream::new(None);
             assert!(spoofed.read_with(&sent(":1.9"), owner).is_none());
             assert_eq!(spoofed.read_with(&msg, owner).unwrap().actions, None, "another app naming Chat's id gets no reply route");
+            assert!(stream.read_with(&sent(":1.9"), owner).is_none(), "another app's call with the same id, first");
             assert!(stream.read_with(&sent(":1.2"), owner).is_none());
             let n = stream.read_with(&msg, owner).unwrap();
             assert_eq!(labels(&n), ["Send", "Read"]);
