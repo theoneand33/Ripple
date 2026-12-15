@@ -81,6 +81,10 @@ wayland-client = "0.31"
 # The portal's screen colour sampler (src/pick.rs); already in the tree for AccessKit.
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Mirrored notifications' tests stand in for the app and mako over a socket pair, no bus needed (src/mirror.rs).
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api", "p2p"] }
+
 # Cargo doesn't inherit a dependency's patches; these mirror Rune's own [patch.crates-io].
 [patch.crates-io]
 winit = { git = "https://github.com/anomalyco/rune", rev = "56ea30042d14bbae74c1b26ec46d9841d2e0e045" }

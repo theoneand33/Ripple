@@ -39,6 +39,10 @@ pub struct Reminder {
     pub link: Option<String>,
     /// A verification code to copy from the alert.
     pub code: Option<String>,
+    /// A mirrored notification's buttons.
+    pub actions: Option<crate::mirror::Actions>,
+    /// The tab Large opens on, where its source names none.
+    pub tab: Option<Tab>,
 }
 
 /// The one alert that shows for a batch, and for how many seconds.
@@ -47,6 +51,8 @@ pub struct Alert {
     pub title: String,
     pub link: Option<String>,
     pub code: Option<String>,
+    /// Shown only for a batch of one: in a batch, a button wouldn't say whose it is.
+    pub actions: Option<crate::mirror::Actions>,
     pub secs: f64,
     /// The tab Large opens on, should the user open it.
     pub tab: Option<Tab>,
@@ -58,13 +64,19 @@ impl Alert {
     pub fn new(title: String, link: Option<String>) -> Alert {
         // An event's alert stays long enough for its Join button to be reached.
         let secs = if link.is_some() { 30.0 } else { 6.0 };
-        Alert { title, link, code: None, secs, tab: None, fresh: Vec::new() }
+        Alert { title, link, code: None, actions: None, secs, tab: None, fresh: Vec::new() }
     }
 
     /// One with a code stays long enough to read the code and reach its Copy button.
     pub fn with_code(self, code: Option<String>) -> Alert {
         let secs = if code.is_some() { self.secs.max(20.0) } else { self.secs };
         Alert { code, secs, ..self }
+    }
+
+    /// One with buttons stays long enough to read the notification and reach them.
+    pub fn with_actions(self, actions: Option<crate::mirror::Actions>) -> Alert {
+        let secs = if actions.is_some() { self.secs.max(20.0) } else { self.secs };
+        Alert { actions, secs, ..self }
     }
 }
 
@@ -103,7 +115,8 @@ impl Reminders {
         let link = batch.iter().find_map(|r| r.link.clone());
         // The newest code: one resent replaces the one before.
         let code = batch.iter().rev().find_map(|r| r.code.clone());
-        Some(Alert { tab: batch.iter().find_map(|r| r.source.tab()), fresh, ..Alert::new(title, link).with_code(code) })
+        let actions = match batch { [one] => one.actions.clone(), _ => None };
+        Some(Alert { tab: batch.iter().find_map(|r| r.tab.or(r.source.tab())), fresh, ..Alert::new(title, link).with_code(code).with_actions(actions) })
     }
 
     /// The reminder on screen ended, or another took its place.
@@ -114,7 +127,7 @@ impl Reminders {
 mod tests {
     use super::*;
 
-    fn r(source: Source, title: &str) -> Reminder { Reminder { source, id: title.into(), title: title.into(), link: None, code: None } }
+    fn r(source: Source, title: &str) -> Reminder { Reminder { source, id: title.into(), title: title.into(), link: None, code: None, actions: None, tab: None } }
 
     #[test]
     fn waiting_reminders_share_one_alert_worded_by_their_source() {
@@ -137,6 +150,16 @@ mod tests {
         assert_eq!(q.next(false).map(|a| (a.code, a.secs)), Some((Some("111111".into()), 20.0)));
         q.offer(Reminder { code: Some("222222".into()), ..r(Source::Script, "Bank again") });
         assert_eq!(q.next(true).and_then(|a| a.code), Some("222222".into()), "a resent code replaces the old one");
+    }
+
+    #[test]
+    fn only_a_lone_notification_offers_its_buttons() {
+        let mut q = Reminders::default();
+        let chat = || Reminder { actions: crate::mirror::Actions::for_app("org.example.Chat", &[("Reply", "app.reply")]), ..r(Source::Script, "Ana") };
+        q.offer(chat());
+        assert_eq!(q.next(false).map(|a| (a.actions.is_some(), a.secs)), Some((true, 20.0)), "stays to reach them");
+        q.offer(r(Source::Script, "Build passed"));
+        assert_eq!(q.next(true).map(|a| (a.title, a.actions)), Some(("2 alerts".into(), None)), "whose would they be?");
     }
 
     #[test]
