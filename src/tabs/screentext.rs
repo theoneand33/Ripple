@@ -55,8 +55,12 @@ impl Island {
         if self.screen_text.step != Step::Idle { return }
         let Some(me) = self.me.clone() else { return };
         self.screen_text.step = Step::Selecting;
+        self.screenshots.taking();
         std::thread::spawn(move || {
-            let png = match crate::shot::capture() {
+            let shot = crate::shot::capture();
+            let saved = matches!(&shot, Ok(Some(_)));
+            me.update(move |s, _| s.screenshots.taken(saved));
+            let png = match shot {
                 Ok(Some(png)) => png,
                 Ok(None) => return me.update(|s, _| s.screen_text.step = Step::Idle),
                 Err(e) => return me.update(move |s, _| {

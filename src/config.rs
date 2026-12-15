@@ -610,6 +610,9 @@ pub struct Config {
     /// The user's own service for a VPN's exit IP and country; empty for ipinfo.io, which also
     /// stands in when this one fails (Settings says so).
     pub vpn_lookup: String,
+    /// An alert when the OS's own tool saves a screenshot; a click opens it. Off by default on
+    /// macOS only: watching its screenshot folder (the Desktop) asks for permission there.
+    pub screenshot_alerts: bool,
     /// The game in front's frames per second and 1% low as a live activity (Windows, Linux X11).
     /// Off by default: on Windows it runs a trace session, which takes extra rights.
     pub fps_counter: bool,
@@ -818,6 +821,7 @@ impl Default for Config {
             safe_zone: 16.0,
             battery_alerts: true,
             vpn_alerts: false,
+            screenshot_alerts: !cfg!(target_os = "macos"),
             fps_counter: false,
             vpn_lookup: String::new(),
             mirror_notifications: false,
