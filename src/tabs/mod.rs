@@ -5,6 +5,7 @@ mod agents;
 mod assistant;
 mod brightness;
 mod calculator;
+mod call;
 mod calendar;
 mod clipboard;
 mod clocks;
@@ -39,12 +40,13 @@ mod workflows;
 pub use agents::{Agents, live as agents_live};
 pub use assistant::{Assistant, Turn};
 pub use calculator::Calculator;
+pub use call::{Calls, live as call_live, tab as call_tab};
 pub use calendar::Calendar;
 pub use clipboard::{Clipboard, Content};
 pub use plugins::live as plugin_live;
 pub use overview::{Contributions, Dashboard, height as overview_height, width as overview_width};
 pub use clocks::Clocks;
-pub use discord::{Discord, live as discord_live, widget as discord_widget};
+pub use discord::{Discord, widget as discord_widget};
 pub use controls::{Controls, height as controls_height};
 pub use colors::Colors;
 pub use screentext::{ScreenText, Step as ScreenTextStep};
@@ -102,6 +104,7 @@ fn panel(s: &Island, tab: Tab, layer: &mut Vec<El>) -> El {
         Tab::Stocks => stocks::view(s),
         Tab::Clocks => clocks::view(s),
         Tab::Discord => discord::view(s),
+        Tab::Call => call::view(s),
         Tab::Controls => controls::view(s, layer),
         Tab::Colors => colors::view(s),
         Tab::ScreenText => screentext::view(s),
@@ -135,6 +138,7 @@ pub const fn size(tab: Tab) -> (f32, f32) {
         Tab::ScreenText => (480.0, 290.0),
         Tab::Translate => (560.0, 300.0),
         Tab::Teleprompter => (520.0, 250.0),
+        Tab::Call => (420.0, 200.0),
     }
 }
 
@@ -164,6 +168,7 @@ pub fn icon_of(tab: Tab) -> &'static rune::Icon {
         Tab::Stocks => &icons::TRENDING_UP,
         Tab::Clocks => &icons::CLOCK,
         Tab::Discord => &icons::HEADPHONES,
+        Tab::Call => &icons::PHONE,
         Tab::Controls => &icons::POWER,
         Tab::Colors => &icons::PIPETTE,
         Tab::ScreenText => &icons::SCAN_TEXT,
@@ -173,11 +178,12 @@ pub fn icon_of(tab: Tab) -> &'static rune::Icon {
 }
 
 /// Whether a tab has anything to show: T3 Code needs a device, AI Limits a signed-in agent once
-/// looked for, Discord an app set up in Settings.
+/// looked for, Discord an app set up in Settings, Call a call going on.
 pub fn has_content(s: &Island, tab: Tab) -> bool {
     match tab {
         Tab::T3 => !s.cfg.t3_devices.is_empty(),
         Tab::Discord => s.discord_app().is_some(),
+        Tab::Call => call::current(s).is_some() || call::left_muted(s),
         Tab::Limits => !s.limits.usage.as_ref().is_some_and(Vec::is_empty),
         _ => true,
     }
@@ -259,7 +265,9 @@ pub fn each_second(s: &mut Island, now: f64) -> bool {
     let clocks = s.pomodoro.tick_all(crate::date::wall());
     if s.chime_due() && !rune::is_headless() { std::thread::spawn(crate::sound::play_chime); }
     let phone = s.phone_tick();
-    clocks | plugins | agents | phone | s.prompter_tick(now)
+    // A call's length counts up on the Island.
+    let call = s.cfg.call_controls && (discord::in_call(s) || call::current(s).is_some());
+    clocks | plugins | agents | phone | call | s.prompter_tick(now)
 }
 
 /// Before every frame, from `Island::poll`.

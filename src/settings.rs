@@ -13,6 +13,7 @@ use crate::icons;
 use crate::hotkeys::{self, Hotkey};
 use crate::island::{self, Host};
 use crate::platform::Screen;
+use crate::system::{self, AudioAccess};
 use crate::tabs;
 
 /// A sidebar entry: the app-wide pages, then one per tab that has settings.
@@ -130,6 +131,8 @@ pub struct Settings {
     found: RefCell<Option<Vec<(String, El)>>>,
     /// How the last export or import went.
     transfer: Option<String>,
+    /// Whether the visualizer may hear the output, where the OS asks (`system::output_level_access`).
+    pub audio_access: Option<AudioAccess>,
 }
 
 impl Settings {
@@ -181,6 +184,7 @@ impl Settings {
             query: edit(""),
             found: RefCell::new(None),
             transfer: None,
+            audio_access: system::output_level_access(),
             screens: screens.iter().map(|s| s.name.clone()).collect(),
             open: None,
             dragging: None,
@@ -206,6 +210,7 @@ impl Settings {
     /// Shows the saved settings, the Island's own changes too (the sun's theme, a found device).
     pub fn refresh(&mut self) {
         self.cfg = self.store.get();
+        self.audio_access = system::output_level_access();
         // A theme rewrites both colours, and a profile the image too; the fields show what it set unless one is being typed in.
         for (edit, value) in [(&mut self.bg_color, &self.cfg.bg_color), (&mut self.text_color, &self.cfg.text_color), (&mut self.bg_image, &self.cfg.bg_image)] {
             if !edit.focused && edit.text != *value { edit.replace_text(value) }
@@ -647,7 +652,7 @@ fn sections(tab: Tab) -> &'static [Section] {
         Tab::Stocks => &[Section::Sure],
         Tab::Discord => &[Section::Discord],
         Tab::Pomodoro => &[Section::Pomodoro],
-        Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Calculator | Tab::Habits | Tab::ScreenTime | Tab::Clocks | Tab::Colors | Tab::ScreenText | Tab::Teleprompter | Tab::Agents | Tab::Controls => &[],
+        Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Calculator | Tab::Habits | Tab::ScreenTime | Tab::Clocks | Tab::Colors | Tab::ScreenText | Tab::Teleprompter | Tab::Agents | Tab::Controls | Tab::Call => &[],
     }
 }
 
@@ -701,9 +706,21 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                 slider(s, "pomodoro-long-break", "Long break minutes", (0.0, 60.0, 1.0), |c| c.pomodoro_long_break as f32, |c, v| c.pomodoro_long_break = v as u32)).key("pomodoro-long-break-row"),
             toggle(s, k, "Sound when a phase or timer ends", cfg.timer_sound, |c| c.timer_sound = !c.timer_sound),
         ]),
-        Section::Music => section(s, "music", "Music", vec![
-            toggle(s, k, "Synced lyrics (from LRCLIB)", cfg.lyrics, |c| c.lyrics = !c.lyrics),
-        ]),
+        Section::Music => {
+            let mut rows = vec![toggle(s, k, "Synced lyrics (from LRCLIB)", cfg.lyrics, |c| c.lyrics = !c.lyrics)];
+            let label = "Visualizer follows the sound";
+            let note = |t: &str| text(t).font(cfg.font(13.0, 400.0)).color(fg.alpha(0.6));
+            match s.audio_access {
+                None => {}
+                Some(AudioAccess::Allowed) => rows.push(setting(s, label, note("Allowed"))),
+                Some(AudioAccess::Unasked) => rows.push(setting(s, label, note("Asked when music plays"))),
+                Some(AudioAccess::Denied) => rows.extend([
+                    setting(s, label, Button::new("Open System Settings").on_press(|_: &mut Settings| system::open_output_level_settings()).build(k).label("Allow system audio recording")),
+                    text("Turn Ripple on under System Audio Recording Only; the bars follow the sound from the next song. Ripple only measures how loud the output is, and records nothing.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
+                ]),
+            }
+            section(s, "music", "Music", rows)
+        }
         Section::Contributions => section(s, "contributions", "Contribution graphs", vec![
             setting(s, "GitHub user", TextInput::new(&s.github_user).label("GitHub user").placeholder("octocat").width(Some(200.0))
                 .binds(|s| &mut s.github_user, |c, v| c.github_user = v.trim().into()).build(k)),
@@ -769,6 +786,7 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                         s.save(|c| { c.ai_provider = provider.id.into(); c.ai_model = provider.model.into(); c.ai_url.clear() });
                         s.ai_model.replace_text(provider.model);
                         s.ai_url.clear();
+                        s.api_key.clear();
                     })
                     .build(k, layer)
             }),
@@ -776,8 +794,9 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                 .binds(|s| &mut s.ai_model, |c, v| c.ai_model = v.into()).build(k)),
             stacked(s, "Base URL", TextInput::new(&s.ai_url).width(None).label("Base URL").placeholder(cfg.provider().url)
                 .binds(|s| &mut s.ai_url, |c, v| c.ai_url = v.trim().into()).build(k)),
-            stacked(s, "API key", TextInput::new(&s.api_key).width(None).label("API key").secure().placeholder(match cfg.provider().key_hint { "" => "Not needed", hint => hint })
-                .binds(|s| &mut s.api_key, |c, v| c.api_key = v.into()).build(k)),
+            stacked(s, "API key", TextInput::new(&s.api_key).width(None).label("API key").secure().read_only(cfg.provider().key_hint.is_empty())
+                .placeholder(match cfg.provider().key_hint { "" => "Not needed", _ if !cfg.api_key().is_empty() => "Saved", hint => hint })
+                .binds(|s| &mut s.api_key, Config::set_api_key).build(k)),
         ]),
         Section::T3 => {
             let mut t3 = vec![text("T3 Code on this computer is added by itself; removing it here doesn't end its session, so revoke it in T3's Sharing & access. For another device, run `t3 auth session issue --token-only` there.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6))];
@@ -830,7 +849,7 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                         .on_edit(|s: &mut Settings| &mut s.folder).on_change(|s: &mut Settings, _| s.folder_error = None)
                         .on_submit(|s: &mut Settings, _| s.add_typed_folder()).build(k).grow(1.0))
                     .child(IconButton::new(&icons::PLUS).label("Track folder").on_press(Settings::add_typed_folder).build(k))
-                    .child(Button::new("Choose…").on_press_tx(Settings::pick_folder).build(k)));
+                    .child(Button::new("Choose…").on_press(Settings::pick_folder).build(k)));
             if let Some(e) = &s.folder_error { list = list.child(text(e).key("folder-error").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.8)).wrap()) }
             for (i, folder) in cfg.shelf_folders.iter().enumerate() {
                 let name = folder.display().to_string();
@@ -947,8 +966,8 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             let mut backup = vec![
                 text("A file of every setting, tasks and notes included. It holds your API keys and passwords: keep it private.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
                 row().key("backup-buttons").w_full().gap(8.0).flex_wrap()
-                    .child(Button::new("Export settings…").variant(ButtonVariant::Contrast).on_press_tx(Settings::export).build(k))
-                    .child(Button::new("Import settings…").on_press_tx(Settings::import).build(k)),
+                    .child(Button::new("Export settings…").variant(ButtonVariant::Contrast).on_press(Settings::export).build(k))
+                    .child(Button::new("Import settings…").on_press(Settings::import).build(k)),
             ];
             if let Some(t) = &s.transfer { backup.push(text(t).key("transfer").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.8)).wrap()) }
             sections.push(section(s, "backup", "Back up", backup));
@@ -974,7 +993,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                             .cursor(Cursor::Grab)
                             .on_drag(move |s: &mut Settings, d: &mut Drag, tx| drag_tab(s, i, d, tx));
                         // Settles without overshoot: a bounce would wobble a row past its slot.
-                        let row = row.motion(rune::Spring::new(0.35, 0.1));
+                        let row = row.motion(cfg.spring(rune::Spring::new(0.35, 0.1)));
                         match s.dragging {
                             // The dragged row follows the pointer over its neighbours.
                             Some((from, dy)) if from == i => row.offset(0.0, dy).offset_motion(rune::Anim::INSTANT).raise().opacity(0.6).fill(fg.alpha(0.1)),
@@ -1042,6 +1061,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             style.push(setting(s, &format!("Opacity, compact ({}%)", cfg.compact_opacity.round()), slider(s, "compact-opacity", "Opacity when compact", (10.0, 100.0, 5.0), |c| c.compact_opacity, |c, v| c.compact_opacity = v)).key("compact-opacity-row"));
             style.push(setting(s, &format!("Opacity, open ({}%)", cfg.large_opacity.round()), slider(s, "large-opacity", "Opacity when open", (10.0, 100.0, 5.0), |c| c.large_opacity, |c, v| c.large_opacity = v)).key("large-opacity-row"));
             style.push(toggle(s, k, "Island border", cfg.island_border, |c| c.island_border = !c.island_border));
+            style.push(toggle(s, k, "Bounce when opening and closing", cfg.bounce, |c| c.bounce = !c.bounce));
             if island::liquid_glass() {
                 style.push(toggle(s, k, "Glass", cfg.glass, |c| c.glass = !c.glass));
             }
@@ -1073,6 +1093,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
             sections.push(section(s, "features", "Alerts and standby", vec![
                 toggle(s, k, "Low battery alerts", cfg.battery_alerts, |c| c.battery_alerts = !c.battery_alerts),
                 toggle(s, k, "Screenshot alerts", cfg.screenshot_alerts, |c| c.screenshot_alerts = !c.screenshot_alerts),
+                toggle(s, k, "Call and meeting controls", cfg.call_controls, |c| c.call_controls = !c.call_controls),
                 toggle(s, k, "VPN alerts", cfg.vpn_alerts, |c| c.vpn_alerts = !c.vpn_alerts),
                 stacked(s, "VPN lookup URL (ipinfo.io when empty or down)", TextInput::new(&s.vpn_lookup).width(None).label("VPN lookup URL").placeholder("https://ipinfo.io/json")
                     .binds(|s| &mut s.vpn_lookup, |c, v| c.vpn_lookup = v.into()).build(k)),

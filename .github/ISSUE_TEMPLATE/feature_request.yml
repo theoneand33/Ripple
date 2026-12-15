@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest a new feature or an improvement to something Ripple already does.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. Please search [existing issues](https://github.com/theoneand33/Ripple/issues?q=is%3Aissue) first.
+
+  - type: textarea
+    id: request
+    attributes:
+      label: What would you like Ripple to do?
+      description: What you want, and what you do today instead. Mockups and screenshots of similar apps help.
+    validations:
+      required: true
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Anything else
+      description: Optional. Workarounds, platform notes, related issues.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and this is not a duplicate.
+          required: true
