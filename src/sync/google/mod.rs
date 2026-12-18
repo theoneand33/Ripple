@@ -186,3 +186,59 @@ impl Google {
         self.cache(&self.client.exchange(url, &[("grant_type", "refresh_token"), ("refresh_token", &self.refresh)])?)
     }
 }
+
+mod tasks;
+
+struct Api<'a> {
+    account: &'a Google,
+    base: &'a str,
+    token: &'a str,
+    agent: ureq::Agent,
+}
+
+impl<'a> Api<'a> {
+    fn new(account: &'a Google, base: &'a str, token: &'a str) -> Self {
+        Self { account, base, token, agent: agent() }
+    }
+
+    fn request(&self, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Result<ureq::http::Response<ureq::Body>, String> {
+        let send = || {
+            let access = self.account.bearer(self.token)?;
+            let mut request = ureq::http::Request::builder().method(method).uri(url).header("authorization", format!("Bearer {access}"));
+            for (k, v) in headers { request = request.header(*k, *v) }
+            let request = request.body(body).map_err(|_| "Invalid Google request")?;
+            self.agent.run(request).map_err(|_| "Could not reach Google".to_string())
+        };
+        let res = send()?;
+        // A token can expire early. A rejected request made no changes and is safe to repeat once.
+        if res.status().as_u16() == 401 {
+            self.account.access.0.lock().unwrap().take();
+            return send()
+        }
+        Ok(res)
+    }
+
+    fn json(&self, method: &str, path: &str, body: &Value, etag: Option<&str>) -> Result<Value, String> {
+        let mut headers = vec![("content-type", "application/json")];
+        if let Some(tag) = etag { headers.push(("if-match", tag)) }
+        let data = if body.is_null() { String::new() } else { body.to_string() };
+        let res = self.request(method, &format!("{}{path}", self.base), &headers, data.as_bytes())?;
+        response(res)
+    }
+
+    fn pages(&self, path: &str, key: &str) -> Result<Vec<Value>, String> {
+        let mut next = path.to_owned();
+        let mut rows = Vec::new();
+        loop {
+            let page = self.json("GET", &next, &Value::Null, None)?;
+            // An absent collection means empty. An invalid one must never be merged as deletions.
+            if !page.is_object() { return Err("Invalid Google listing".into()) }
+            if let Some(items) = page.get(key) {
+                rows.extend_from_slice(items.as_array().ok_or("Invalid Google listing")?);
+            }
+            let Some(token) = page["nextPageToken"].as_str().filter(|s| !s.is_empty()) else { break };
+            next = format!("{path}&pageToken={}", percent_encode(token));
+        }
+        Ok(rows)
+    }
+}

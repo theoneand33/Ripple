@@ -200,8 +200,8 @@ fn step_time((h, m): (u32, u32), by: i32) -> (u32, u32) {
 fn tick(s: &mut Island, key: u64, tx: &mut Tx) {
     // Done here, a rule only Nextcloud follows would end or come back wrong.
     let custom = s.cfg.tasks.iter().find(|t| t.key == key).is_some_and(|t| Task::parse(&t.text, s.today).every == Some(Every::Custom));
-    if custom && Kind::Tasks.account(&s.cfg).is_some_and(|a| a.enabled()) {
-        s.syncs[Kind::Tasks].error = Some("This task repeats by a rule only Nextcloud follows: tick it there".into());
+    if custom && let Some(account) = Kind::Tasks.account(&s.cfg).filter(|a| a.enabled()) {
+        s.syncs[Kind::Tasks].error = Some(format!("This repeat rule is managed in {}. Tick the task there.", account.provider()));
         return;
     }
     // A second tick lands the first at once.
@@ -304,6 +304,14 @@ pub fn view(s: &Island) -> El {
     let fg = s.cfg.text();
     let muted = fg.alpha(0.55 * fg.a);
     let mut list = col().key("task-list").w_full().gap(6.0);
+    let account = Kind::Tasks.account(&s.cfg);
+    let provider = account.map_or("the source", |a| a.provider());
+    if let Some(source) = account.and_then(|a| a.task_source()) {
+        let caps = source.task_caps();
+        if !caps.priority && !caps.due_time && !caps.repeat {
+            list = list.child(text(format!("{provider} · Priority, time and repeats are saved in task notes.")).font(s.cfg.font(12.0, 400.0)).color(muted).wrap());
+        }
+    }
     if let Some(e) = &s.syncs[Kind::Tasks].error {
         list = list.child(text(e).font(s.cfg.font(12.0, 400.0)).color(muted).wrap_anywhere());
     }
@@ -319,7 +327,7 @@ pub fn view(s: &Island) -> El {
             meta = meta.child(text(due_label(&task, s.today)).font(s.cfg.font(12.0, 600.0)).color(if overdue { accent::red() } else { muted }));
         }
         if let Some(every) = task.every {
-            let label = if every == Every::Custom { "↻ repeats (set in Nextcloud)".to_string() } else { format!("↻ every {}", every.name()) };
+            let label = if every == Every::Custom { format!("↻ repeats (set in {provider})") } else { format!("↻ every {}", every.name()) };
             meta = meta.child(text(label).font(s.cfg.font(12.0, 500.0)).color(muted));
         }
         let title = crate::links::plain(&task.title);

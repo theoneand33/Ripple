@@ -324,11 +324,18 @@ fn island_spec() -> AppSpec<Island> {
             ("rain-alert", |s| { s.weather.precip = Some((date::now_secs() + 3000, false)); s.remind(s.precip_label(), 0.0) }),
             ("break-reminder", |s| s.remind("Look away 20s".into(), 0.0)),
             ("update-alert", |s| s.remind("Ripple v0.7.0 is out".into(), 0.0)),
+            ("tasks-google", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Tasks;
+                s.cfg.sync.tasks.account = s.cfg.accounts.len();
+                s.cfg.accounts.push(config::Account::Google(sync::google::Google::example(sync::google::Service::Tasks)));
+                s.cfg.tasks = vec![config::Item::new("!! Water the plants due:2026-01-02T17:00 every:week")];
+            }),
             ("tasks-sync-error", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Tasks;
                 s.cfg.tasks = vec![config::Item::new("Water the plants")];
-                s.syncs[sync::Kind::Tasks].error = Some("Nextcloud refused the user or app password".into());
+                s.syncs[sync::Kind::Tasks].error = Some("Nextcloud refused the sign-in".into());
             }),
             ("calendar", |s| { s.mode = Mode::Large; s.tab = Tab::Calendar }),
             ("calendar-paged", |s| { s.mode = Mode::Large; s.tab = Tab::Calendar; s.calendar.offset = 1 }),
@@ -710,7 +717,7 @@ fn island_spec() -> AppSpec<Island> {
                 s.cfg.shelf = ["/home/me/Report final.pdf", "/home/me/photo.png", "/home/me/notes.txt"].map(Into::into).into();
                 s.shelf.selected = ["/home/me/Report final.pdf", "/home/me/notes.txt"].map(Into::into).into();
             }),
-            ("shelf-sync-error", |s| { s.mode = Mode::Large; s.tab = Tab::Shelf; s.cfg.shelf = vec!["/home/me/photo.png".into()]; s.shelf.sync.error = Some("Nextcloud refused the user or app password".into()) }),
+            ("shelf-sync-error", |s| { s.mode = Mode::Large; s.tab = Tab::Shelf; s.cfg.shelf = vec!["/home/me/photo.png".into()]; s.shelf.sync.error = Some("Nextcloud refused the sign-in".into()) }),
             ("shelf-unsynced", |s| {
                 s.mode = Mode::Large; s.tab = Tab::Shelf;
                 (s.cfg.nc_mut().url, s.cfg.nc_mut().user) = ("https://cloud.example".into(), "me".into());

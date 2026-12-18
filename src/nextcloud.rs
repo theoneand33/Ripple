@@ -80,7 +80,7 @@ fn signed_in(status: u16) -> Result<(), String> { if matches!(status, 401 | 403)
 
 fn failed(status: u16) -> String {
     match status {
-        401 | 403 => "Nextcloud refused the user or app password".into(),
+        401 | 403 => "Nextcloud refused the sign-in".into(),
         s => format!("Nextcloud answered {s}"),
     }
 }
@@ -812,7 +812,7 @@ mod tests {
         });
         let nc = Nextcloud { url: base, user: "me".into(), password: "pw".into(), ..Nextcloud::default() };
         let out = sync_shelf(&nc, &[t("old.txt")], &[rec("old.txt", t("old.txt")), rec("x.txt", t("x.txt")), rec("gone.txt", t("gone.txt"))], &cache);
-        assert_eq!(out.error.as_deref(), Some("Nextcloud refused the user or app password"));
+        assert_eq!(out.error.as_deref(), Some("Nextcloud refused the sign-in"));
         assert_eq!((pairs(&out.synced.unwrap()), out.gone), (vec![p("old.txt", t("old.txt")), p("x.txt", t("x.txt"))], vec![t("old.txt")]));
         let names = ["a:b", "nul.txt", "COM1", "con", "COM", "console.log", "..", "../x"];
         assert_eq!(names.map(savable), [false, false, false, false, true, true, false, false], "devices, streams and '..' aren't downloaded");
@@ -926,7 +926,7 @@ mod tests {
         let partial = sync(&nc, Kind::Notes, &[item("Uploads", 1, None), item("Fails", 2, Some(("99", "e", "old")))], &[], (2026, 1, 1));
         assert_eq!((partial.pushed.len(), partial.server, partial.error.as_deref()), (1, None, Some("Nextcloud answered 500")));
         let wrong = Nextcloud { password: "no".into(), ..nc };
-        assert_eq!(sync(&wrong, Kind::Notes, &[], &[], (2026, 1, 1)).error.as_deref(), Some("Nextcloud refused the user or app password"));
+        assert_eq!(sync(&wrong, Kind::Notes, &[], &[], (2026, 1, 1)).error.as_deref(), Some("Nextcloud refused the sign-in"));
     }
 
     #[test]

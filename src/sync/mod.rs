@@ -30,6 +30,10 @@ pub trait FileStore {
 }
 
 impl Account {
+    pub fn provider(&self) -> &'static str {
+        match self { Account::Nextcloud(_) => "Nextcloud", Account::Google(g) => g.service.label() }
+    }
+
     pub fn identity(&self) -> String {
         match self { Account::Nextcloud(nc) => nc.account(), Account::Google(g) => format!("google:{}", g.subject) }
     }
@@ -39,7 +43,7 @@ impl Account {
     }
 
     pub fn task_source(&self) -> Option<&dyn TaskSource> {
-        match self { Account::Nextcloud(nc) => Some(nc), Account::Google(_) => None }
+        match self { Account::Nextcloud(nc) => Some(nc), Account::Google(g) if g.service == google::Service::Tasks => Some(g), _ => None }
     }
 
     pub fn file_store(&self) -> Option<&dyn FileStore> {
