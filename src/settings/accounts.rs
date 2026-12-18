@@ -154,7 +154,12 @@ pub(super) fn view(s: &Settings, k: &Kit, target: Target) -> El {
         Some(Account::Google(g)) => {
             if !g.connected() { rows.push(hint("Sign in again to resume syncing.")) }
             if target == Target::Tasks { rows.push(field(3, "Google Tasks list", "First task list")) }
-            if target == Target::Shelf { rows.push(hint("Ripple Shelf · Removing a synced file moves it to Drive’s trash.")) }
+            if target == Target::Shelf && let Some(store) = cfg.shelf_account().and_then(|a| a.file_store()) {
+                let caps = store.file_caps();
+                if caps.trash && caps.duplicate_names {
+                    rows.push(hint("Ripple Shelf keeps duplicate names. Removing a synced file moves it to Drive’s trash."));
+                }
+            }
         }
         None => rows.push(hint("Choose an account to sync.")),
     }

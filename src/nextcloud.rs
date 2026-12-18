@@ -15,7 +15,7 @@ use crate::config::{Item, Nextcloud, Remote, ShelfSynced};
 use crate::url::{percent_decode, percent_encode};
 use crate::ics::{completed, edited_event, edited_task, event, event_day, event_reaches, new_event, new_task, open_task};
 
-use crate::sync::{FileCaps, FileStore, TaskCaps, TaskSource, Kind, Outcome, ShelfOutcome, stamp, free_name, savable};
+use crate::sync::{FileCaps, FileStore, TaskCaps, TaskSource, Kind, Outcome, ShelfOutcome, stamp, free_name, savable, same_bytes};
 #[cfg(test)]
 use crate::sync::{apply, remove, restore, prune_shelf_cache};
 /// The file name a `shelf_record` entry has in `folder`, if it is in that folder.
@@ -485,16 +485,6 @@ fn same_file(c: &Client, url: &str, path: &Path) -> Result<bool, String> {
     let mut res = c.transfer("GET", url, ())?;
     signed_in(res.status().as_u16())?;
     Ok(ok(res.status().as_u16()) && std::fs::File::open(path).is_ok_and(|f| same_bytes(res.body_mut().as_reader(), f)))
-}
-
-/// Whether two readers hold the same bytes, read a piece at a time.
-fn same_bytes(mut a: impl std::io::Read, mut b: impl std::io::Read) -> bool {
-    let (mut x, mut y) = ([0u8; 8192], [0u8; 8192]);
-    loop {
-        let Ok(n) = a.read(&mut x) else { return false };
-        if n == 0 { return b.read(&mut y[..1]).is_ok_and(|m| m == 0) }
-        if b.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] { return false }
-    }
 }
 
 /// A file in the Shelf's Nextcloud folder.

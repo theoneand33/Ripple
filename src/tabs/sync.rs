@@ -85,7 +85,7 @@ impl Island {
     fn items_synced(&mut self, kind: Kind, account: &str, fresh: bool, out: Outcome) {
         self.syncs[kind].running = false;
         let current = kind.account(&self.cfg).is_some_and(|a| a.identity() == account);
-        self.syncs[kind].error = out.error.clone();
+        if current { self.syncs[kind].error = out.error.clone() }
         // A new account that failed at once has nothing of ours: keep the old ids.
         let answered = !fresh || out.server.is_some() || !out.pushed.is_empty();
         // Otherwise the account changed while it ran, or a new one never answered.
@@ -172,6 +172,9 @@ impl Island {
         // Only this folder's records: a stale record of another would make its files look removed on a switch back.
         if current && let Some(mut synced) = out.synced {
             self.save(|c| {
+                if let Some(folder) = out.folder_id && let Some(crate::config::Account::Google(g)) = c.accounts.get_mut(c.sync.shelf.account) {
+                    g.folder = folder;
+                }
                 c.sync.shelf.synced_with = account.into();
                 synced.retain(|e| !dropped.contains(&e.path));
                 // The Shelf changed while it ran, so a file it found gone may have been dropped

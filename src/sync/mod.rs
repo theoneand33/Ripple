@@ -47,7 +47,7 @@ impl Account {
     }
 
     pub fn file_store(&self) -> Option<&dyn FileStore> {
-        match self { Account::Nextcloud(nc) => Some(nc), Account::Google(_) => None }
+        match self { Account::Nextcloud(nc) => Some(nc), Account::Google(g) if g.service == google::Service::Drive => Some(g), _ => None }
     }
 
     pub fn sync_items(&self, kind: Kind, items: &[Item], pending: &[String], today: crate::task::Date) -> Outcome {
@@ -185,6 +185,7 @@ pub fn adopt(c: &mut Config, kind: Kind, account: &str) {
 
 #[derive(Debug, Default, PartialEq)]
 pub struct ShelfOutcome {
+    pub folder_id: Option<String>,
     /// The record of the files both sides have now, and of those in `gone`; None when the folder couldn't be read.
     pub synced: Option<Vec<ShelfSynced>>,
     /// Shelf files removed on the server, so off the Shelf here too.
@@ -230,3 +231,12 @@ pub(crate) fn savable(name: &str) -> bool {
     Path::new(name).file_name() == Some(name.as_ref()) && !name.contains(['/', '\\', ':']) && !device
 }
 
+/// Whether two readers hold the same bytes, read a piece at a time.
+pub(crate) fn same_bytes(mut a: impl std::io::Read, mut b: impl std::io::Read) -> bool {
+    let (mut x, mut y) = ([0u8; 8192], [0u8; 8192]);
+    loop {
+        let Ok(n) = a.read(&mut x) else { return false };
+        if n == 0 { return b.read(&mut y[..1]).is_ok_and(|m| m == 0) }
+        if b.read_exact(&mut y[..n]).is_err() || x[..n] != y[..n] { return false }
+    }
+}

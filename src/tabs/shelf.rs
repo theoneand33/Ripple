@@ -128,11 +128,12 @@ fn select(s: &mut Island, path: &Path, mods: Mods) {
 /// Moves `files` into a new folder beside the first, which takes their place on the Shelf.
 fn new_folder(s: &mut Island, files: Vec<PathBuf>) {
     if files.is_empty() { return }
-    // Nextcloud syncs the Shelf's files, not folders: moving a synced file into one would delete
+    let provider = s.cfg.shelf_account().map_or("the provider", |a| a.provider());
+    // The provider syncs the Shelf's files, not folders: moving a synced file into one would delete
     // it there and on every other device.
-    if files.iter().any(|f| s.shelf_synced(f)) { s.shelf.status = "Synced files stay out of folders: Nextcloud would delete them".into(); return }
+    if files.iter().any(|f| s.shelf_synced(f)) { s.shelf.status = format!("Moving synced files into folders would remove them from {provider}"); return }
     // A running sync may be uploading them now, with no record yet to say so.
-    if s.shelf.sync.running { s.shelf.status = "Wait for the Nextcloud sync to finish".into(); return }
+    if s.shelf.sync.running { s.shelf.status = format!("Wait for the {provider} sync to finish"); return }
     s.shelf.selected.clear();
     let moved = files.clone();
     job(s, "Making the folder…", files, true, move || group(&moved));

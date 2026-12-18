@@ -188,6 +188,7 @@ impl Google {
 }
 
 mod tasks;
+mod drive;
 
 struct Api<'a> {
     account: &'a Google,
@@ -232,6 +233,7 @@ impl<'a> Api<'a> {
         loop {
             let page = self.json("GET", &next, &Value::Null, None)?;
             // An absent collection means empty. An invalid one must never be merged as deletions.
+            if page["incompleteSearch"] == true { return Err("Google Drive returned an incomplete listing".into()) }
             if !page.is_object() { return Err("Invalid Google listing".into()) }
             if let Some(items) = page.get(key) {
                 rows.extend_from_slice(items.as_array().ok_or("Invalid Google listing")?);
