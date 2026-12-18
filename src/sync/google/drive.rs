@@ -85,6 +85,9 @@ impl Api<'_> {
                 record.etag = hash.into();
             }
         }
+        // A removed record can already be in the trash. Only unpaired IDs are
+        // candidates for adoption or download, even if a replacement has identical bytes.
+        entries.retain(|entry| !base.iter().any(|s| entry["id"] == s.id));
         for path in files.iter().filter(|p| !base.iter().any(|s| &s.path == *p)) {
             let (Some((size, modified)), Some(name)) = (stamp(path), path.file_name().and_then(|n| n.to_str())) else {
                 out.unsynced.push(path.clone());
@@ -111,7 +114,7 @@ impl Api<'_> {
         }
         for remote in entries {
             let id = field(&remote, "id")?;
-            if synced.iter().chain(base).any(|s| s.id == id) { continue }
+            if synced.iter().any(|s| s.id == id) { continue }
             let name = field(&remote, "name")?;
             if !savable(name) { continue }
             let path = cache.join(free_name(name, |n| cache.join(n).symlink_metadata().is_ok()));

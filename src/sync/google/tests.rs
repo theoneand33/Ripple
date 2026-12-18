@@ -158,3 +158,27 @@ fn drive_resumes_at_the_byte_acknowledged_by_the_server() {
     assert_eq!(server.lock().unwrap().chunks, ["bytes 0-4194303/6291456","bytes 2097152-6291455/6291456"]);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn replacing_a_removed_shelf_file_never_readopts_the_trashed_id() {
+    let (mut g, base, server) = login(Service::Drive);
+    let token = format!("{base}/token");
+    let dir = std::env::temp_dir().join(format!("ripple-replace-{}", std::process::id()));
+    let original = dir.join("a/photo");
+    let replacement = dir.join("b/photo");
+    for file in [&original, &replacement] {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, "identical").unwrap();
+    }
+    let first = Api::new(&g, &base, &token).files(&[original], &[], &dir);
+    g.folder = first.folder_id.unwrap();
+    let records = first.synced.unwrap();
+    let id = records[0].id.clone();
+    let second = Api::new(&g, &base, &token).files(&[replacement], &records, &dir);
+    assert_eq!(second.error, None);
+    assert_eq!(server.lock().unwrap().trashed, [id.clone()]);
+    let paired = second.synced.unwrap();
+    assert_eq!(paired.len(), 1);
+    assert_ne!(paired[0].id, id);
+    fs::remove_dir_all(dir).unwrap();
+}

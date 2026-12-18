@@ -188,7 +188,7 @@ pub mod google {
                     let content = |i: usize| parts[i].split_once("\r\n\r\n").unwrap().1.strip_suffix("\r\n").unwrap();
                     let meta: Value = serde_json::from_str(content(1)).unwrap();
                     let id = if r.method == "PATCH" { path.rsplit('/').next().unwrap().to_string() }
-                        else if meta["parents"] == json!(["shelf"]) { format!("uploaded{}", self.files.len()) }
+                        else if meta["parents"] == json!(["shelf"]) { format!("uploaded{}", self.contents.len()) }
                         else { return json(400, Value::Null) };
                     let data = content(2);
                     self.contents.insert(id.clone(), data.into());
