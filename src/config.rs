@@ -493,20 +493,54 @@ pub struct Nextcloud {
     pub password: String,
     /// The Tasks list's name; empty picks the first list that holds tasks.
     pub list: String,
-    /// The `user@url` the items' remotes belong to; another account starts afresh.
-    pub synced_with: String,
-    /// Synced notes deleted here, by id, that Nextcloud still has.
-    pub deleted_notes: Vec<String>,
-    /// Synced tasks ticked off here, by path, that Nextcloud doesn't know are done.
-    pub done_tasks: Vec<String>,
     /// The calendar Calendar events sync with; empty picks the first that holds events.
     pub calendar: String,
-    /// Synced events deleted here, by path, that Nextcloud still has.
-    pub deleted_events: Vec<String>,
     /// The Nextcloud Files folder the Shelf syncs with; empty means `Ripple Shelf`.
     pub shelf_folder: String,
-    /// Shelf files both sides had at the last sync. One missing from a side since was removed there.
-    pub shelf_record: Vec<ShelfSynced>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum Account {
+    Nextcloud(Nextcloud),
+}
+
+/// Account slots are stable. Slot zero is the original Nextcloud account.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Binding {
+    pub account: usize,
+    pub synced_with: String,
+    pub pending: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShelfBinding {
+    pub account: usize,
+    pub synced_with: String,
+    // Records absent from the local Shelf are pending removals.
+    pub record: Vec<ShelfSynced>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncSettings {
+    pub notes: Binding,
+    pub tasks: Binding,
+    pub calendar: Binding,
+    pub shelf: ShelfBinding,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct LegacySync {
+    #[serde(flatten)]
+    credentials: Nextcloud,
+    synced_with: String,
+    deleted_notes: Vec<String>,
+    done_tasks: Vec<String>,
+    deleted_events: Vec<String>,
+    shelf_record: Vec<ShelfSynced>,
 }
 
 /// Keep ordinary Shelf paths as JSON strings. A non-Unicode path needs its native bytes
@@ -733,7 +767,10 @@ pub struct Config {
     pub event_alert_minutes: u32,
     /// Calendar: ICS links (Google, Outlook, iCloud) shown read-only beside the events.
     pub calendar_feeds: Vec<String>,
-    pub nextcloud: Nextcloud,
+    pub accounts: Vec<Account>,
+    pub sync: SyncSettings,
+    #[serde(rename = "nextcloud", skip_serializing)]
+    pub legacy_sync: Option<LegacySync>,
     /// Teleprompter: the script, its words a minute and its text size in points.
     pub prompter_text: String,
     pub prompter_speed: u16,
@@ -897,7 +934,9 @@ impl Default for Config {
             events: Vec::new(),
             event_alert_minutes: 10,
             calendar_feeds: Vec::new(),
-            nextcloud: Nextcloud::default(),
+            accounts: vec![Account::Nextcloud(Nextcloud::default())],
+            sync: Default::default(),
+            legacy_sync: None,
             prompter_text: String::new(),
             prompter_speed: 140,
             prompter_size: 28,
@@ -945,7 +984,28 @@ impl Config {
     pub fn compact_h(&self) -> f32 { if self.notch_mode { 34.0 } else { 40.0 } }
 
     /// Repairs what a hand-edited or older file can get wrong.
+    pub fn nc(&self) -> &Nextcloud {
+        let Account::Nextcloud(nc) = &self.accounts[0];
+        nc
+    }
+
+    pub fn nc_mut(&mut self) -> &mut Nextcloud {
+        let Account::Nextcloud(nc) = &mut self.accounts[0];
+        nc
+    }
+
     pub fn normalized(mut self) -> Self {
+        if let Some(old) = self.legacy_sync.take() {
+            self.accounts = vec![Account::Nextcloud(old.credentials)];
+            let binding = |pending| Binding { account: 0, synced_with: old.synced_with.clone(), pending };
+            self.sync = SyncSettings {
+                notes: binding(old.deleted_notes),
+                tasks: binding(old.done_tasks),
+                calendar: binding(old.deleted_events),
+                shelf: ShelfBinding { account: 0, synced_with: old.synced_with, record: old.shelf_record },
+            };
+        }
+        if self.accounts.is_empty() { self.accounts.push(Account::Nextcloud(Default::default())) }
         let mut seen = Vec::new();
         self.tab_order.retain(|t| !seen.contains(t) && { seen.push(*t); true });
         // Tabs added after the order was saved go at the end.
@@ -1264,7 +1324,7 @@ mod tests {
         let odd = <std::ffi::OsString as std::os::windows::ffi::OsStringExt>::from_wide(&[0xd800]);
         let mut cfg = Config { shelf: vec!["a b.txt".into(), odd.clone().into()], shelf_folders: vec![odd.clone().into()],
             shelf_tracked: vec![odd.clone().into()], ..Config::default() };
-        cfg.nextcloud.shelf_record.push(ShelfSynced { path: odd.into(), ..Default::default() });
+        cfg.sync.shelf.record.push(ShelfSynced { path: odd.into(), ..Default::default() });
         let saved = serde_json::to_value(&cfg).unwrap();
         assert_eq!(saved["shelf"][0], "a b.txt", "a Unicode path stays text");
         assert_eq!(import(&export(&cfg)), Ok(cfg));
@@ -1419,6 +1479,23 @@ mod tests {
         assert_eq!(cfg.sun_theme(sun, 86_400 + 1500), Some("none"), "yesterday's times still say it's day");
         assert_eq!(cfg.sun_theme(sun, 86_400 + 999), Some("sleek-black"));
         assert_eq!(Config::default().sun_theme(sun, 1500), None, "off");
+    }
+
+    #[test]
+    fn legacy_sync_migrates_once_and_account_changes_are_independent() {
+        let mut cfg = import(r#"{"settings":{"nextcloud":{"url":"https://cloud","user":"me","password":"pw","list":"Work","synced_with":"me@https://cloud","deleted_notes":["1"],"done_tasks":["2"],"deleted_events":["3"],"shelf_record":[{"remote":"Shelf/a"}]}}}"#).unwrap();
+        assert_eq!(cfg.nc().list, "Work");
+        assert_eq!(cfg.nc().password, "pw");
+        assert_eq!(cfg.sync.tasks.pending, ["2"]);
+        crate::sync::adopt(&mut cfg, crate::sync::Kind::Tasks, "another");
+        assert!(cfg.sync.tasks.pending.is_empty());
+        assert_eq!(cfg.sync.notes.pending, ["1"]);
+        assert_eq!(cfg.sync.calendar.pending, ["3"]);
+        assert_eq!(cfg.sync.shelf.synced_with, cfg.nc().account());
+        assert_eq!(cfg.sync.shelf.record[0].remote, "Shelf/a");
+        let saved = export(&cfg);
+        assert!(!saved.contains("\"nextcloud\""));
+        assert_eq!(import(&saved).unwrap(), cfg);
     }
 
     #[test]

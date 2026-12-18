@@ -16,7 +16,7 @@ use crate::date::{add_days, format_date};
 use crate::task::{Date, Every, Task, is_bangs, now_key};
 use crate::icons;
 use crate::island::Island;
-use crate::nextcloud::{self, Kind};
+use crate::sync::Kind;
 
 /// A time of day as typed: `9am`, `9:30pm`, `17:00`, `noon`. A bare number is no time.
 fn clock_time(w: &str) -> Option<(u32, u32)> {
@@ -200,7 +200,7 @@ fn step_time((h, m): (u32, u32), by: i32) -> (u32, u32) {
 fn tick(s: &mut Island, key: u64, tx: &mut Tx) {
     // Done here, a rule only Nextcloud follows would end or come back wrong.
     let custom = s.cfg.tasks.iter().find(|t| t.key == key).is_some_and(|t| Task::parse(&t.text, s.today).every == Some(Every::Custom));
-    if custom && s.cfg.nextcloud.enabled() {
+    if custom && s.cfg.nc().enabled() {
         s.nextcloud[Kind::Tasks].error = Some("This task repeats by a rule only Nextcloud follows: tick it there".into());
         return;
     }
@@ -233,7 +233,7 @@ fn finish(s: &mut Island, key: u64) {
     if s.tasks.draft.editing == Some(key) { reset_draft(s) }
     let today = s.today;
     s.save(|c| {
-        if let Some((i, item)) = nextcloud::remove(c, Kind::Tasks, key)
+        if let Some((i, item)) = crate::sync::remove(c, Kind::Tasks, key)
             && let Some(next) = Task::parse(&item.text, today).next(today) {
             c.tasks.insert(i.min(c.tasks.len()), Item::new(next.to_string()));
         }
@@ -503,11 +503,11 @@ mod tests {
         use crate::config::{Config, Item, Nextcloud, Store};
         use crate::island::Island;
         let nextcloud = Nextcloud { url: "https://cloud.example.com".into(), user: "me".into(), ..Nextcloud::default() };
-        let mut s = Island::new(Store::memory(Config { tasks: vec![Item::new("Bins due:2026-01-01 every:custom")], nextcloud, ..Config::default() }), Vec::new());
+        let mut s = Island::new(Store::memory(Config { tasks: vec![Item::new("Bins due:2026-01-01 every:custom")], accounts: vec![crate::config::Account::Nextcloud(nextcloud)], ..Config::default() }), Vec::new());
         let key = s.cfg.tasks[0].key;
         super::tick(&mut s, key, &mut rune::Tx::default());
         assert_eq!(s.cfg.tasks.len(), 1);
-        assert!(s.nextcloud[crate::nextcloud::Kind::Tasks].error.is_some());
+        assert!(s.nextcloud[crate::sync::Kind::Tasks].error.is_some());
     }
 
     #[test]

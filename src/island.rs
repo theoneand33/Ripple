@@ -449,7 +449,7 @@ pub struct Island {
     pub notes: tabs::Notes,
     /// The link picker under the note or task being typed.
     pub picker: crate::links::Picker,
-    /// Nextcloud sync of Notes, Tasks and events, by `nextcloud::Kind`.
+    /// Nextcloud sync of Notes, Tasks and events, by `sync::Kind`.
     pub nextcloud: tabs::Syncs,
     pub stremflix: tabs::Stremflix,
     /// The System tab's figures; None until the first sample.
@@ -4307,13 +4307,13 @@ mod tests {
     #[test]
     fn a_drop_forgets_the_sync_record_only_of_files_new_to_the_shelf() {
         let rec = |p: &str| crate::config::ShelfSynced { remote: format!("Ripple Shelf/{p}"), path: p.into(), ..Default::default() };
-        let mut nc = crate::config::Nextcloud::default();
-        nc.shelf_record = vec![rec("/on"), rec("/off")];
-        let mut s = island(Config { standby: false, shelf: vec!["/on".into()], nextcloud: nc, ..Config::default() });
+        let mut sync = crate::config::SyncSettings::default();
+        sync.shelf.record = vec![rec("/on"), rec("/off")];
+        let mut s = island(Config { standby: false, shelf: vec!["/on".into()], sync, ..Config::default() });
         // /on moves up and stays paired, so an edit goes over its copy; /off, back on, is a new file.
         s.drop_files(&["/off".into(), "/on".into()], &mut Tx::default());
         assert_eq!(s.cfg.shelf, [std::path::PathBuf::from("/off"), "/on".into()]);
-        assert_eq!(s.cfg.nextcloud.shelf_record, [rec("/on")]);
+        assert_eq!(s.cfg.sync.shelf.record, [rec("/on")]);
     }
 
     #[test]

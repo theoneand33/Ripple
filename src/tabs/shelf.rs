@@ -455,8 +455,8 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
         .child(text("Shelf").font(s.cfg.font(17.0, 700.0)).color(fg))
         .child(icon(&icons::INBOX, 16.0).color(muted).a11y_hidden());
     // Shelf files kept off Nextcloud: each tile says so, and this says why.
-    let tracked = |f: &PathBuf| s.cfg.nextcloud.enabled() && s.cfg.shelf_tracked.contains(f);
-    let left = |f: &PathBuf| s.cfg.nextcloud.enabled() && s.shelf.sync.unsynced.contains(f);
+    let tracked = |f: &PathBuf| s.cfg.nc().enabled() && s.cfg.shelf_tracked.contains(f);
+    let left = |f: &PathBuf| s.cfg.nc().enabled() && s.shelf.sync.unsynced.contains(f);
     let unsynced = |f: &PathBuf| tracked(f) || left(f);
     let why = if s.cfg.shelf.iter().any(left) { "Folders and missing files don't sync" } else if s.cfg.shelf.iter().any(tracked) { "Files from tracked folders don't sync" } else { "" };
     let status = if s.shelf.status.is_empty() { s.shelf.sync.error.as_deref().unwrap_or(why) } else { &s.shelf.status };
@@ -584,16 +584,16 @@ mod tests {
 
         // A file Nextcloud has too stays put: moved into a folder, the sync would delete it there.
         let mut cfg = Config::default();
-        (cfg.nextcloud.url, cfg.nextcloud.user) = ("https://cloud.example".into(), "me".into());
-        cfg.nextcloud.synced_with = cfg.nextcloud.account();
-        cfg.nextcloud.shelf_record = vec![ShelfSynced { remote: format!("{}/b.txt", cfg.nextcloud.shelf_folder()), path: dir.join("b.txt"), ..ShelfSynced::default() }];
+        (cfg.nc_mut().url, cfg.nc_mut().user) = ("https://cloud.example".into(), "me".into());
+        cfg.sync.shelf.synced_with = cfg.nc().account();
+        cfg.sync.shelf.record = vec![ShelfSynced { remote: format!("{}/b.txt", cfg.nc().shelf_folder()), path: dir.join("b.txt"), ..ShelfSynced::default() }];
         let mut s = Island::new(Store::memory(cfg), Vec::new());
         std::fs::write(dir.join("b.txt"), "b").unwrap();
         new_folder(&mut s, vec![dir.join("c.txt"), dir.join("b.txt")]);
         assert!(!s.shelf.status.is_empty() && dir.join("b.txt").exists());
         // Still so with sync turned off: turned back on, it would delete the moved file there.
         let mut cfg = s.cfg.clone();
-        cfg.nextcloud.url.clear();
+        cfg.nc_mut().url.clear();
         let mut s = Island::new(Store::memory(cfg), Vec::new());
         new_folder(&mut s, vec![dir.join("b.txt")]);
         assert!(!s.shelf.status.is_empty() && dir.join("b.txt").exists(), "sync off");

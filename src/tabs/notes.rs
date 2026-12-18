@@ -13,7 +13,7 @@ use super::{Scrolls, empty, field, tool, undo_button};
 use crate::config::{Config, Item, Tab};
 use crate::icons;
 use crate::island::Island;
-use crate::nextcloud::Kind;
+use crate::sync::Kind;
 
 pub struct Notes {
     pub editor: TextEdit,

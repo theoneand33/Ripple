@@ -12,7 +12,7 @@ use crate::icons;
 use crate::date::{days_in, format_date, shift_month, weekday};
 use crate::island::Island;
 use crate::ics::{event_day, event_days, event_parts, event_starts, feed_events, leading_time, meeting_link};
-use crate::nextcloud::Kind;
+use crate::sync::Kind;
 use crate::reminders::{Reminder, Source};
 
 #[derive(Default)]
@@ -339,7 +339,7 @@ mod tests {
         s.calendar.event.replace_text("New");
         super::add_event(&mut s, &mut rune::Tx::default());
         assert_eq!((s.cfg.events[0].text.as_str(), s.cfg.events[0].key), ("2026-01-01 New", synced_key));
-        assert!(s.cfg.events[0].remote.is_some() && s.cfg.nextcloud.deleted_events.is_empty(), "it keeps its link, so sync writes over it");
+        assert!(s.cfg.events[0].remote.is_some() && s.cfg.sync.calendar.pending.is_empty(), "it keeps its link, so sync writes over it");
     }
 
     #[test]

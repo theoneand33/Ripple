@@ -192,12 +192,12 @@ mod tests {
         // Data, keys and a look changed while Work is in use.
         c.notes.push(Item::new("at work"));
         c.set_api_key("new");
-        c.nextcloud.password = "secret".into();
+        c.nc_mut().password = "secret".into();
         c.move_tab(0, 3);
         let order = c.tab_order.clone();
         c.pick_profile("Home", MONDAY);
         assert!((c.standby, c.island_scale) == (true, 150.0) && c.tab_order == Tab::ALL);
-        assert_eq!((c.notes.len(), c.api_key(), c.nextcloud.password.as_str()), (2, "new", "secret"), "nothing rolled back");
+        assert_eq!((c.notes.len(), c.api_key(), c.nc().password.as_str()), (2, "new", "secret"), "nothing rolled back");
         assert!(!serde_json::to_string(&c.profiles).unwrap().contains("secret"));
         c.pick_profile("Work", MONDAY);
         assert_eq!(c.tab_order, order, "Work kept its own change");

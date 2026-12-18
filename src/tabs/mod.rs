@@ -72,7 +72,7 @@ pub use teleprompter::Teleprompter;
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, el, icon, row, text, text_input};
 
 use crate::config::{Config, Item, Tab, Widget};
-use crate::nextcloud::{self, Kind};
+use crate::sync::Kind;
 use crate::icons;
 use crate::island::{Island, Mode};
 
@@ -331,7 +331,7 @@ impl Island {
         match self.undo.take() {
             Some(Undo::Item(kind, i, item)) => {
                 let (key, syncing) = (item.key, self.nextcloud[kind].running);
-                self.save(|c| nextcloud::restore(c, kind, i, item, syncing));
+                self.save(|c| crate::sync::restore(c, kind, i, item, syncing));
                 if kind == Kind::Notes { self.open_note(self.cfg.notes.iter().position(|n| n.key == key).unwrap_or(0)) }
                 self.nextcloud_sync(kind);
             }

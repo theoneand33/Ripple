@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use super::Undo;
 use crate::config::{Item, ShelfSynced};
 use crate::island::Island;
-use crate::nextcloud::{self, Kind, Outcome, ShelfOutcome, adopt, apply, prune_shelf_cache, sync, sync_shelf};
+use crate::sync::{Kind, Outcome, ShelfOutcome, adopt, apply, prune_shelf_cache};
+use crate::nextcloud::{sync, sync_shelf};
 
 /// One kind's sync: whether one runs, whether another was asked for meanwhile, and the last error.
 #[derive(Default)]
@@ -56,25 +57,25 @@ impl Island {
     /// Deletes an item, kept for Undo while its tab stays open, then syncs.
     pub(super) fn delete_item(&mut self, kind: Kind, key: u64) {
         let mut gone = None;
-        self.save(|c| gone = nextcloud::remove(c, kind, key));
+        self.save(|c| gone = crate::sync::remove(c, kind, key));
         if let Some((i, item)) = gone { self.undo = Some(Undo::Item(kind, i, item)) }
         self.nextcloud_sync(kind);
     }
 
     /// Syncs one kind with Nextcloud in the background; a request while one runs queues one more.
     pub fn nextcloud_sync(&mut self, kind: Kind) {
-        if !self.cfg.nextcloud.enabled() { return }
+        if !self.cfg.nc().enabled() { return }
         let Some(me) = self.me.clone() else { return };
         let state = &mut self.nextcloud[kind];
         if state.running { state.again = true; return }
         state.running = true;
-        let account = self.cfg.nextcloud.account();
-        let nc = self.cfg.nextcloud.clone();
+        let account = self.cfg.nc().account();
+        let nc = self.cfg.nc().clone();
         let (items, pending) = kind.lists(&mut self.cfg);
         let (mut items, mut pending) = (items.clone(), pending.clone());
         // Ids from another account mean nothing to this one: everything uploads as new. The saved
         // ids are only dropped once this account answers, so a half-typed URL loses nothing.
-        let fresh = nc.synced_with != account;
+        let fresh = kind.binding(&self.cfg).synced_with != account;
         if fresh {
             for i in &mut items { i.remote = None }
             pending.clear();
@@ -85,7 +86,7 @@ impl Island {
 
     fn nextcloud_synced(&mut self, kind: Kind, account: &str, fresh: bool, out: Outcome) {
         self.nextcloud[kind].running = false;
-        let current = self.cfg.nextcloud.account() == account;
+        let current = self.cfg.nc().account() == account;
         self.nextcloud[kind].error = out.error.clone();
         // A new account that failed at once has nothing of ours: keep the old ids.
         let answered = !fresh || out.server.is_some() || !out.pushed.is_empty();
@@ -94,7 +95,7 @@ impl Island {
             // The note the editor shows, to keep it open wherever the sync moves it.
             let open = (kind == Kind::Notes).then(|| self.cfg.notes.get(self.notes.index).map(|n| (n.key, n.text.clone()))).flatten();
             self.save(|c| {
-                adopt(c, account);
+                adopt(c, kind, account);
                 let (items, pending) = kind.lists(c);
                 apply(items, pending, out);
             });
@@ -106,7 +107,7 @@ impl Island {
 
     /// Syncs the Shelf with its Nextcloud folder in the background, as `nextcloud_sync` does a kind.
     pub fn nextcloud_shelf_sync(&mut self) {
-        let enabled = self.cfg.nextcloud.enabled();
+        let enabled = self.cfg.nc().enabled();
         if self.shelf.sync.running {
             if enabled { self.shelf.sync.again = true } else { self.shelf.sync.forget() }
             return;
@@ -115,8 +116,8 @@ impl Island {
         if !enabled { self.shelf.sync.forget(); return }
         let Some(me) = self.me.clone() else { return };
         self.shelf.sync.running = true;
-        let account = self.cfg.nextcloud.account();
-        let nc = self.cfg.nextcloud.clone();
+        let account = self.cfg.nc().account();
+        let nc = self.cfg.nc().clone();
         let base = self.shelf_base().to_vec();
         let files = self.shelf_syncs();
         me.spawn(move || sync_shelf(&nc, &files, &base, &cache), move |s, out| s.nextcloud_shelf_synced(&account, out));
@@ -130,15 +131,15 @@ impl Island {
 
     /// What the Shelf's last sync with this account left on both sides.
     fn shelf_base(&self) -> &[ShelfSynced] {
-        let nc = &self.cfg.nextcloud;
+        let nc = &self.cfg.sync.shelf;
         // Another account's folder says nothing of this one's: nothing counts as removed.
-        if nc.synced_with == nc.account() { &nc.shelf_record } else { &[] }
+        if nc.synced_with == self.cfg.nc().account() { &nc.record } else { &[] }
     }
 
     /// Whether `file` is on Nextcloud too, so taking it off the Shelf deletes it there, now or
     /// when sync is turned back on: any record counts, whatever the account settings say now.
     pub fn shelf_synced(&self, file: &Path) -> bool {
-        self.cfg.nextcloud.shelf_record.iter().any(|e| e.path == file)
+        self.cfg.sync.shelf.record.iter().any(|e| e.path == file)
     }
 
     /// Puts `files` on the Shelf (dropped, renamed, compressed, extracted) where `place` says, then
@@ -153,7 +154,7 @@ impl Island {
             let tracked = from.iter().any(|f| c.shelf_tracked.contains(f));
             c.shelf_tracked.retain(|f| !fresh.contains(f));
             if tracked { c.shelf_tracked.extend(fresh.iter().cloned()) }
-            c.nextcloud.shelf_record.retain(|e| !fresh.contains(&e.path));
+            c.sync.shelf.record.retain(|e| !fresh.contains(&e.path));
         });
         self.shelf.tracker.taken(&fresh);
         if self.shelf.sync.running { self.shelf.sync.dropped.extend(fresh) }
@@ -162,7 +163,7 @@ impl Island {
 
     fn nextcloud_shelf_synced(&mut self, account: &str, out: ShelfOutcome) {
         self.shelf.sync.running = false;
-        let current = self.cfg.nextcloud.account() == account;
+        let current = self.cfg.nc().account() == account;
         if current {
             self.shelf.sync.error = out.error;
             // A sync that couldn't read the folder says nothing of what syncs: the last word stands.
@@ -174,7 +175,7 @@ impl Island {
         // Only this folder's records: a stale record of another would make its files look removed on a switch back.
         if current && let Some(mut synced) = out.synced {
             self.save(|c| {
-                adopt(c, account);
+                c.sync.shelf.synced_with = account.into();
                 synced.retain(|e| !dropped.contains(&e.path));
                 // The Shelf changed while it ran, so a file it found gone may have been dropped
                 // again: it stays on, with its record, and the rerun decides.
@@ -183,7 +184,7 @@ impl Island {
                     synced.retain(|e| !out.gone.contains(&e.path));
                 }
                 for f in out.downloaded { if !c.shelf.contains(&f) { c.shelf.push(f) } }
-                c.nextcloud.shelf_record = synced;
+                c.sync.shelf.record = synced;
             });
         }
         if std::mem::take(&mut self.shelf.sync.again) && current { self.nextcloud_shelf_sync() }

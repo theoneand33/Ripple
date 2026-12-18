@@ -161,13 +161,13 @@ impl Settings {
             workflow_urls: edit(""),
             agent_dirs: edit(&cfg.agent_dirs.join("\n")),
             cliproxy_dir: edit(&cfg.cliproxy_dir),
-            nc_url: edit(&cfg.nextcloud.url),
-            nc_user: edit(&cfg.nextcloud.user),
+            nc_url: edit(&cfg.nc().url),
+            nc_user: edit(&cfg.nc().user),
             nc_password: TextEdit::new("").secure(),
-            nc_list: edit(&cfg.nextcloud.list),
-            nc_calendar: edit(&cfg.nextcloud.calendar),
+            nc_list: edit(&cfg.nc().list),
+            nc_calendar: edit(&cfg.nc().calendar),
             calendar_feeds: edit(&cfg.calendar_feeds.join("\n")),
-            nc_shelf: edit(&cfg.nextcloud.shelf_folder),
+            nc_shelf: edit(&cfg.nc().shelf_folder),
             folder: edit(""),
             folder_error: None,
             away: Vec::new(),
@@ -828,20 +828,20 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
             let mut rows = vec![
                 text("Notes, Tasks, Calendar and the Shelf sync with this account. Make an app password in Nextcloud under Settings → Security.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
                 stacked(s, "Nextcloud server", TextInput::new(&s.nc_url).width(None).label("Nextcloud server").placeholder("https://cloud.example.com")
-                    .binds(|s| &mut s.nc_url, |c, v| c.nextcloud.url = v.trim().into()).build(k)),
+                    .binds(|s| &mut s.nc_url, |c, v| c.nc_mut().url = v.trim().into()).build(k)),
                 stacked(s, "Nextcloud user", TextInput::new(&s.nc_user).width(None).label("Nextcloud user").placeholder("User name")
-                    .binds(|s| &mut s.nc_user, |c, v| c.nextcloud.user = v.trim().into()).build(k)),
-                stacked(s, "Nextcloud app password", TextInput::new(&s.nc_password).width(None).label("Nextcloud app password").secure().placeholder(if cfg.nextcloud.password.is_empty() { "App password" } else { "Saved" })
-                    .binds(|s| &mut s.nc_password, |c, v| c.nextcloud.password = v.into()).build(k)),
+                    .binds(|s| &mut s.nc_user, |c, v| c.nc_mut().user = v.trim().into()).build(k)),
+                stacked(s, "Nextcloud app password", TextInput::new(&s.nc_password).width(None).label("Nextcloud app password").secure().placeholder(if cfg.nc().password.is_empty() { "App password" } else { "Saved" })
+                    .binds(|s| &mut s.nc_password, |c, v| c.nc_mut().password = v.into()).build(k)),
             ];
             match list {
                 NextcloudList::Notes => {}
                 NextcloudList::Tasks => rows.push(stacked(s, "Nextcloud tasks list", TextInput::new(&s.nc_list).width(None).label("Nextcloud tasks list").placeholder("The first list with tasks")
-                    .binds(|s| &mut s.nc_list, |c, v| c.nextcloud.list = v.trim().into()).build(k))),
+                    .binds(|s| &mut s.nc_list, |c, v| c.nc_mut().list = v.trim().into()).build(k))),
                 NextcloudList::Calendar => rows.push(stacked(s, "Nextcloud calendar", TextInput::new(&s.nc_calendar).width(None).label("Nextcloud calendar").placeholder("The first calendar with events")
-                    .binds(|s| &mut s.nc_calendar, |c, v| c.nextcloud.calendar = v.trim().into()).build(k))),
+                    .binds(|s| &mut s.nc_calendar, |c, v| c.nc_mut().calendar = v.trim().into()).build(k))),
                 NextcloudList::Shelf => rows.push(stacked(s, "Nextcloud Shelf folder", TextInput::new(&s.nc_shelf).width(None).label("Nextcloud shelf folder").placeholder("Ripple Shelf")
-                    .binds(|s| &mut s.nc_shelf, |c, v| c.nextcloud.shelf_folder = v.trim().into()).build(k))),
+                    .binds(|s| &mut s.nc_shelf, |c, v| c.nc_mut().shelf_folder = v.trim().into()).build(k))),
             }
             section(s, "nextcloud", "Nextcloud", rows)
         }

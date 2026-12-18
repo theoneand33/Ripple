@@ -32,6 +32,7 @@ mod mirror;
 mod mac;
 mod net;
 mod nextcloud;
+mod sync;
 mod notify;
 mod ocr;
 mod paste;
@@ -327,7 +328,7 @@ fn island_spec() -> AppSpec<Island> {
                 s.mode = Mode::Large;
                 s.tab = Tab::Tasks;
                 s.cfg.tasks = vec![config::Item::new("Water the plants")];
-                s.nextcloud[nextcloud::Kind::Tasks].error = Some("Nextcloud refused the user or app password".into());
+                s.nextcloud[sync::Kind::Tasks].error = Some("Nextcloud refused the user or app password".into());
             }),
             ("calendar", |s| { s.mode = Mode::Large; s.tab = Tab::Calendar }),
             ("calendar-paged", |s| { s.mode = Mode::Large; s.tab = Tab::Calendar; s.calendar.offset = 1 }),
@@ -712,13 +713,13 @@ fn island_spec() -> AppSpec<Island> {
             ("shelf-sync-error", |s| { s.mode = Mode::Large; s.tab = Tab::Shelf; s.cfg.shelf = vec!["/home/me/photo.png".into()]; s.shelf.sync.error = Some("Nextcloud refused the user or app password".into()) }),
             ("shelf-unsynced", |s| {
                 s.mode = Mode::Large; s.tab = Tab::Shelf;
-                (s.cfg.nextcloud.url, s.cfg.nextcloud.user) = ("https://cloud.example".into(), "me".into());
+                (s.cfg.nc_mut().url, s.cfg.nc_mut().user) = ("https://cloud.example".into(), "me".into());
                 s.cfg.shelf = ["/home/me/Report final.pdf", "/home/me/Photos", "/home/me/notes.txt"].map(Into::into).into();
                 s.shelf.sync.unsynced = vec!["/home/me/Photos".into()];
             }),
             ("shelf-tracked", |s| {
                 s.mode = Mode::Large; s.tab = Tab::Shelf;
-                (s.cfg.nextcloud.url, s.cfg.nextcloud.user) = ("https://cloud.example".into(), "me".into());
+                (s.cfg.nc_mut().url, s.cfg.nc_mut().user) = ("https://cloud.example".into(), "me".into());
                 s.cfg.shelf = ["/home/me/Downloads/Boarding pass.pdf", "/home/me/Report final.pdf"].map(Into::into).into();
                 s.cfg.shelf_tracked = vec!["/home/me/Downloads/Boarding pass.pdf".into()];
             }),

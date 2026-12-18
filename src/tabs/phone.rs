@@ -222,7 +222,7 @@ mod tests {
         let mut s = Island::new(Store::memory(Config { shelf: vec!["/old".into()], ..Config::default() }), Vec::new());
         assert!(!s.phone_tick() && live(&s).is_none());
         // An earlier a.txt synced, and has since left the Shelf.
-        s.save(|c| c.nextcloud.shelf_record = vec![crate::config::ShelfSynced { path: dir.join("a.txt"), ..Default::default() }]);
+        s.save(|c| c.sync.shelf.record = vec![crate::config::ShelfSynced { path: dir.join("a.txt"), ..Default::default() }]);
         let t = transfer::start(std::net::Ipv4Addr::LOCALHOST, Job::Receive(dir.clone()), Limits { spare: 0, ..Limits::default() }).unwrap();
         let (url, status) = (t.url.clone(), t.status());
         s.shelf.phone = Open::new(Some(t), &url, 0, 0, status);
