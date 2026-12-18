@@ -310,7 +310,7 @@ pub fn view(s: &Island) -> El {
     if s.cfg.tasks.is_empty() { list = list.child(empty(s, "No tasks yet")) }
     let now = now_key();
     let mut tasks: Vec<_> = s.cfg.tasks.iter().map(|i| (i.key, Task::parse(&i.text, s.today))).collect();
-    tasks.sort_by_key(|(_, t)| (std::cmp::Reverse(t.priority), t.due_key().unwrap_or_else(|| "~".into())));
+    tasks.sort_by_key(|(_, t)| t.list_key(s.today));
     for (key, task) in tasks {
         let editing = s.tasks.draft.editing == Some(key);
         let overdue = task.due_key().is_some_and(|k| !rune::is_headless() && k <= now);
