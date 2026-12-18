@@ -12,7 +12,7 @@ use crate::icons;
 use crate::date::{days_in, format_date, shift_month, weekday};
 use crate::island::Island;
 use crate::ics::{event_day, event_days, event_parts, event_starts, feed_events, leading_time, meeting_link};
-use crate::nextcloud::Kind;
+use crate::sync::Kind;
 use crate::reminders::{Reminder, Source};
 
 #[derive(Default)]
@@ -151,7 +151,7 @@ fn start_edit(s: &mut Island, key: u64) {
 pub(super) fn entered(s: &mut Island) {
     (s.calendar.offset, s.calendar.day) = (0, None);
     if s.calendar.editing.is_some() { cancel_edit(s) }
-    s.nextcloud_sync(Kind::Events);
+    s.sync_items(Kind::Events);
     s.calendar_feeds_load();
 }
 
@@ -241,7 +241,7 @@ pub fn view(s: &Island) -> El {
     }
 
     let mut list = col().key("event-list").w_full().gap(6.0);
-    for e in [&s.nextcloud[Kind::Events].error, &s.calendar.feed_error].into_iter().flatten() {
+    for e in [&s.syncs[Kind::Events].error, &s.calendar.feed_error].into_iter().flatten() {
         list = list.child(text(e).font(s.cfg.font(12.0, 400.0)).color(fg.alpha(0.55 * fg.a)).wrap_anywhere());
     }
     let events = s.events_on(picked);
@@ -339,7 +339,7 @@ mod tests {
         s.calendar.event.replace_text("New");
         super::add_event(&mut s, &mut rune::Tx::default());
         assert_eq!((s.cfg.events[0].text.as_str(), s.cfg.events[0].key), ("2026-01-01 New", synced_key));
-        assert!(s.cfg.events[0].remote.is_some() && s.cfg.nextcloud.deleted_events.is_empty(), "it keeps its link, so sync writes over it");
+        assert!(s.cfg.events[0].remote.is_some() && s.cfg.sync.calendar.pending.is_empty(), "it keeps its link, so sync writes over it");
     }
 
     #[test]

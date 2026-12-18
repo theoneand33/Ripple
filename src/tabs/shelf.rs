@@ -128,11 +128,12 @@ fn select(s: &mut Island, path: &Path, mods: Mods) {
 /// Moves `files` into a new folder beside the first, which takes their place on the Shelf.
 fn new_folder(s: &mut Island, files: Vec<PathBuf>) {
     if files.is_empty() { return }
-    // Nextcloud syncs the Shelf's files, not folders: moving a synced file into one would delete
+    let provider = s.cfg.shelf_account().map_or("the provider", |a| a.provider());
+    // The provider syncs the Shelf's files, not folders: moving a synced file into one would delete
     // it there and on every other device.
-    if files.iter().any(|f| s.shelf_synced(f)) { s.shelf.status = "Synced files stay out of folders: Nextcloud would delete them".into(); return }
+    if files.iter().any(|f| s.shelf_synced(f)) { s.shelf.status = format!("Moving synced files into folders would remove them from {provider}"); return }
     // A running sync may be uploading them now, with no record yet to say so.
-    if s.shelf.sync.running { s.shelf.status = "Wait for the Nextcloud sync to finish".into(); return }
+    if s.shelf.sync.running { s.shelf.status = format!("Wait for the {provider} sync to finish"); return }
     s.shelf.selected.clear();
     let moved = files.clone();
     job(s, "Making the folder…", files, true, move || group(&moved));
@@ -441,7 +442,7 @@ fn menu(s: &Island, path: &Path, tile: El, layer: &mut Vec<El>) -> El {
     })));
     m.item(MenuItem::new("Copy Path").on_select_tx(act(|_, p, tx| tx.copy(p.display().to_string()))))
         .separator()
-        .item(MenuItem::new("Remove from Shelf").danger(true).on_select_tx(act(|s, p, _| { s.save(|c| c.shelf.retain(|f| *f != p)); s.nextcloud_shelf_sync() })))
+        .item(MenuItem::new("Remove from Shelf").danger(true).on_select_tx(act(|s, p, _| { s.save(|c| c.shelf.retain(|f| *f != p)); s.sync_shelf() })))
         .on_close(close_menu)
         .build(&s.cfg.kit(), layer)
 }
@@ -455,8 +456,8 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
         .child(text("Shelf").font(s.cfg.font(17.0, 700.0)).color(fg))
         .child(icon(&icons::INBOX, 16.0).color(muted).a11y_hidden());
     // Shelf files kept off Nextcloud: each tile says so, and this says why.
-    let tracked = |f: &PathBuf| s.cfg.nextcloud.enabled() && s.cfg.shelf_tracked.contains(f);
-    let left = |f: &PathBuf| s.cfg.nextcloud.enabled() && s.shelf.sync.unsynced.contains(f);
+    let tracked = |f: &PathBuf| s.cfg.shelf_account().is_some_and(|a| a.enabled()) && s.cfg.shelf_tracked.contains(f);
+    let left = |f: &PathBuf| s.cfg.shelf_account().is_some_and(|a| a.enabled()) && s.shelf.sync.unsynced.contains(f);
     let unsynced = |f: &PathBuf| tracked(f) || left(f);
     let why = if s.cfg.shelf.iter().any(left) { "Folders and missing files don't sync" } else if s.cfg.shelf.iter().any(tracked) { "Files from tracked folders don't sync" } else { "" };
     let status = if s.shelf.status.is_empty() { s.shelf.sync.error.as_deref().unwrap_or(why) } else { &s.shelf.status };
@@ -477,7 +478,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
             let mut gone = Vec::new();
             s.save(|c| gone = std::mem::take(&mut c.shelf));
             s.undo = Some(Undo::Shelf(gone));
-            s.nextcloud_shelf_sync();
+            s.sync_shelf();
         }));
     }
     let root = col().key("shelf").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(10.0).child(header);
@@ -517,7 +518,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
             .transition(Transition::opacity())
             .drag_out(move |_: &Island| Some(DragItem::new().file(&out)))
             .on_drag_end(move |s: &mut Island, outcome, _| {
-                if outcome == DragOutcome::Moved { s.save(|c| c.shelf.retain(|f| *f != moved)); s.nextcloud_shelf_sync() }
+                if outcome == DragOutcome::Moved { s.save(|c| c.shelf.retain(|f| *f != moved)); s.sync_shelf() }
                 // Back over the Island, the drop decides.
                 if !s.shelf.dropping { s.set_mode(Mode::Still) }
             })
@@ -530,7 +531,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
                             .pin(None, Some(-4.0), Some(-4.0), None).size(18.0, 18.0).center().radius(9.0)
                             .fill(fg.alpha(0.25 * fg.a)).hover(fg.alpha(0.4 * fg.a))
                             .child(icon(&icons::X, 11.0).color(fg).a11y_hidden())
-                            .on_press(move |s: &mut Island| { s.save(|c| c.shelf.retain(|f| *f != remove)); s.nextcloud_shelf_sync() }),
+                            .on_press(move |s: &mut Island| { s.save(|c| c.shelf.retain(|f| *f != remove)); s.sync_shelf() }),
                     ),
             )
             .child(label);
@@ -584,16 +585,16 @@ mod tests {
 
         // A file Nextcloud has too stays put: moved into a folder, the sync would delete it there.
         let mut cfg = Config::default();
-        (cfg.nextcloud.url, cfg.nextcloud.user) = ("https://cloud.example".into(), "me".into());
-        cfg.nextcloud.synced_with = cfg.nextcloud.account();
-        cfg.nextcloud.shelf_record = vec![ShelfSynced { remote: format!("{}/b.txt", cfg.nextcloud.shelf_folder()), path: dir.join("b.txt"), ..ShelfSynced::default() }];
+        (cfg.nc_mut().url, cfg.nc_mut().user) = ("https://cloud.example".into(), "me".into());
+        cfg.sync.shelf.synced_with = cfg.nc().account();
+        cfg.sync.shelf.record = vec![ShelfSynced { remote: format!("{}/b.txt", cfg.nc().shelf_folder()), path: dir.join("b.txt"), ..ShelfSynced::default() }];
         let mut s = Island::new(Store::memory(cfg), Vec::new());
         std::fs::write(dir.join("b.txt"), "b").unwrap();
         new_folder(&mut s, vec![dir.join("c.txt"), dir.join("b.txt")]);
         assert!(!s.shelf.status.is_empty() && dir.join("b.txt").exists());
         // Still so with sync turned off: turned back on, it would delete the moved file there.
         let mut cfg = s.cfg.clone();
-        cfg.nextcloud.url.clear();
+        cfg.nc_mut().url.clear();
         let mut s = Island::new(Store::memory(cfg), Vec::new());
         new_folder(&mut s, vec![dir.join("b.txt")]);
         assert!(!s.shelf.status.is_empty() && dir.join("b.txt").exists(), "sync off");

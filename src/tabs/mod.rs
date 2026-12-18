@@ -72,7 +72,7 @@ pub use teleprompter::Teleprompter;
 use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, el, icon, row, text, text_input};
 
 use crate::config::{Config, Item, Tab, Widget};
-use crate::nextcloud::{self, Kind};
+use crate::sync::Kind;
 use crate::icons;
 use crate::island::{Island, Mode};
 
@@ -238,10 +238,10 @@ fn load(s: &mut Island, tab: Tab) {
         Tab::ScreenTime => s.screen_time_load(),
         Tab::Weather => s.rain.close(),
         Tab::Controls => s.controls_load(),
-        Tab::Notes => s.nextcloud_sync(Kind::Notes),
+        Tab::Notes => s.sync_items(Kind::Notes),
         Tab::Tasks => tasks::entered(s),
         Tab::Calendar => calendar::entered(s),
-        Tab::Shelf => s.nextcloud_shelf_sync(),
+        Tab::Shelf => s.sync_shelf(),
         Tab::Plugins => s.plugins.scan(),
         Tab::Clipboard => s.clipboard.qr = None,
         // Seen: a rung timer leaves the compact Island.
@@ -330,15 +330,15 @@ impl Island {
     pub fn undo(&mut self) {
         match self.undo.take() {
             Some(Undo::Item(kind, i, item)) => {
-                let (key, syncing) = (item.key, self.nextcloud[kind].running);
-                self.save(|c| nextcloud::restore(c, kind, i, item, syncing));
+                let (key, syncing) = (item.key, self.syncs[kind].running);
+                self.save(|c| crate::sync::restore(c, kind, i, item, syncing));
                 if kind == Kind::Notes { self.open_note(self.cfg.notes.iter().position(|n| n.key == key).unwrap_or(0)) }
-                self.nextcloud_sync(kind);
+                self.sync_items(kind);
             }
             // Files dropped since stay in front.
             Some(Undo::Shelf(files)) => {
                 self.save(|c| { let back: Vec<_> = files.into_iter().filter(|f| !c.shelf.contains(f)).collect(); c.shelf.extend(back) });
-                self.nextcloud_shelf_sync();
+                self.sync_shelf();
             }
             // Swapped, so undoing again brings back the note's copy and what was typed in it.
             Some(Undo::Script(script)) => self.undo = Some(Undo::Script(self.prompter_replace(script))),

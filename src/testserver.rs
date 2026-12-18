@@ -87,3 +87,133 @@ fn connection(stream: TcpStream, handler: &Handler, on_ws: &WsHandler) {
     let mut stream = reader.into_inner();
     let _ = stream.write_all(&[out.as_bytes(), &response.body].concat());
 }
+
+/// A Google desktop grant and resource server. The first bearer only works for userinfo,
+/// forcing a refresh on the first API call. No request leaves the test listener.
+pub mod google {
+    use super::*;
+    use std::sync::Mutex;
+    use serde_json::{Value, json};
+    use crate::url::query_param;
+
+    #[derive(Default)]
+    pub struct State {
+        pub challenge: String,
+        pub scope: String,
+        pub refreshes: usize,
+        pub tasks: Vec<Value>,
+        pub conflict: bool,
+        pub files: Vec<Value>,
+        pub contents: std::collections::HashMap<String, String>,
+        pub trashed: Vec<String>,
+        pub chunks: Vec<String>,
+        pub folder_created: bool,
+    }
+
+    pub fn start() -> (String, Arc<Mutex<State>>) {
+        let state = Arc::new(Mutex::new(State::default()));
+        let server = state.clone();
+        let base = serve(move |r| server.lock().unwrap().handle(r));
+        (base, state)
+    }
+
+    impl State {
+        fn handle(&mut self, r: &Request) -> Response {
+            use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+            use sha2::{Digest, Sha256};
+            let path = r.path.split('?').next().unwrap();
+            let param = |key| query_param(&format!("?{}", r.body), key).unwrap_or_default();
+            if path == "/token" && r.method == "POST" && param("client_id") == "desktop" && param("client_secret") == "client-secret" {
+                if param("grant_type") == "authorization_code" && param("code") == "good" &&
+                    URL_SAFE_NO_PAD.encode(Sha256::digest(param("code_verifier"))) == self.challenge {
+                    return json(200, json!({"refresh_token":"refresh-private","access_token":"first-private","expires_in":3600,"scope":self.scope}))
+                }
+                if param("grant_type") == "refresh_token" && param("refresh_token") == "refresh-private" {
+                    self.refreshes += 1;
+                    return json(200, json!({"access_token":"fresh-private","expires_in":3600}))
+                }
+                return json(400, Value::Null)
+            }
+            if path == "/userinfo" && r.header("authorization") == Some("Bearer first-private") {
+                return json(200, json!({"sub":"123","email":"ripple@example.test"}))
+            }
+            if r.header("authorization") != Some("Bearer fresh-private") { return json(401, Value::Null) }
+            let body = || serde_json::from_str::<Value>(&r.body).unwrap_or_default();
+            let query = |key| query_param(&r.path, key).unwrap_or_default();
+            match (&*r.method, path) {
+                ("GET", "/users/@me/lists") if query("pageToken") == "next +" => json(200, json!({"items":[{"id":"work","title":"Work"}]})),
+                ("GET", "/users/@me/lists") => json(200, json!({"items":[{"id":"other","title":"Other"}],"nextPageToken":"next +"})),
+                ("GET", "/lists/work/tasks") if query("showCompleted") == "false" => {
+                    let open = self.tasks.iter().filter(|v| v["status"] != "completed").collect::<Vec<_>>();
+                    json(200, json!({"items":open}))
+                }
+                ("POST", "/lists/work/tasks") => {
+                    let mut row = body();
+                    row["id"] = json!(format!("new{}", self.tasks.len()));
+                    row["etag"] = json!("created");
+                    self.tasks.push(row.clone());
+                    json(200, row)
+                }
+                ("PATCH", path) if path.starts_with("/lists/work/tasks/") => {
+                    let id = path.rsplit('/').next().unwrap();
+                    let Some(row) = self.tasks.iter_mut().find(|v| v["id"] == id) else { return json(404, Value::Null) };
+                    if self.conflict || r.header("if-match") != row["etag"].as_str() { return json(412, Value::Null) }
+                    for (key, value) in body().as_object().unwrap() { row[key] = value.clone() }
+                    row["etag"] = json!("changed");
+                    json(200, row.clone())
+                }
+                ("GET", "/drive/v3/files") if query("q").contains("appProperties") => json(200, json!({"files":[]})),
+                ("POST", "/drive/v3/files") if body()["name"] == "Ripple Shelf" => {
+                    self.folder_created = true;
+                    json(200, json!({"id":"shelf"}))
+                }
+                ("GET", "/drive/v3/files/shelf") => json(200, json!({"id":"shelf","trashed":false,"mimeType":"application/vnd.google-apps.folder"})),
+                ("GET", "/drive/v3/files") if query("q").contains("'shelf' in parents") && query("fields").contains("md5Checksum") => {
+                    json(200, json!({"files":self.files}))
+                }
+                ("GET", path) if query("alt") == "media" => {
+                    let id = path.rsplit('/').next().unwrap();
+                    if let Some(data) = self.contents.get(id) { Response { status: 200, headers: vec![], body: data.clone() } }
+                    else { json(404, Value::Null) }
+                }
+                ("PATCH", path) if path.starts_with("/drive/v3/files/") && body()["trashed"] == true => {
+                    let id = path.rsplit('/').next().unwrap();
+                    self.trashed.push(id.into());
+                    self.files.retain(|v| v["id"] != id);
+                    json(200, json!({"id":id}))
+                }
+                ("POST" | "PATCH", path) if path.starts_with("/upload/drive/v3/files") && query("uploadType") == "multipart" => {
+                    let Some(boundary) = r.header("content-type").and_then(|s| s.split_once("boundary=")).map(|(_, b)| format!("--{b}")) else { return json(400, Value::Null) };
+                    let parts = r.body.split(&boundary).collect::<Vec<_>>();
+                    let content = |i: usize| parts[i].split_once("\r\n\r\n").unwrap().1.strip_suffix("\r\n").unwrap();
+                    let meta: Value = serde_json::from_str(content(1)).unwrap();
+                    let id = if r.method == "PATCH" { path.rsplit('/').next().unwrap().to_string() }
+                        else if meta["parents"] == json!(["shelf"]) { format!("uploaded{}", self.contents.len()) }
+                        else { return json(400, Value::Null) };
+                    let data = content(2);
+                    self.contents.insert(id.clone(), data.into());
+                    let file = json!({"id":id,"name":meta["name"],"size":data.len().to_string(),"md5Checksum":format!("hash-{data}")});
+                    if let Some(old) = self.files.iter_mut().find(|v| v["id"] == id) {
+                        old["md5Checksum"] = file["md5Checksum"].clone();
+                        old["size"] = file["size"].clone();
+                    } else { self.files.push(file.clone()) }
+                    json(200, file)
+                }
+                ("POST", "/upload/drive/v3/files") if query("uploadType") == "resumable" => {
+                    let mut res = json(200, Value::Null);
+                    res.headers.push(("location".into(), format!("http://{}/session", r.header("host").unwrap())));
+                    res
+                }
+                ("PUT", "/session") => {
+                    self.chunks.push(r.header("content-range").unwrap_or_default().into());
+                    if self.chunks.len() == 1 {
+                        return Response { status: 308, headers: vec![("range".into(), "bytes=0-2097151".into())], body: String::new() }
+                    }
+                    if r.body.len() != 4194304 || !r.body.starts_with("resume") { return json(400, Value::Null) }
+                    json(200, json!({"id":"large","md5Checksum":"large-hash"}))
+                }
+                _ => json(404, Value::Null),
+            }
+        }
+    }
+}

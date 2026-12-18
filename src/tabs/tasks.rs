@@ -16,7 +16,7 @@ use crate::date::{add_days, format_date};
 use crate::task::{Date, Every, Task, is_bangs, now_key};
 use crate::icons;
 use crate::island::Island;
-use crate::nextcloud::{self, Kind};
+use crate::sync::Kind;
 
 /// A time of day as typed: `9am`, `9:30pm`, `17:00`, `noon`. A bare number is no time.
 fn clock_time(w: &str) -> Option<(u32, u32)> {
@@ -169,7 +169,7 @@ fn add_task(s: &mut Island, _: &mut Tx) {
 /// As the tab opens: an edit left open is dropped, and the list syncs.
 pub(super) fn entered(s: &mut Island) {
     if s.tasks.draft.editing.is_some() { reset_draft(s) }
-    s.nextcloud_sync(Kind::Tasks);
+    s.sync_items(Kind::Tasks);
 }
 
 fn reset_draft(s: &mut Island) {
@@ -200,8 +200,8 @@ fn step_time((h, m): (u32, u32), by: i32) -> (u32, u32) {
 fn tick(s: &mut Island, key: u64, tx: &mut Tx) {
     // Done here, a rule only Nextcloud follows would end or come back wrong.
     let custom = s.cfg.tasks.iter().find(|t| t.key == key).is_some_and(|t| Task::parse(&t.text, s.today).every == Some(Every::Custom));
-    if custom && s.cfg.nextcloud.enabled() {
-        s.nextcloud[Kind::Tasks].error = Some("This task repeats by a rule only Nextcloud follows: tick it there".into());
+    if custom && let Some(account) = Kind::Tasks.account(&s.cfg).filter(|a| a.enabled()) {
+        s.syncs[Kind::Tasks].error = Some(format!("This repeat rule is managed in {}. Tick the task there.", account.provider()));
         return;
     }
     // A second tick lands the first at once.
@@ -233,12 +233,12 @@ fn finish(s: &mut Island, key: u64) {
     if s.tasks.draft.editing == Some(key) { reset_draft(s) }
     let today = s.today;
     s.save(|c| {
-        if let Some((i, item)) = nextcloud::remove(c, Kind::Tasks, key)
+        if let Some((i, item)) = crate::sync::remove(c, Kind::Tasks, key)
             && let Some(next) = Task::parse(&item.text, today).next(today) {
             c.tasks.insert(i.min(c.tasks.len()), Item::new(next.to_string()));
         }
     });
-    s.nextcloud_sync(Kind::Tasks);
+    s.sync_items(Kind::Tasks);
 }
 
 /// The tasks due by `now` (`YYYY-MM-DDTHH:MM`) that `reminded` doesn't hold yet, as their
@@ -304,7 +304,15 @@ pub fn view(s: &Island) -> El {
     let fg = s.cfg.text();
     let muted = fg.alpha(0.55 * fg.a);
     let mut list = col().key("task-list").w_full().gap(6.0);
-    if let Some(e) = &s.nextcloud[Kind::Tasks].error {
+    let account = Kind::Tasks.account(&s.cfg);
+    let provider = account.map_or("the source", |a| a.provider());
+    if let Some(source) = account.and_then(|a| a.task_source()) {
+        let caps = source.task_caps();
+        if !caps.priority && !caps.due_time && !caps.repeat {
+            list = list.child(text(format!("{provider} · Priority, time and repeats are saved in task notes.")).font(s.cfg.font(12.0, 400.0)).color(muted).wrap());
+        }
+    }
+    if let Some(e) = &s.syncs[Kind::Tasks].error {
         list = list.child(text(e).font(s.cfg.font(12.0, 400.0)).color(muted).wrap_anywhere());
     }
     if s.cfg.tasks.is_empty() { list = list.child(empty(s, "No tasks yet")) }
@@ -319,7 +327,7 @@ pub fn view(s: &Island) -> El {
             meta = meta.child(text(due_label(&task, s.today)).font(s.cfg.font(12.0, 600.0)).color(if overdue { accent::red() } else { muted }));
         }
         if let Some(every) = task.every {
-            let label = if every == Every::Custom { "↻ repeats (set in Nextcloud)".to_string() } else { format!("↻ every {}", every.name()) };
+            let label = if every == Every::Custom { format!("↻ repeats (set in {provider})") } else { format!("↻ every {}", every.name()) };
             meta = meta.child(text(label).font(s.cfg.font(12.0, 500.0)).color(muted));
         }
         let title = crate::links::plain(&task.title);
@@ -503,11 +511,11 @@ mod tests {
         use crate::config::{Config, Item, Nextcloud, Store};
         use crate::island::Island;
         let nextcloud = Nextcloud { url: "https://cloud.example.com".into(), user: "me".into(), ..Nextcloud::default() };
-        let mut s = Island::new(Store::memory(Config { tasks: vec![Item::new("Bins due:2026-01-01 every:custom")], nextcloud, ..Config::default() }), Vec::new());
+        let mut s = Island::new(Store::memory(Config { tasks: vec![Item::new("Bins due:2026-01-01 every:custom")], accounts: vec![crate::config::Account::Nextcloud(nextcloud)], ..Config::default() }), Vec::new());
         let key = s.cfg.tasks[0].key;
         super::tick(&mut s, key, &mut rune::Tx::default());
         assert_eq!(s.cfg.tasks.len(), 1);
-        assert!(s.nextcloud[crate::nextcloud::Kind::Tasks].error.is_some());
+        assert!(s.syncs[crate::sync::Kind::Tasks].error.is_some());
     }
 
     #[test]

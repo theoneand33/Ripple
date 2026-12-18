@@ -13,7 +13,7 @@ use super::{Scrolls, empty, field, tool, undo_button};
 use crate::config::{Config, Item, Tab};
 use crate::icons;
 use crate::island::Island;
-use crate::nextcloud::Kind;
+use crate::sync::Kind;
 
 pub struct Notes {
     pub editor: TextEdit,
@@ -81,7 +81,7 @@ impl Island {
         self.store.flush();
         if edited.elapsed().as_secs() >= 2 {
             self.notes.edited = None;
-            self.nextcloud_sync(Kind::Notes);
+            self.sync_items(Kind::Notes);
         }
     }
 
@@ -305,7 +305,7 @@ pub fn view(s: &Island) -> El {
         .child(text("Notes").font(s.cfg.font(17.0, 700.0)).color(fg))
         .child(text(s.cfg.notes.len().to_string()).font(s.cfg.font(15.0, 500.0).features("'tnum' 1")).color(muted))
         .child(el().grow(1.0));
-    if let Some(e) = &s.nextcloud[Kind::Notes].error {
+    if let Some(e) = &s.syncs[Kind::Notes].error {
         header = header.child(text(e).font(s.cfg.font(12.0, 400.0)).color(muted).shrink().min_w(0.0).truncate());
     }
     if let Some(undo) = undo_button(s, Tab::Notes) { header = header.child(undo) }

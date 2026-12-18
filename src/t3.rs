@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::config::T3Device;
-use crate::url::{origin as origin_of, percent_decode, percent_encode};
+use crate::url::{origin as origin_of, query_param, random_bytes, percent_encode};
 
 /// T3's runtime mode when its settings name none.
 const DEFAULT_RUNTIME: &str = "full-access";
@@ -96,26 +96,12 @@ fn path_of(url: &str) -> &str {
     path.split('?').next().unwrap_or(path)
 }
 
-fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
-    let mut bytes = [0u8; N];
-    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
-    Ok(bytes)
-}
-
 fn uuid_v4() -> Result<String, String> {
     let mut b = random_bytes::<16>()?;
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
     Ok(format!("{}-{}-{}-{}-{}", &hex[..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..]))
-}
-
-fn query_param(url: &str, name: &str) -> Option<String> {
-    let query = url.split_once('?')?.1.split('#').next()?;
-    query.split('&').find_map(|pair| {
-        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
-        (k == name).then(|| percent_decode(&v.replace('+', " ")))
-    })
 }
 
 /// One HTTP exchange. A failed status is an error carrying the server's own message.
