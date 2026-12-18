@@ -105,7 +105,7 @@ impl Island {
 
     /// Syncs the Shelf with its Nextcloud folder in the background, as `sync_items` does a kind.
     pub fn sync_shelf(&mut self) {
-        let source = self.cfg.shelf_account().filter(|a| a.enabled()).cloned();
+        let source = self.cfg.shelf_account().filter(|a| a.enabled() && a.file_store().is_some()).cloned();
         if self.shelf.sync.running {
             if source.is_some() { self.shelf.sync.again = true } else { self.shelf.sync.forget() }
             return;
@@ -117,7 +117,7 @@ impl Island {
         let account = source.identity();
         let base = self.shelf_base().to_vec();
         let files = self.shelf_syncs();
-        me.spawn(move || source.file_store().files(&files, &base, &cache), move |s, out| s.shelf_synced_result(&account, out));
+        me.spawn(move || source.file_store().unwrap().files(&files, &base, &cache), move |s, out| s.shelf_synced_result(&account, out));
     }
 
     /// The Shelf files Nextcloud syncs. Not tracked ones: they came by themselves, so sending one

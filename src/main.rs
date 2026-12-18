@@ -1077,6 +1077,8 @@ fn settings_spec() -> AppSpec<Settings> {
                 s.cfg.shelf_folders = ["/home/me/Downloads", "/run/media/me/Camera/DCIM/100CANON"].map(Into::into).into();
                 s.away = vec!["/run/media/me/Camera/DCIM/100CANON".into()];
             }),
+            ("panel-google-tasks", |s| s.google_scene(sync::google::Service::Tasks)),
+            ("panel-google-drive", |s| s.google_scene(sync::google::Service::Drive)),
             ("panel-tasks", |s| s.page = Page::Tab(Tab::Tasks)),
             ("panel-music-refused", |s| { s.page = Page::Tab(Tab::Overview); s.audio_access = Some(system::AudioAccess::Denied) }),
         ],
@@ -1095,6 +1097,8 @@ fn settings_window<S: 'static>(app: &mut App<S>, state: Settings, deferred: bool
     // Headless, a scene's own apps stay.
     if !rune::is_headless() {
         let handle = settings.clone();
+        let me = handle.clone();
+        handle.update(move |s, _| s.me = Some(me));
         std::thread::spawn(move || { let apps = system::discover_apps(); handle.update(move |s, _| s.installed = apps) });
     }
     (settings, window)

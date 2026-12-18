@@ -1,5 +1,8 @@
 //! The Settings window. Every change saves at once and the Island picks it up.
 
+mod accounts;
+use accounts::Target;
+
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::collections::HashMap;
@@ -67,6 +70,8 @@ impl AppField {
 }
 
 pub struct Settings {
+    pub me: Option<rune::AppHandle<Settings>>,
+    accounts: accounts::Editors,
     pub store: Store,
     pub cfg: Config,
     pub island: Option<Host>,
@@ -98,13 +103,7 @@ pub struct Settings {
     workflow_urls: TextEdit,
     agent_dirs: TextEdit,
     cliproxy_dir: TextEdit,
-    nc_url: TextEdit,
-    nc_user: TextEdit,
-    nc_password: TextEdit,
-    nc_list: TextEdit,
-    nc_calendar: TextEdit,
     calendar_feeds: TextEdit,
-    nc_shelf: TextEdit,
     /// The folder to track being typed, and why the last one wasn't added.
     pub folder: TextEdit,
     folder_error: Option<String>,
@@ -142,6 +141,8 @@ impl Settings {
         let cfg = store.get();
         let edit = |s: &str| TextEdit::new(s);
         Settings {
+            me: None,
+            accounts: accounts::Editors::new(&cfg),
             bg_color: edit(&cfg.bg_color),
             text_color: edit(&cfg.text_color),
             bg_image: edit(&cfg.bg_image),
@@ -161,13 +162,7 @@ impl Settings {
             workflow_urls: edit(""),
             agent_dirs: edit(&cfg.agent_dirs.join("\n")),
             cliproxy_dir: edit(&cfg.cliproxy_dir),
-            nc_url: edit(&cfg.nc().url),
-            nc_user: edit(&cfg.nc().user),
-            nc_password: TextEdit::new("").secure(),
-            nc_list: edit(&cfg.nc().list),
-            nc_calendar: edit(&cfg.nc().calendar),
             calendar_feeds: edit(&cfg.calendar_feeds.join("\n")),
-            nc_shelf: edit(&cfg.nc().shelf_folder),
             folder: edit(""),
             folder_error: None,
             away: Vec::new(),
@@ -373,7 +368,7 @@ impl Settings {
         new.retain(|n| !held.iter().any(|h| h.0 == n.0));
         self.store.update(|c| *c = cfg);
         let fresh = Settings::new(self.store.clone(), self.island.clone(), &[]);
-        *self = Settings { screens: std::mem::take(&mut self.screens), installed: std::mem::take(&mut self.installed), away: std::mem::take(&mut self.away), page: self.page, ..fresh };
+        *self = Settings { me: self.me.clone(), screens: std::mem::take(&mut self.screens), installed: std::mem::take(&mut self.installed), away: std::mem::take(&mut self.away), page: self.page, ..fresh };
         self.save(|_| {});
         if let Some(island) = &self.island { island.hold_hotkeys(new) }
         self.transfer = Some("Imported".into());
@@ -630,11 +625,8 @@ fn tab_pages(cfg: &Config) -> impl Iterator<Item = Page> + '_ {
 
 /// A part of a tab's settings page; tabs that share a feature share its section.
 #[derive(Clone, Copy)]
-enum Section { Search, Weather, Water, Music, Contributions, QuickApps, Workflows, Ai, T3, Limits, Nextcloud(NextcloudList), EventAlerts, CalendarLinks, Sure, Discord, Pomodoro, TrackedFolders }
+enum Section { Search, Weather, Water, Music, Contributions, QuickApps, Workflows, Ai, T3, Limits, Accounts(Target), EventAlerts, CalendarLinks, Sure, Discord, Pomodoro, TrackedFolders }
 
-/// The list a Nextcloud section names besides the account: the one its tab syncs with.
-#[derive(Clone, Copy)]
-enum NextcloudList { Notes, Tasks, Calendar, Shelf }
 
 /// A tab's settings page, top to bottom; empty for a tab without one.
 fn sections(tab: Tab) -> &'static [Section] {
@@ -648,10 +640,10 @@ fn sections(tab: Tab) -> &'static [Section] {
         Tab::Assistant | Tab::Translate => &[Section::Ai],
         Tab::T3 => &[Section::T3],
         Tab::Limits => &[Section::Limits],
-        Tab::Notes => &[Section::Nextcloud(NextcloudList::Notes)],
-        Tab::Tasks => &[Section::Nextcloud(NextcloudList::Tasks)],
-        Tab::Calendar => &[Section::Nextcloud(NextcloudList::Calendar), Section::EventAlerts, Section::CalendarLinks],
-        Tab::Shelf => &[Section::TrackedFolders, Section::Nextcloud(NextcloudList::Shelf)],
+        Tab::Notes => &[Section::Accounts(Target::Notes)],
+        Tab::Tasks => &[Section::Accounts(Target::Tasks)],
+        Tab::Calendar => &[Section::Accounts(Target::Calendar), Section::EventAlerts, Section::CalendarLinks],
+        Tab::Shelf => &[Section::TrackedFolders, Section::Accounts(Target::Shelf)],
         Tab::Stocks => &[Section::Sure],
         Tab::Discord => &[Section::Discord],
         Tab::Pomodoro => &[Section::Pomodoro],
@@ -823,28 +815,7 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
             TextInput::new(&s.cliproxy_dir).width(None).label("CLIProxyAPI auth folder").placeholder("~/.cli-proxy-api")
                 .binds(|s| &mut s.cliproxy_dir, |c, v| c.cliproxy_dir = v.trim().into()).build(k),
         ]),
-        Section::Nextcloud(list) => {
-            // Labels name Nextcloud: a search lists these beside other pages' rows.
-            let mut rows = vec![
-                text("Notes, Tasks, Calendar and the Shelf sync with this account. Make an app password in Nextcloud under Settings → Security.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
-                stacked(s, "Nextcloud server", TextInput::new(&s.nc_url).width(None).label("Nextcloud server").placeholder("https://cloud.example.com")
-                    .binds(|s| &mut s.nc_url, |c, v| c.nc_mut().url = v.trim().into()).build(k)),
-                stacked(s, "Nextcloud user", TextInput::new(&s.nc_user).width(None).label("Nextcloud user").placeholder("User name")
-                    .binds(|s| &mut s.nc_user, |c, v| c.nc_mut().user = v.trim().into()).build(k)),
-                stacked(s, "Nextcloud app password", TextInput::new(&s.nc_password).width(None).label("Nextcloud app password").secure().placeholder(if cfg.nc().password.is_empty() { "App password" } else { "Saved" })
-                    .binds(|s| &mut s.nc_password, |c, v| c.nc_mut().password = v.into()).build(k)),
-            ];
-            match list {
-                NextcloudList::Notes => {}
-                NextcloudList::Tasks => rows.push(stacked(s, "Nextcloud tasks list", TextInput::new(&s.nc_list).width(None).label("Nextcloud tasks list").placeholder("The first list with tasks")
-                    .binds(|s| &mut s.nc_list, |c, v| c.nc_mut().list = v.trim().into()).build(k))),
-                NextcloudList::Calendar => rows.push(stacked(s, "Nextcloud calendar", TextInput::new(&s.nc_calendar).width(None).label("Nextcloud calendar").placeholder("The first calendar with events")
-                    .binds(|s| &mut s.nc_calendar, |c, v| c.nc_mut().calendar = v.trim().into()).build(k))),
-                NextcloudList::Shelf => rows.push(stacked(s, "Nextcloud Shelf folder", TextInput::new(&s.nc_shelf).width(None).label("Nextcloud shelf folder").placeholder("Ripple Shelf")
-                    .binds(|s| &mut s.nc_shelf, |c, v| c.nc_mut().shelf_folder = v.trim().into()).build(k))),
-            }
-            section(s, "nextcloud", "Nextcloud", rows)
-        }
+        Section::Accounts(target) => accounts::view(s, k, target),
         Section::TrackedFolders => {
             let mut list = col().key("tracked-folders-list").w_full().gap(6.0)
                 .child(row().key("add-folder").w_full().gap(8.0).center_y()
@@ -863,7 +834,7 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                         .on_press(move |s: &mut Settings| s.save(|c| { if i < c.shelf_folders.len() { c.shelf_folders.remove(i); } })).build(k).key(format!("untrack-folder-{i}"))));
             }
             section(s, "tracked-folders", "Tracked folders", vec![
-                text(format!("A file that is new in one of these folders joins the Shelf once it is fully written, and stays where it is. Files already there, files that arrive while Ripple is closed, hidden files and subfolders don't. The Shelf keeps the newest {} and never syncs them with Nextcloud.", tabs::SHELF_TRACKED)).font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
+                text(format!("A file that is new in one of these folders joins the Shelf once it is fully written, and stays where it is. Files already there, files that arrive while Ripple is closed, hidden files and subfolders don't. The Shelf keeps the newest {} and never syncs them to the cloud.", tabs::SHELF_TRACKED)).font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
                 stacked(s, "Add new files in these folders to the Shelf", list),
             ])
         }

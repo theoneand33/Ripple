@@ -502,6 +502,7 @@ pub struct Nextcloud {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Account {
     Nextcloud(Nextcloud),
+    Google(crate::sync::google::Google),
 }
 
 /// Account slots are stable. Slot zero is the original Nextcloud account.
@@ -769,6 +770,7 @@ pub struct Config {
     pub event_alert_minutes: u32,
     /// Calendar: ICS links (Google, Outlook, iCloud) shown read-only beside the events.
     pub calendar_feeds: Vec<String>,
+    pub google_client: crate::sync::google::DesktopClient,
     pub accounts: Vec<Account>,
     pub sync: SyncSettings,
     #[serde(rename = "nextcloud", skip_serializing)]
@@ -936,6 +938,7 @@ impl Default for Config {
             events: Vec::new(),
             event_alert_minutes: 10,
             calendar_feeds: Vec::new(),
+            google_client: Default::default(),
             accounts: vec![Account::Nextcloud(Nextcloud::default())],
             sync: Default::default(),
             legacy_sync: None,
@@ -986,13 +989,14 @@ impl Config {
     pub fn compact_h(&self) -> f32 { if self.notch_mode { 34.0 } else { 40.0 } }
 
     /// Repairs what a hand-edited or older file can get wrong.
+    #[cfg(test)]
     pub fn nc(&self) -> &Nextcloud {
-        let Account::Nextcloud(nc) = &self.accounts[0];
+        let Account::Nextcloud(nc) = &self.accounts[0] else { unreachable!("slot zero is Nextcloud") };
         nc
     }
 
     pub fn nc_mut(&mut self) -> &mut Nextcloud {
-        let Account::Nextcloud(nc) = &mut self.accounts[0];
+        let Account::Nextcloud(nc) = &mut self.accounts[0] else { unreachable!("slot zero is Nextcloud") };
         nc
     }
 
@@ -1007,7 +1011,9 @@ impl Config {
                 shelf: ShelfBinding { account: 0, synced_with: old.synced_with, record: old.shelf_record },
             };
         }
-        if self.accounts.is_empty() { self.accounts.push(Account::Nextcloud(Default::default())) }
+        if !matches!(self.accounts.first(), Some(Account::Nextcloud(_))) {
+            self.accounts.insert(0, Account::Nextcloud(Default::default()));
+        }
         let mut seen = Vec::new();
         self.tab_order.retain(|t| !seen.contains(t) && { seen.push(*t); true });
         // Tabs added after the order was saved go at the end.
@@ -1235,6 +1241,11 @@ pub fn parse_color(s: &str) -> Option<Color> {
 
 /// The settings as Settings → Export writes them: prefs.json's own shape.
 pub fn export(cfg: &Config) -> String {
+    let mut cfg = cfg.clone();
+    cfg.google_client.secret.clear();
+    for account in &mut cfg.accounts {
+        if let Account::Google(g) = account { g.redact() }
+    }
     serde_json::to_string_pretty(&serde_json::json!({ "settings": cfg })).unwrap_or_default()
 }
 

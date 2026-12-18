@@ -1,4 +1,6 @@
 //! Merge a provider snapshot with local changes, including edits made during a sync.
+pub mod google;
+
 use std::path::{Path, PathBuf};
 use crate::config::{Account, Config, Item, Remote, ShelfSynced, Binding};
 
@@ -29,24 +31,25 @@ pub trait FileStore {
 
 impl Account {
     pub fn identity(&self) -> String {
-        match self { Account::Nextcloud(nc) => nc.account() }
+        match self { Account::Nextcloud(nc) => nc.account(), Account::Google(g) => format!("google:{}", g.subject) }
     }
 
     pub fn enabled(&self) -> bool {
-        match self { Account::Nextcloud(nc) => nc.enabled() }
+        match self { Account::Nextcloud(nc) => nc.enabled(), Account::Google(g) => g.connected() }
     }
 
-    pub fn task_source(&self) -> &dyn TaskSource {
-        match self { Account::Nextcloud(nc) => nc }
+    pub fn task_source(&self) -> Option<&dyn TaskSource> {
+        match self { Account::Nextcloud(nc) => Some(nc), Account::Google(_) => None }
     }
 
-    pub fn file_store(&self) -> &dyn FileStore {
-        match self { Account::Nextcloud(nc) => nc }
+    pub fn file_store(&self) -> Option<&dyn FileStore> {
+        match self { Account::Nextcloud(nc) => Some(nc), Account::Google(_) => None }
     }
 
     pub fn sync_items(&self, kind: Kind, items: &[Item], pending: &[String], today: crate::task::Date) -> Outcome {
         match (kind, self) {
-            (Kind::Tasks, _) => self.task_source().tasks(items, pending, today),
+            (Kind::Tasks, _) => self.task_source().map(|source| source.tasks(items, pending, today)).unwrap_or_else(|| Outcome { error: Some("Unsupported task source".into()), ..Default::default() }),
+            (_, Account::Google(_)) => Outcome { error: Some("Unsupported Google service".into()), ..Default::default() },
             (_, Account::Nextcloud(nc)) => crate::nextcloud::sync(nc, kind, items, pending, today),
         }
     }
@@ -98,7 +101,7 @@ pub fn remove(c: &mut Config, kind: Kind, key: u64) -> Option<(usize, Item)> {
 }
 
 /// Puts a removed item back at `at`. A removal not yet sent is called off and the item keeps its
-/// the server link. One sent, or maybe in the sync running now, goes through, and the item
+/// server link. One sent, or maybe in the sync running now, goes through, and the item
 /// uploads afresh: a kept link to a deleted copy would make `apply` drop it.
 pub fn restore(c: &mut Config, kind: Kind, at: usize, item: Item, syncing: bool) {
     let (items, pending) = kind.lists(c);
