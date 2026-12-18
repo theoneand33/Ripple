@@ -244,3 +244,6 @@ impl<'a> Api<'a> {
         Ok(rows)
     }
 }
+
+#[cfg(test)]
+mod tests;
