@@ -450,7 +450,7 @@ pub struct Island {
     /// The link picker under the note or task being typed.
     pub picker: crate::links::Picker,
     /// Nextcloud sync of Notes, Tasks and events, by `sync::Kind`.
-    pub nextcloud: tabs::Syncs,
+    pub syncs: tabs::Syncs,
     pub stremflix: tabs::Stremflix,
     /// The System tab's figures; None until the first sample.
     pub stats: Option<system::Stats>,
@@ -618,7 +618,7 @@ impl Island {
             calendar: tabs::Calendar::default(),
             notes: tabs::Notes::new(&cfg),
             picker: Default::default(),
-            nextcloud: Default::default(),
+            syncs: Default::default(),
             stremflix: tabs::Stremflix::default(),
             stats: None,
             hardware: None,

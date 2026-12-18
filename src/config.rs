@@ -595,6 +595,8 @@ mod saved_path {
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShelfSynced {
+    /// Opaque file ID for stores that allow several files at the same path.
+    pub id: String,
     /// The Nextcloud file, as `folder/name`. The name differs from the Shelf file's when two share one.
     pub remote: String,
     #[serde(with = "saved_path")]

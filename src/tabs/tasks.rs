@@ -169,7 +169,7 @@ fn add_task(s: &mut Island, _: &mut Tx) {
 /// As the tab opens: an edit left open is dropped, and the list syncs.
 pub(super) fn entered(s: &mut Island) {
     if s.tasks.draft.editing.is_some() { reset_draft(s) }
-    s.nextcloud_sync(Kind::Tasks);
+    s.sync_items(Kind::Tasks);
 }
 
 fn reset_draft(s: &mut Island) {
@@ -200,8 +200,8 @@ fn step_time((h, m): (u32, u32), by: i32) -> (u32, u32) {
 fn tick(s: &mut Island, key: u64, tx: &mut Tx) {
     // Done here, a rule only Nextcloud follows would end or come back wrong.
     let custom = s.cfg.tasks.iter().find(|t| t.key == key).is_some_and(|t| Task::parse(&t.text, s.today).every == Some(Every::Custom));
-    if custom && s.cfg.nc().enabled() {
-        s.nextcloud[Kind::Tasks].error = Some("This task repeats by a rule only Nextcloud follows: tick it there".into());
+    if custom && Kind::Tasks.account(&s.cfg).is_some_and(|a| a.enabled()) {
+        s.syncs[Kind::Tasks].error = Some("This task repeats by a rule only Nextcloud follows: tick it there".into());
         return;
     }
     // A second tick lands the first at once.
@@ -238,7 +238,7 @@ fn finish(s: &mut Island, key: u64) {
             c.tasks.insert(i.min(c.tasks.len()), Item::new(next.to_string()));
         }
     });
-    s.nextcloud_sync(Kind::Tasks);
+    s.sync_items(Kind::Tasks);
 }
 
 /// The tasks due by `now` (`YYYY-MM-DDTHH:MM`) that `reminded` doesn't hold yet, as their
@@ -304,7 +304,7 @@ pub fn view(s: &Island) -> El {
     let fg = s.cfg.text();
     let muted = fg.alpha(0.55 * fg.a);
     let mut list = col().key("task-list").w_full().gap(6.0);
-    if let Some(e) = &s.nextcloud[Kind::Tasks].error {
+    if let Some(e) = &s.syncs[Kind::Tasks].error {
         list = list.child(text(e).font(s.cfg.font(12.0, 400.0)).color(muted).wrap_anywhere());
     }
     if s.cfg.tasks.is_empty() { list = list.child(empty(s, "No tasks yet")) }
@@ -507,7 +507,7 @@ mod tests {
         let key = s.cfg.tasks[0].key;
         super::tick(&mut s, key, &mut rune::Tx::default());
         assert_eq!(s.cfg.tasks.len(), 1);
-        assert!(s.nextcloud[crate::sync::Kind::Tasks].error.is_some());
+        assert!(s.syncs[crate::sync::Kind::Tasks].error.is_some());
     }
 
     #[test]

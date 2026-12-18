@@ -11,11 +11,11 @@ use serde_json::{Value, json};
 
 #[cfg(test)]
 use crate::config::Config;
-use crate::config::{ Item, Nextcloud, Remote, ShelfSynced};
+use crate::config::{Item, Nextcloud, Remote, ShelfSynced};
 use crate::url::{percent_decode, percent_encode};
 use crate::ics::{completed, edited_event, edited_task, event, event_day, event_reaches, new_event, new_task, open_task};
 
-use crate::sync::{Kind, Outcome, ShelfOutcome, stamp, free_name, savable};
+use crate::sync::{FileCaps, FileStore, TaskCaps, TaskSource, Kind, Outcome, ShelfOutcome, stamp, free_name, savable};
 #[cfg(test)]
 use crate::sync::{apply, remove, restore, prune_shelf_cache};
 /// The file name a `shelf_record` entry has in `folder`, if it is in that folder.
@@ -379,7 +379,7 @@ fn shelf(c: &Client, folder: &str, files: &[PathBuf], base: &[ShelfSynced], cach
     };
     let listed = |name: &str| listing.iter().any(|f| f.name == name);
     let etag_of = |name: &str| listing.iter().find(|f| f.name == name).map(|f| f.etag.clone()).unwrap_or_default();
-    let record = |name: &str, path: &Path, (size, modified): (u64, u64), etag: String| ShelfSynced { remote: format!("{folder}/{name}"), path: path.to_path_buf(), size, modified, etag };
+    let record = |name: &str, path: &Path, (size, modified): (u64, u64), etag: String| ShelfSynced { id: String::new(), remote: format!("{folder}/{name}"), path: path.to_path_buf(), size, modified, etag };
     // The record's files in this folder; one on neither side any more is forgotten.
     let base: Vec<(&str, &ShelfSynced)> = base.iter().filter_map(|e| Some((in_folder(&e.remote, folder)?, e))).filter(|(n, e)| files.contains(&e.path) || listed(n)).collect();
     let synced = out.synced.insert(base.iter().map(|(_, e)| (*e).clone()).collect());
@@ -759,7 +759,7 @@ mod tests {
         for name in names { std::fs::write(t(name), name).unwrap() }
         let rec = |name: &str, path: PathBuf| {
             let (size, modified) = stamp(&path).unwrap_or_default();
-            ShelfSynced { remote: format!("Ripple Shelf/{name}"), path, size, modified, etag: String::new() }
+            ShelfSynced { id: String::new(), remote: format!("Ripple Shelf/{name}"), path, size, modified, etag: String::new() }
         };
         // dropped.txt left the Shelf here and old.txt left Nextcloud since the last sync; edited.txt
         // changed here; forgotten.txt is on neither side.
@@ -852,7 +852,7 @@ mod tests {
         for (n, b) in [("theirs.txt", "v1"), ("both.txt", "mine v2"), ("legacy.txt", "v1"), ("grown.txt", "v1")] { std::fs::write(t(n), b).unwrap() }
         let rec = |name: &str, etag: &str| {
             let (size, modified) = stamp(&t(name)).unwrap();
-            ShelfSynced { remote: format!("Ripple Shelf/{name}"), path: t(name), size, modified, etag: etag.into() }
+            ShelfSynced { id: String::new(), remote: format!("Ripple Shelf/{name}"), path: t(name), size, modified, etag: etag.into() }
         };
         // Since the last sync theirs.txt changed there; both.txt changed on both sides; legacy.txt
         // was recorded before ETags were kept, and so was grown.txt, which since grew there.
@@ -960,5 +960,23 @@ mod tests {
         assert!(puts[0].2.contains("STATUS:COMPLETED"));
         assert!(puts[1].2.contains("SUMMARY:New one") && puts[1].2.contains("UID:ripple-00000000000000ab"));
         assert_eq!(puts.len(), 2, "the claimed task was not uploaded");
+    }
+}
+
+impl TaskSource for Nextcloud {
+    fn task_caps(&self) -> TaskCaps {
+        TaskCaps { priority: true, due_time: true, repeat: true, subtasks: false }
+    }
+
+    fn tasks(&self, items: &[Item], pending: &[String], today: crate::task::Date) -> Outcome {
+        sync(self, Kind::Tasks, items, pending, today)
+    }
+}
+
+impl FileStore for Nextcloud {
+    fn file_caps(&self) -> FileCaps { FileCaps { duplicate_names: false, trash: false } }
+
+    fn files(&self, files: &[PathBuf], base: &[ShelfSynced], cache: &Path) -> ShelfOutcome {
+        sync_shelf(self, files, base, cache)
     }
 }

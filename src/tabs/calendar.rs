@@ -151,7 +151,7 @@ fn start_edit(s: &mut Island, key: u64) {
 pub(super) fn entered(s: &mut Island) {
     (s.calendar.offset, s.calendar.day) = (0, None);
     if s.calendar.editing.is_some() { cancel_edit(s) }
-    s.nextcloud_sync(Kind::Events);
+    s.sync_items(Kind::Events);
     s.calendar_feeds_load();
 }
 
@@ -241,7 +241,7 @@ pub fn view(s: &Island) -> El {
     }
 
     let mut list = col().key("event-list").w_full().gap(6.0);
-    for e in [&s.nextcloud[Kind::Events].error, &s.calendar.feed_error].into_iter().flatten() {
+    for e in [&s.syncs[Kind::Events].error, &s.calendar.feed_error].into_iter().flatten() {
         list = list.child(text(e).font(s.cfg.font(12.0, 400.0)).color(fg.alpha(0.55 * fg.a)).wrap_anywhere());
     }
     let events = s.events_on(picked);

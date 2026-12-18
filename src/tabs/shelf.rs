@@ -441,7 +441,7 @@ fn menu(s: &Island, path: &Path, tile: El, layer: &mut Vec<El>) -> El {
     })));
     m.item(MenuItem::new("Copy Path").on_select_tx(act(|_, p, tx| tx.copy(p.display().to_string()))))
         .separator()
-        .item(MenuItem::new("Remove from Shelf").danger(true).on_select_tx(act(|s, p, _| { s.save(|c| c.shelf.retain(|f| *f != p)); s.nextcloud_shelf_sync() })))
+        .item(MenuItem::new("Remove from Shelf").danger(true).on_select_tx(act(|s, p, _| { s.save(|c| c.shelf.retain(|f| *f != p)); s.sync_shelf() })))
         .on_close(close_menu)
         .build(&s.cfg.kit(), layer)
 }
@@ -455,8 +455,8 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
         .child(text("Shelf").font(s.cfg.font(17.0, 700.0)).color(fg))
         .child(icon(&icons::INBOX, 16.0).color(muted).a11y_hidden());
     // Shelf files kept off Nextcloud: each tile says so, and this says why.
-    let tracked = |f: &PathBuf| s.cfg.nc().enabled() && s.cfg.shelf_tracked.contains(f);
-    let left = |f: &PathBuf| s.cfg.nc().enabled() && s.shelf.sync.unsynced.contains(f);
+    let tracked = |f: &PathBuf| s.cfg.shelf_account().is_some_and(|a| a.enabled()) && s.cfg.shelf_tracked.contains(f);
+    let left = |f: &PathBuf| s.cfg.shelf_account().is_some_and(|a| a.enabled()) && s.shelf.sync.unsynced.contains(f);
     let unsynced = |f: &PathBuf| tracked(f) || left(f);
     let why = if s.cfg.shelf.iter().any(left) { "Folders and missing files don't sync" } else if s.cfg.shelf.iter().any(tracked) { "Files from tracked folders don't sync" } else { "" };
     let status = if s.shelf.status.is_empty() { s.shelf.sync.error.as_deref().unwrap_or(why) } else { &s.shelf.status };
@@ -477,7 +477,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
             let mut gone = Vec::new();
             s.save(|c| gone = std::mem::take(&mut c.shelf));
             s.undo = Some(Undo::Shelf(gone));
-            s.nextcloud_shelf_sync();
+            s.sync_shelf();
         }));
     }
     let root = col().key("shelf").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(10.0).child(header);
@@ -517,7 +517,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
             .transition(Transition::opacity())
             .drag_out(move |_: &Island| Some(DragItem::new().file(&out)))
             .on_drag_end(move |s: &mut Island, outcome, _| {
-                if outcome == DragOutcome::Moved { s.save(|c| c.shelf.retain(|f| *f != moved)); s.nextcloud_shelf_sync() }
+                if outcome == DragOutcome::Moved { s.save(|c| c.shelf.retain(|f| *f != moved)); s.sync_shelf() }
                 // Back over the Island, the drop decides.
                 if !s.shelf.dropping { s.set_mode(Mode::Still) }
             })
@@ -530,7 +530,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
                             .pin(None, Some(-4.0), Some(-4.0), None).size(18.0, 18.0).center().radius(9.0)
                             .fill(fg.alpha(0.25 * fg.a)).hover(fg.alpha(0.4 * fg.a))
                             .child(icon(&icons::X, 11.0).color(fg).a11y_hidden())
-                            .on_press(move |s: &mut Island| { s.save(|c| c.shelf.retain(|f| *f != remove)); s.nextcloud_shelf_sync() }),
+                            .on_press(move |s: &mut Island| { s.save(|c| c.shelf.retain(|f| *f != remove)); s.sync_shelf() }),
                     ),
             )
             .child(label);

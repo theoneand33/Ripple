@@ -1,6 +1,60 @@
 //! Merge a provider snapshot with local changes, including edits made during a sync.
 use std::path::{Path, PathBuf};
-use crate::config::{Config, Item, Remote, ShelfSynced, Binding};
+use crate::config::{Account, Config, Item, Remote, ShelfSynced, Binding};
+
+/// Native fields the source can represent without a notes trailer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TaskCaps {
+    pub priority: bool,
+    pub due_time: bool,
+    pub repeat: bool,
+    pub subtasks: bool,
+}
+
+pub trait TaskSource {
+    fn task_caps(&self) -> TaskCaps;
+    fn tasks(&self, items: &[Item], pending: &[String], today: crate::task::Date) -> Outcome;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FileCaps {
+    pub duplicate_names: bool,
+    pub trash: bool,
+}
+
+pub trait FileStore {
+    fn file_caps(&self) -> FileCaps;
+    fn files(&self, files: &[PathBuf], base: &[ShelfSynced], cache: &Path) -> ShelfOutcome;
+}
+
+impl Account {
+    pub fn identity(&self) -> String {
+        match self { Account::Nextcloud(nc) => nc.account() }
+    }
+
+    pub fn enabled(&self) -> bool {
+        match self { Account::Nextcloud(nc) => nc.enabled() }
+    }
+
+    pub fn task_source(&self) -> &dyn TaskSource {
+        match self { Account::Nextcloud(nc) => nc }
+    }
+
+    pub fn file_store(&self) -> &dyn FileStore {
+        match self { Account::Nextcloud(nc) => nc }
+    }
+
+    pub fn sync_items(&self, kind: Kind, items: &[Item], pending: &[String], today: crate::task::Date) -> Outcome {
+        match (kind, self) {
+            (Kind::Tasks, _) => self.task_source().tasks(items, pending, today),
+            (_, Account::Nextcloud(nc)) => crate::nextcloud::sync(nc, kind, items, pending, today),
+        }
+    }
+}
+
+impl Config {
+    pub fn shelf_account(&self) -> Option<&Account> { self.accounts.get(self.sync.shelf.account) }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -10,6 +64,8 @@ pub enum Kind {
 }
 
 impl Kind {
+    pub fn account(self, c: &Config) -> Option<&Account> { c.accounts.get(self.binding(c).account) }
+
     pub fn binding(self, c: &Config) -> &Binding {
         match self {
             Kind::Notes => &c.sync.notes,
@@ -20,7 +76,7 @@ impl Kind {
 
     pub const ALL: [Kind; 3] = [Kind::Notes, Kind::Tasks, Kind::Events];
 
-    /// The kind's items, and what Nextcloud is still to hear of: deletes (notes, events) or
+    /// The kind's items, and what the server is still to hear of: deletes (notes, events) or
     /// completions (tasks), by remote id.
     pub fn lists(self, c: &mut Config) -> (&mut Vec<Item>, &mut Vec<String>) {
         match self {
@@ -31,7 +87,7 @@ impl Kind {
     }
 }
 
-/// Takes an item out, and where it sat; one Nextcloud has goes there too on the next sync
+/// Takes an item out, and where it sat; one the server has goes there too on the next sync
 /// (a task is marked done).
 pub fn remove(c: &mut Config, kind: Kind, key: u64) -> Option<(usize, Item)> {
     let (items, pending) = kind.lists(c);
@@ -42,7 +98,7 @@ pub fn remove(c: &mut Config, kind: Kind, key: u64) -> Option<(usize, Item)> {
 }
 
 /// Puts a removed item back at `at`. A removal not yet sent is called off and the item keeps its
-/// Nextcloud link. One sent, or maybe in the sync running now, goes through, and the item
+/// the server link. One sent, or maybe in the sync running now, goes through, and the item
 /// uploads afresh: a kept link to a deleted copy would make `apply` drop it.
 pub fn restore(c: &mut Config, kind: Kind, at: usize, item: Item, syncing: bool) {
     let (items, pending) = kind.lists(c);
@@ -59,11 +115,11 @@ pub fn restore(c: &mut Config, kind: Kind, at: usize, item: Item, syncing: bool)
 
 #[derive(Debug, Default, PartialEq)]
 pub struct Outcome {
-    /// What each uploaded item now is on Nextcloud, by item key.
+    /// What each uploaded item now is on the server, by item key.
     pub pushed: Vec<(u64, Remote)>,
     /// Pending deletes (notes, events) or completions (tasks) that went through.
     pub cleared: Vec<String>,
-    /// Everything Nextcloud has, after the uploads; None when the sync stopped before reading it.
+    /// Everything the server has, after the uploads; None when the sync stopped before reading it.
     pub server: Option<Vec<Remote>>,
     /// Why the sync stopped early. What it did before that still counts.
     pub error: Option<String>,
@@ -86,7 +142,7 @@ pub fn apply(items: &mut Vec<Item>, pending: &mut Vec<String>, out: Outcome) {
         let Some(r) = &i.remote else { return true };
         // In another list (the Tasks list was changed): still there, just not listed.
         if !r.id.starts_with(&out.scope) { return true }
-        // Changed here since the last sync: the next sync uploads it, so Nextcloud's copy doesn't win.
+        // Changed here since the last sync: the next sync uploads it, so the server's copy doesn't win.
         let clean = i.text == r.text;
         match server.iter().find(|s| s.id == r.id) {
             Some(s) => {
@@ -124,11 +180,11 @@ pub fn adopt(c: &mut Config, kind: Kind, account: &str) {
 pub struct ShelfOutcome {
     /// The record of the files both sides have now, and of those in `gone`; None when the folder couldn't be read.
     pub synced: Option<Vec<ShelfSynced>>,
-    /// Shelf files removed on Nextcloud, so off the Shelf here too.
+    /// Shelf files removed on the server, so off the Shelf here too.
     pub gone: Vec<PathBuf>,
-    /// Files new on Nextcloud, downloaded into the cache folder.
+    /// Files new on the server, downloaded into the cache folder.
     pub downloaded: Vec<PathBuf>,
-    /// Shelf files that aren't on Nextcloud and can't be: folders, and files missing here.
+    /// Shelf files that aren't on the server and can't be: folders, and files missing here.
     pub unsynced: Vec<PathBuf>,
     pub error: Option<String>,
 }
@@ -159,7 +215,7 @@ pub fn prune_shelf_cache(dir: &Path, shelf: &[PathBuf]) {
     }
 }
 
-/// Whether a name from Nextcloud is safe to download as: not one that could leave the cache folder,
+/// Whether a name from the server is safe to download as: not one that could leave the cache folder,
 /// nor one Windows takes as a device or a stream.
 pub(crate) fn savable(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
