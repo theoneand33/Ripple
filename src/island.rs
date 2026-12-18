@@ -449,7 +449,7 @@ pub struct Island {
     pub notes: tabs::Notes,
     /// The link picker under the note or task being typed.
     pub picker: crate::links::Picker,
-    /// Nextcloud sync of Notes, Tasks and events, by `sync::Kind`.
+    /// Sync of Notes, Tasks and events, by `sync::Kind`.
     pub syncs: tabs::Syncs,
     pub stremflix: tabs::Stremflix,
     /// The System tab's figures; None until the first sample.
@@ -1436,6 +1436,7 @@ impl Island {
     /// Picks up settings another window changed.
     pub fn reload(&mut self) {
         let old = std::mem::replace(&mut self.cfg, self.store.get());
+        self.sync_settings_changed(&old);
         // No more readings come once no app is chosen, so the last one ends here.
         if self.cfg.hide_apps.is_empty() { self.hide_app = false }
         self.watch_front();

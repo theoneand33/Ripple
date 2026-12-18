@@ -1381,6 +1381,41 @@ mod tests {
     }
 
     #[test]
+    fn account_selection_changes_only_the_open_tab() {
+        use crate::config::Account;
+        use crate::sync::google::{Google, Service};
+        let mut cfg = Config::default();
+        cfg.accounts.push(Account::Google(Google::example(Service::Tasks)));
+        cfg.accounts.push(Account::Google(Google::example(Service::Drive)));
+        let store = Store::memory(cfg);
+        let mut s = Settings::new(store.clone(), None, &[]);
+        s.show_tab(Tab::Tasks);
+        let mut rt = rune::Runtime::new(s, view, (720.0, 1400.0), rune::Env { system_dark: true, scale: 1.0 });
+        let click = |rt: &mut rune::Runtime<Settings>, label: &str| {
+            rt.frame(0.0);
+            let r = rt.elements().into_iter().find(|e| !e.exiting && e.label.as_deref() == Some(label)).unwrap().rect;
+            let (x, y) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+            rt.pointer_down(x, y);
+            rt.pointer_up(x, y);
+            rt.frame(1.0 / 60.0);
+        };
+        click(&mut rt, "Google Tasks · alex@example.com");
+        assert!(rt.find("Google Tasks list").is_some());
+        assert_eq!(store.get().sync.shelf.account, 0);
+        rt.update(|s, _| s.show_tab(Tab::Shelf));
+        click(&mut rt, "Google Drive · alex@example.com");
+        for tab in [Tab::Calendar, Tab::Notes] {
+            rt.update(|s, _| s.show_tab(tab));
+            rt.frame(0.0);
+            assert!(rt.find("Nextcloud server").is_some());
+            assert!(!rt.elements().iter().any(|e| !e.exiting && e.label.as_deref().is_some_and(|v| v.contains("alex@example.com"))));
+        }
+        click(&mut rt, "Add Nextcloud account");
+        let sync = store.get().sync;
+        assert_eq!((sync.tasks.account, sync.shelf.account, sync.notes.account, sync.calendar.account), (1, 2, 3, 0));
+    }
+
+    #[test]
     fn a_tab_settings_page_replaces_the_main_page() {
         let mut s = Settings::new(Store::memory(Config::default()), None, &[]);
         s.page = Page::Tab(Tab::Assistant);

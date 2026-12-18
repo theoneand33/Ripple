@@ -1,10 +1,10 @@
-//! The Island's side of Nextcloud sync: starting a sync off the UI thread, one at a time per
+//! The Island's side of sync: starting a sync off the UI thread, one at a time per
 //! kind, and merging its outcome into the settings when it ends.
 
 use std::path::{Path, PathBuf};
 
 use super::Undo;
-use crate::config::{Item, ShelfSynced};
+use crate::config::{Account, Config, Item, ShelfSynced};
 use crate::island::Island;
 use crate::sync::{Kind, Outcome, ShelfOutcome, adopt, apply, prune_shelf_cache};
 
@@ -12,10 +12,10 @@ use crate::sync::{Kind, Outcome, ShelfOutcome, adopt, apply, prune_shelf_cache};
 #[derive(Default)]
 pub struct SyncState {
     pub running: bool,
-    again: bool,
+    again: Option<String>,
     /// Shelf only: files dropped while a sync ran.
     pub dropped: Vec<PathBuf>,
-    /// Shelf only: files the last sync left off Nextcloud (folders, files missing here).
+    /// Shelf only: files the last sync left off the server (folders, files missing here).
     pub unsynced: Vec<PathBuf>,
     pub error: Option<String>,
 }
@@ -29,6 +29,7 @@ impl SyncState {
     fn forget(&mut self) {
         self.error = None;
         self.unsynced.clear();
+        self.again = None;
     }
 }
 
@@ -42,8 +43,19 @@ impl std::ops::IndexMut<Kind> for Syncs {
 }
 
 impl Island {
+    /// Leave other tabs' status and queued work intact when a provider changes.
+    pub fn sync_settings_changed(&mut self, old: &Config) {
+        let changed = |before: Option<&Account>, after: Option<&Account>| {
+            before.map(Account::identity) != after.map(Account::identity)
+        };
+        for kind in Kind::ALL {
+            if changed(kind.account(old), kind.account(&self.cfg)) { self.syncs[kind].forget() }
+        }
+        if changed(old.shelf_account(), self.cfg.shelf_account()) { self.shelf.sync.forget() }
+    }
+
     /// Saves an item's text, then syncs: in place when `editing` names one still there, keeping
-    /// its Nextcloud link so the sync writes the change over it; else added afresh, so an edit
+    /// its remote link so the sync writes the change over it; else added afresh, so an edit
     /// of one gone since it began (done elsewhere, removed by a sync) isn't lost.
     pub(super) fn save_item(&mut self, kind: Kind, editing: Option<u64>, text: String) {
         self.save(|c| {
@@ -61,12 +73,12 @@ impl Island {
         self.sync_items(kind);
     }
 
-    /// Syncs one kind with Nextcloud in the background; a request while one runs queues one more.
+    /// Syncs one kind in the background; a request while one runs queues one more.
     pub fn sync_items(&mut self, kind: Kind) {
         let Some(source) = kind.account(&self.cfg).filter(|a| a.enabled()).cloned() else { return };
         let Some(me) = self.me.clone() else { return };
         let state = &mut self.syncs[kind];
-        if state.running { state.again = true; return }
+        if state.running { state.again = Some(source.identity()); return }
         state.running = true;
         let account = source.identity();
         let (items, pending) = kind.lists(&mut self.cfg);
@@ -100,14 +112,15 @@ impl Island {
             if kind == Kind::Notes { self.notes_synced(open) }
         }
         // A changed account waits for the next sync asked of it, so no resync chases a URL that is still being typed.
-        if std::mem::take(&mut self.syncs[kind].again) && current { self.sync_items(kind) }
+        if let Some(next) = self.syncs[kind].again.take()
+            && kind.account(&self.cfg).is_some_and(|a| a.identity() == next) { self.sync_items(kind) }
     }
 
-    /// Syncs the Shelf with its Nextcloud folder in the background, as `sync_items` does a kind.
+    /// Syncs the Shelf with its remote folder in the background, as `sync_items` does a kind.
     pub fn sync_shelf(&mut self) {
         let source = self.cfg.shelf_account().filter(|a| a.enabled() && a.file_store().is_some()).cloned();
         if self.shelf.sync.running {
-            if source.is_some() { self.shelf.sync.again = true } else { self.shelf.sync.forget() }
+            if let Some(source) = source { self.shelf.sync.again = Some(source.identity()) } else { self.shelf.sync.forget() }
             return;
         }
         let Some(cache) = self.shelf_prune() else { return };
@@ -120,7 +133,7 @@ impl Island {
         me.spawn(move || source.file_store().unwrap().files(&files, &base, &cache), move |s, out| s.shelf_synced_result(&account, out));
     }
 
-    /// The Shelf files Nextcloud syncs. Not tracked ones: they came by themselves, so sending one
+    /// The Shelf files to sync. Not tracked ones: they came by themselves, so sending one
     /// would upload it unasked, and taking a change made there would write over the original.
     pub fn shelf_syncs(&self) -> Vec<PathBuf> {
         self.cfg.shelf.iter().filter(|f| !self.cfg.shelf_tracked.contains(f)).cloned().collect()
@@ -128,12 +141,12 @@ impl Island {
 
     /// What the Shelf's last sync with this account left on both sides.
     fn shelf_base(&self) -> &[ShelfSynced] {
-        let nc = &self.cfg.sync.shelf;
+        let shelf = &self.cfg.sync.shelf;
         // Another account's folder says nothing of this one's: nothing counts as removed.
-        if self.cfg.shelf_account().is_some_and(|a| nc.synced_with == a.identity()) { &nc.record } else { &[] }
+        if self.cfg.shelf_account().is_some_and(|a| shelf.synced_with == a.identity()) { &shelf.record } else { &[] }
     }
 
-    /// Whether `file` is on Nextcloud too, so taking it off the Shelf deletes it there, now or
+    /// Whether `file` is on the server too, so taking it off the Shelf deletes it there, now or
     /// when sync is turned back on: any record counts, whatever the account settings say now.
     pub fn shelf_synced(&self, file: &Path) -> bool {
         self.cfg.sync.shelf.record.iter().any(|e| e.path == file)
@@ -141,7 +154,7 @@ impl Island {
 
     /// Puts `files` on the Shelf (dropped, renamed, compressed, extracted) where `place` says, then
     /// syncs. One not on it before is a new file, even at a path the sync record knows, not one
-    /// Nextcloud since removed. One already on it keeps its record, so an edit is sent over its copy.
+    /// the server since removed. One already on it keeps its record, so an edit is sent over its copy.
     /// `from` are the Shelf files they were made from, if any: made from a tracked file, they count
     /// as tracked too.
     pub fn shelf_put(&mut self, files: &[PathBuf], from: &[PathBuf], place: impl FnOnce(&mut Vec<PathBuf>)) {
@@ -166,13 +179,13 @@ impl Island {
             // A sync that couldn't read the folder says nothing of what syncs: the last word stands.
             if out.synced.is_some() { self.shelf.sync.unsynced = out.unsynced }
         }
-        let changed = self.shelf.sync.again;
+        let changed = self.shelf.sync.again.is_some();
         // Dropped while it ran: new files this run's record would wrongly mark as synced.
         let dropped = std::mem::take(&mut self.shelf.sync.dropped);
         // Only this folder's records: a stale record of another would make its files look removed on a switch back.
         if current && let Some(mut synced) = out.synced {
             self.save(|c| {
-                if let Some(folder) = out.folder_id && let Some(crate::config::Account::Google(g)) = c.accounts.get_mut(c.sync.shelf.account) {
+                if let Some(folder) = out.folder_id && let Some(Account::Google(g)) = c.accounts.get_mut(c.sync.shelf.account) {
                     g.folder = folder;
                 }
                 c.sync.shelf.synced_with = account.into();
@@ -187,7 +200,8 @@ impl Island {
                 c.sync.shelf.record = synced;
             });
         }
-        if std::mem::take(&mut self.shelf.sync.again) && current { self.sync_shelf() }
+        if let Some(next) = self.shelf.sync.again.take()
+            && self.cfg.shelf_account().is_some_and(|a| a.identity() == next) { self.sync_shelf() }
         else { self.shelf_prune(); }
     }
 

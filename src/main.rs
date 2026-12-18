@@ -335,7 +335,7 @@ fn island_spec() -> AppSpec<Island> {
                 s.mode = Mode::Large;
                 s.tab = Tab::Tasks;
                 s.cfg.tasks = vec![config::Item::new("Water the plants")];
-                s.syncs[sync::Kind::Tasks].error = Some("Nextcloud refused the sign-in".into());
+                s.syncs[sync::Kind::Tasks].error = Some(format!("{} refused the sign-in", s.cfg.accounts[s.cfg.sync.tasks.account].provider()));
             }),
             ("calendar", |s| { s.mode = Mode::Large; s.tab = Tab::Calendar }),
             ("calendar-paged", |s| { s.mode = Mode::Large; s.tab = Tab::Calendar; s.calendar.offset = 1 }),
@@ -717,7 +717,7 @@ fn island_spec() -> AppSpec<Island> {
                 s.cfg.shelf = ["/home/me/Report final.pdf", "/home/me/photo.png", "/home/me/notes.txt"].map(Into::into).into();
                 s.shelf.selected = ["/home/me/Report final.pdf", "/home/me/notes.txt"].map(Into::into).into();
             }),
-            ("shelf-sync-error", |s| { s.mode = Mode::Large; s.tab = Tab::Shelf; s.cfg.shelf = vec!["/home/me/photo.png".into()]; s.shelf.sync.error = Some("Nextcloud refused the sign-in".into()) }),
+            ("shelf-sync-error", |s| { s.mode = Mode::Large; s.tab = Tab::Shelf; s.cfg.shelf = vec!["/home/me/photo.png".into()]; s.shelf.sync.error = Some(format!("{} refused the sign-in", s.cfg.accounts[s.cfg.sync.shelf.account].provider())) }),
             ("shelf-unsynced", |s| {
                 s.mode = Mode::Large; s.tab = Tab::Shelf;
                 (s.cfg.nc_mut().url, s.cfg.nc_mut().user) = ("https://cloud.example".into(), "me".into());

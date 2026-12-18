@@ -429,7 +429,7 @@ impl T3Device {
     }
 }
 
-/// A note, a task or an event, and what Nextcloud had for it at the last sync.
+/// A note, a task or an event, and what the server had for it at the last sync.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(from = "ItemFile")]
 pub struct Item {
@@ -439,7 +439,7 @@ pub struct Item {
     pub remote: Option<Remote>,
 }
 
-/// An item's copy on Nextcloud: a note's id or a task's CalDAV path, its ETag, and its text then.
+/// The remote identifier, ETag and text at the last sync.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Remote {
     pub id: String,
@@ -592,20 +592,20 @@ mod saved_path {
     }
 }
 
-/// A Shelf file and the Nextcloud file it synced with.
+/// A Shelf file and the remote file it synced with.
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShelfSynced {
     /// Opaque file ID for stores that allow several files at the same path.
     pub id: String,
-    /// The Nextcloud file, as `folder/name`. The name differs from the Shelf file's when two share one.
+    /// Nextcloud path or Drive display name. Drive names need not be unique.
     pub remote: String,
     #[serde(with = "saved_path")]
     pub path: std::path::PathBuf,
     /// The Shelf file's size and modified time (ms since 1970) when it last synced; others mean it changed since.
     pub size: u64,
     pub modified: u64,
-    /// The Nextcloud file's ETag, without quotes, when it last synced; another means it changed
+    /// The Nextcloud ETag or Drive MD5 checksum at the last sync. A different value means it changed
     /// there since. Empty (records saved before ETags were kept): a size there other than `size` means it changed.
     pub etag: String,
 }
@@ -988,7 +988,6 @@ impl Config {
     /// The compact Island's height. Mini notch keeps the notch height.
     pub fn compact_h(&self) -> f32 { if self.notch_mode { 34.0 } else { 40.0 } }
 
-    /// Repairs what a hand-edited or older file can get wrong.
     #[cfg(test)]
     pub fn nc(&self) -> &Nextcloud {
         let Account::Nextcloud(nc) = &self.accounts[0] else { unreachable!("slot zero is Nextcloud") };
@@ -1000,6 +999,7 @@ impl Config {
         nc
     }
 
+    /// Repairs what a hand-edited or older file can get wrong.
     pub fn normalized(mut self) -> Self {
         if let Some(old) = self.legacy_sync.take() {
             self.accounts = vec![Account::Nextcloud(old.credentials)];
