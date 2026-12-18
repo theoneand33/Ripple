@@ -90,6 +90,12 @@ impl Task {
 
     pub fn due_key(&self) -> Option<String> { self.due_at().map(|(day, time)| minute_key(day, time)) }
 
+    /// Future days follow today's, overdue and undated tasks, even at higher priority.
+    pub fn list_key(&self, today: Date) -> (bool, std::cmp::Reverse<u8>, String) {
+        let later = self.due.is_some_and(|(day, _)| day > today);
+        (later, std::cmp::Reverse(self.priority), self.due_key().unwrap_or_else(|| "~".into()))
+    }
+
     /// The next one of a recurring task, due the first repeat after its due day that is not
     /// before today; one with no due day is due a repeat from today.
     pub fn next(&self, today: Date) -> Option<Task> {
@@ -160,6 +166,27 @@ fn parse_due(v: &str, today: Date) -> Option<(Date, Option<(u32, u32)>)> {
 #[cfg(test)]
 mod tests {
     use super::{Every, Task};
+
+    #[test]
+    fn future_days_follow_current_tasks_with_priority_and_due_order_in_each_group() {
+        let today = (2026, 11, 20);
+        let mut tasks = [
+            "!! Tomorrow due:2026-11-21",
+            "Undated",
+            "Tonight due:2026-11-20T23:59",
+            "!!! Next week due:2026-11-27",
+            "Today due:2026-11-20",
+            "Overdue due:2026-11-19",
+            "! Important",
+            "!! Midnight due:2026-11-21T00:00",
+            "Also undated",
+        ].map(|text| Task::parse(text, today));
+        tasks.sort_by_key(|task| task.list_key(today));
+        assert_eq!(tasks.map(|task| task.title), [
+            "Important", "Overdue", "Today", "Tonight", "Undated", "Also undated",
+            "Next week", "Midnight", "Tomorrow",
+        ]);
+    }
 
     #[test]
     fn task_text_reads_and_writes_priority_due_and_repeat() {
