@@ -1,6 +1,6 @@
 [package]
 name = "ripple"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 description = "A Dynamic Island for All"
 license = "MIT"
