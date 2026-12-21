@@ -1170,8 +1170,8 @@ fn matching_rows(s: &Settings, k: &Kit, layer: &mut Vec<El>, p: Page) -> Vec<(St
 }
 
 /// Collect the same labels as Settings search, including conditional controls.
-pub fn destinations(store: Store, screens: &[Screen]) -> Vec<Destination> {
-    let s = Settings::new(store, None, screens);
+pub fn destinations(store: Store, island: Option<Host>, screens: &[Screen]) -> Vec<Destination> {
+    let s = Settings::new(store, island, screens);
     let k = s.cfg.kit();
     let mut seen = std::collections::HashSet::new();
     let mut items = Vec::new();

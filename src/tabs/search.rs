@@ -90,7 +90,7 @@ impl Island {
         let mut hits: Vec<Hit> = sum_answer(self.finder.field.text.trim(), self.rates.get()).map(Hit::Answer).into_iter().collect();
         let tools = self.visible_tabs().into_iter().filter(|t| *t != Tab::Search).map(|t| (t.name().to_lowercase(), t));
         hits.extend(ranked(tools, &q).map(Hit::Tool));
-        let settings = self.finder.settings.get_or_init(|| settings::destinations(self.store.clone(), &self.screens));
+        let settings = self.finder.settings.get_or_init(|| settings::destinations(self.store.clone(), self.me.clone(), &self.screens));
         let mut matching: Vec<_> = settings.iter().filter(|d| settings::matches(&q, &d.label)).collect();
         matching.sort_by_key(|d| {
             let name = d.label.to_lowercase();
@@ -257,6 +257,19 @@ mod tests {
         assert_eq!((s.mode, s.tab), (s.rest(), Tab::Search));
         assert!(s.search_hits().is_empty());
         assert_eq!(s.finder.pick, 0);
+    }
+
+    #[test]
+    fn an_overlay_can_find_its_panel_and_space_controls() {
+        let mut s = searching("overlap panels");
+        let mut host = rune::App::new(rune::AppSpec::new("host", (1.0, 1.0), || (), |_, _| rune::el())).windowless();
+        let spec = rune::OverlaySpec::new("island", (1.0, 1.0), crate::island::view);
+        let overlay = host.overlay(spec, Island::new(s.store.clone(), Vec::new()));
+        s.me = Some(crate::island::Host::Overlay(overlay, host.handle(), Arc::default()));
+        for label in ["Overlap panels", "Keep maximized windows below the Island"] {
+            s.finder.field.replace_text(label);
+            assert!(matches!(s.search_hits().first(), Some(Hit::Setting(d)) if d.label == label));
+        }
     }
 
     #[test]
