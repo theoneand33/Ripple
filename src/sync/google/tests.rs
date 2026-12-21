@@ -182,3 +182,31 @@ fn replacing_a_removed_shelf_file_never_readopts_the_trashed_id() {
     assert_ne!(paired[0].id, id);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn drive_reconnect_keeps_the_folder_only_for_the_same_client() {
+    let (g, base, server) = login(Service::Drive);
+    let mut cfg = Config::default();
+    let mut old = g.clone();
+    old.client.id = "previous".into();
+    let same = old.clone();
+    old.folder = "private".into();
+    cfg.sync.shelf.synced_with = format!("google:{}", old.subject);
+    cfg.accounts.push(Account::Google(old));
+    cfg = cfg.normalized();
+    let slots = cfg.accounts.len();
+    let shelf = crate::settings::Target::Shelf;
+    shelf.connect(&mut cfg, same);
+    let Some(Account::Google(saved)) = cfg.shelf_account() else { panic!() };
+    assert_eq!(saved.folder, "private");
+    assert_eq!(cfg.shelf_account().unwrap().identity(), cfg.sync.shelf.synced_with);
+
+    shelf.connect(&mut cfg, g);
+    assert_eq!(cfg.accounts.len(), slots);
+    let Some(Account::Google(saved)) = cfg.shelf_account() else { panic!() };
+    let out = Api::new(saved, &base, &format!("{base}/token")).files(&[], &[], &std::env::temp_dir());
+    assert_eq!(out.error, None);
+    assert_eq!(out.folder_id.as_deref(), Some("shelf"));
+    assert!(server.lock().unwrap().folder_created);
+    assert_ne!(cfg.shelf_account().unwrap().identity(), cfg.sync.shelf.synced_with);
+}

@@ -166,6 +166,14 @@ impl Google {
             refresh: String::new(), access: Default::default(), folder: String::new(), list: String::new() }
     }
 
+    // drive.file scopes the folder and its file IDs to the desktop client.
+    pub fn identity(&self) -> String {
+        match self.service {
+            Service::Drive => format!("google:{}:{}", self.subject, self.client.id),
+            Service::Tasks => format!("google:{}", self.subject),
+        }
+    }
+
     pub fn connected(&self) -> bool { !self.refresh.is_empty() }
 
     pub fn redact(&mut self) {

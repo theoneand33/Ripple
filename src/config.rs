@@ -1014,6 +1014,14 @@ impl Config {
         if !matches!(self.accounts.first(), Some(Account::Nextcloud(_))) {
             self.accounts.insert(0, Account::Nextcloud(Default::default()));
         }
+        // Bind older Shelf records to the client that saved them before a reconnect
+        // can replace it. This preserves pending removals for the original client.
+        for account in &self.accounts {
+            if let Account::Google(g) = account && g.service == crate::sync::google::Service::Drive
+                && self.sync.shelf.synced_with == format!("google:{}", g.subject) {
+                self.sync.shelf.synced_with = g.identity();
+            }
+        }
         let mut seen = Vec::new();
         self.tab_order.retain(|t| !seen.contains(t) && { seen.push(*t); true });
         // Tabs added after the order was saved go at the end.
