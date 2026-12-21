@@ -104,19 +104,19 @@ fn age(path: &Path) -> Option<Duration> {
 /// name starts after it: a rerun is the news then. Files long done with are deleted.
 pub fn read(app_dir: &Path) -> Vec<Build> {
     let Ok(entries) = std::fs::read_dir(app_dir.join("builds")) else { return Vec::new() };
-    // Each with the Unix ms of its last sign of life: for a result, when it ended.
-    let mut found: Vec<(Build, i64)> = entries.flatten().filter_map(|e| {
+    let found: Vec<(Build, Duration)> = entries.flatten().filter_map(|e| {
         let path = e.path();
         let age = age(&path)?;
         if age > STALE { let _ = std::fs::remove_file(&path); return None }
         if path.extension()? != "json" { return None }
         let key = u64::from_str_radix(path.file_stem()?.to_str()?, 16).ok()?;
         let build = Build { key, ..serde_json::from_str(&std::fs::read_to_string(&path).ok()?).ok()? };
-        (age <= build.shows_for()).then(|| (build, crate::date::now_ms() - age.as_millis() as i64))
+        Some((build, age))
     }).collect();
-    let starts: Vec<(u64, String, i64)> = found.iter().map(|(b, _)| (b.key, b.name.clone(), b.started)).collect();
-    found.retain(|(b, at)| !b.ended() || !starts.iter().any(|(key, name, started)| *key != b.key && *name == b.name && started > at));
-    let mut builds: Vec<Build> = found.into_iter().map(|(b, _)| b).collect();
+    let now = crate::date::now_ms();
+    // Against every build, shown or not: a failure mustn't come back once the pass after it goes.
+    let rerun = |b: &Build, age: Duration| b.ended() && found.iter().any(|(o, _)| o.key != b.key && o.name == b.name && o.started > now - age.as_millis() as i64);
+    let mut builds: Vec<Build> = found.iter().filter(|(b, age)| *age <= b.shows_for() && !rerun(b, *age)).map(|(b, _)| b.clone()).collect();
     // `min` puts every running build in one place, whatever its percent.
     builds.sort_by_key(|b| (b.state.min(State::Running(None)), b.started, b.key));
     builds
@@ -382,6 +382,9 @@ mod tests {
         assert_eq!(shown(&dir).len(), 2, "another build");
         second.write(&Build { started: now - 5_000, ..Build::new(0, "App", State::Running(None)) }).unwrap();
         assert_eq!(shown(&dir), [("App".into(), State::Running(None))]);
+        second.write(&Build { started: now - 9_000, ..Build::new(0, "App", State::Passed) }).unwrap();
+        backdate(&second, Duration::from_secs(7));
+        assert!(shown(&dir).is_empty(), "the failure stays gone after the pass");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
