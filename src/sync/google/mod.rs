@@ -50,6 +50,9 @@ pub struct Google {
     access: Access,
     #[serde(default)]
     pub folder: String,
+    // Older preferences could retain a folder from a different desktop client.
+    #[serde(default)]
+    pub folder_verified: bool,
     #[serde(default)]
     pub list: String,
 }
@@ -127,7 +130,7 @@ impl DesktopClient {
         let account = Google {
             client: self, subject: field(&profile, "sub")?.into(), email: field(&profile, "email")?.into(),
             service, refresh: field(&grant, "refresh_token")?.into(), access: Default::default(),
-            folder: String::new(), list: String::new(),
+            folder: String::new(), folder_verified: false, list: String::new(),
         };
         account.cache(&grant)?;
         Ok(account)
@@ -163,7 +166,7 @@ fn callback(listener: TcpListener, state: &str) -> Result<String, String> {
 impl Google {
     pub fn example(service: Service) -> Self {
         Self { service, email: "alex@example.com".into(), subject: "scene".into(), client: Default::default(),
-            refresh: String::new(), access: Default::default(), folder: String::new(), list: String::new() }
+            refresh: String::new(), access: Default::default(), folder: String::new(), folder_verified: false, list: String::new() }
     }
 
     // drive.file scopes the folder and its file IDs to the desktop client.

@@ -28,12 +28,17 @@ impl Api<'_> {
     fn folder(&self) -> Result<String, String> {
         let id = &self.account.folder;
         if !id.is_empty() {
-            // A lost grant or trashed folder must not look like every file was removed.
-            let folder = self.json("GET", &format!("{}?fields=id,trashed,mimeType", file_path(id)), &Value::Null, None)?;
-            if folder["trashed"] != false || folder["mimeType"] != FOLDER {
-                return Err("Restore the Ripple Shelf folder in Google Drive".into())
+            let url = format!("{}{}?fields=id,trashed,mimeType", self.base, file_path(id));
+            let res = self.request("GET", &url, &[], &[])?;
+            // Only a legacy folder can belong to a previous client. Keep reporting
+            // lost access to a verified folder and never replace a trashed folder.
+            if self.account.folder_verified || res.status().as_u16() != 404 {
+                let folder = response(res)?;
+                if folder["trashed"] != false || folder["mimeType"] != FOLDER {
+                    return Err("Restore the Ripple Shelf folder in Google Drive".into())
+                }
+                return Ok(id.clone())
             }
-            return Ok(id.clone())
         }
         // Find the same folder on another device, even if it was renamed.
         let query = format!("trashed = false and mimeType = '{FOLDER}' and appProperties has {{ key='ripple' and value='shelf' }}");
@@ -51,6 +56,8 @@ impl Api<'_> {
 
     fn sync_files(&self, files: &[PathBuf], base: &[ShelfSynced], cache: &Path, out: &mut ShelfOutcome) -> Result<(), String> {
         let folder = self.folder()?;
+        // IDs missing from a replacement folder are not remote deletions.
+        let base = if folder == self.account.folder { base } else { &[] };
         let query = format!("'{}' in parents and trashed = false", folder.replace('\\', "\\\\").replace('\'', "\\'"));
         let path = format!("{FILES}?q={}&fields=nextPageToken,incompleteSearch,files(id,name,size,modifiedTime,md5Checksum,mimeType)&pageSize=1000", percent_encode(&query));
         let mut entries = self.pages(&path, "files")?;

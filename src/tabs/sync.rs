@@ -187,6 +187,7 @@ impl Island {
             self.save(|c| {
                 if let Some(folder) = out.folder_id && let Some(Account::Google(g)) = c.accounts.get_mut(c.sync.shelf.account) {
                     g.folder = folder;
+                    g.folder_verified = true;
                 }
                 c.sync.shelf.synced_with = account.into();
                 synced.retain(|e| !dropped.contains(&e.path));

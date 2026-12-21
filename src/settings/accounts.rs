@@ -39,7 +39,10 @@ impl Target {
         let slot = cfg.accounts.iter().position(|a| matches!(a, Account::Google(g) if g.subject == google.subject && g.service == google.service));
         let i = slot.unwrap_or(cfg.accounts.len());
         if let Some(Account::Google(old)) = cfg.accounts.get_mut(i) {
-            if old.identity() == google.identity() { google.folder = old.folder.clone() }
+            if old.identity() == google.identity() {
+                google.folder = old.folder.clone();
+                google.folder_verified = old.folder_verified;
+            }
             google.list = old.list.clone();
             *old = google;
         } else {
