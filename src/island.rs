@@ -1119,8 +1119,9 @@ impl Island {
         self.hovered = self.over.iter().any(|o| *o);
         if self.hovered && !was {
             self.close_at = None;
-            // Each show makes a new layer surface, so this is asked again on every entry.
-            if let Some(me) = &self.me { me.allow_keys() }
+            // Each show makes a new layer surface, so this is asked again on every entry; not while
+            // it has the keys, as sway takes them away when asked twice.
+            if !self.focused && let Some(me) = &self.me { me.allow_keys() }
             self.remember_prior(|_| {});
             // A tucked Island slides out once the pointer has stayed on it (`poll_timers`).
             if !self.tucked() { self.open_on_hover(part) }
