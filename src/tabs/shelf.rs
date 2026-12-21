@@ -176,7 +176,9 @@ fn convert_files(s: &mut Island, files: Vec<PathBuf>, format: &'static Format) {
     s.shelf.failed.clear();
     if let [file] = files.as_slice() {
         let file = file.clone();
-        return job(s, "Converting…", files, false, move || convert_to(&file, format));
+        return job(s, "Converting…", files, false, move || {
+            convert_to(&file, format)?.ok_or_else(|| io::Error::other("No size saving with this format"))
+        });
     }
     let Some(me) = s.me.clone() else { return };
     s.shelf.status = format!("Converting {} files…", files.len());
@@ -200,7 +202,8 @@ fn convert_each(files: &[PathBuf], format: &Format, tracker: &Tracker) -> (Vec<(
     let (mut made, mut failed) = (Vec::new(), Vec::new());
     for file in files {
         match convert_to(file, format) {
-            Ok(out) => { tracker.taken(std::slice::from_ref(&out)); made.push((file.clone(), out)) }
+            Ok(None) => continue,
+            Ok(Some(out)) => { tracker.taken(std::slice::from_ref(&out)); made.push((file.clone(), out)) }
             Err(e) => failed.push((file_name(file), e.to_string())),
         }
     }
@@ -351,14 +354,20 @@ fn copy_all(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Converts a file into a new one beside it; never over an existing one.
-fn convert_to(src: &Path, format: &Format) -> io::Result<PathBuf> {
+/// Returns None when compression would not save space.
+fn convert_to(src: &Path, format: &Format) -> io::Result<Option<PathBuf>> {
     let stem = src.file_stem().unwrap_or_default().to_string_lossy();
     let out = free(src.parent().unwrap_or(Path::new(".")), &stem, &format!(".{}", format.ext()));
     // Takes the name, so a conversion running beside this one picks another.
     std::fs::OpenOptions::new().write(true).create_new(true).open(&out)?;
-    // A half-written file is worse than none.
-    if let Err(e) = convert::convert(src, format, &out) { let _ = std::fs::remove_file(&out); return Err(e) }
-    Ok(out)
+    let keep = convert::convert(src, format, &out).and_then(|()| {
+        Ok(!format.requires_savings() || out.metadata()?.len() < src.metadata()?.len())
+    });
+    match keep {
+        Ok(true) => Ok(Some(out)),
+        Ok(false) => { std::fs::remove_file(out)?; Ok(None) }
+        Err(e) => { let _ = std::fs::remove_file(out); Err(e) }
+    }
 }
 
 /// Zips a file or a folder next to itself.
@@ -716,17 +725,22 @@ mod tests {
         let actions = convert::image_actions(&[src.clone(), dir.join("other.jpg")]);
         let action = |ext| *actions.iter().find(|a| a.ext() == ext).unwrap();
         for ext in ["jpg", "webp"] {
-            let copy = convert_to(&src, action(ext)).unwrap();
+            let copy = convert_to(&src, action(ext)).unwrap().unwrap();
             assert!(copy.metadata().unwrap().len() < original.len() as u64);
             assert_eq!(image::image_dimensions(copy).unwrap(), (128, 64));
         }
         let png = dir.join("clear.png");
         image::RgbaImage::new(8, 1).save(&png).unwrap();
         let quarter = actions.iter().find(|a| a.label.contains("25%")).unwrap();
-        let resized = convert_to(&png, quarter).unwrap();
+        let resized = convert_to(&png, quarter).unwrap().unwrap();
         assert_eq!(resized, dir.join("clear 2.png"));
         assert_eq!(image::open(resized).unwrap().to_rgba8(), image::RgbaImage::new(2, 1));
-        assert!(convert_to(&png, action("jpg")).unwrap_err().to_string().contains("No size saving"));
+        assert_eq!(convert_to(&png, action("jpg")).unwrap(), None);
+        let bad = dir.join("bad.png");
+        std::fs::write(&bad, "invalid").unwrap();
+        let (made, failed) = convert_each(&[png, bad, src.clone()], action("jpg"), &Tracker::default());
+        assert_eq!(made, [(src.clone(), dir.join("photo 2.jpg"))]);
+        assert!(matches!(failed.as_slice(), [(name, _)] if name == "bad.png"), "{failed:?}");
         assert!(!dir.join("clear.jpg").exists());
         assert_eq!(std::fs::read(&src).unwrap(), original);
         std::fs::remove_dir_all(dir).unwrap();
@@ -740,8 +754,8 @@ mod tests {
         let src = dir.join("My.photo.png");
         image::RgbImage::new(2, 2).save(&src).unwrap();
         let jpeg = convert::targets(&src).find(|f| f.ext() == "jpg").unwrap();
-        assert_eq!(convert_to(&src, jpeg).unwrap(), dir.join("My.photo.jpg"));
-        assert_eq!(convert_to(&src, jpeg).unwrap(), dir.join("My.photo 2.jpg"));
+        assert_eq!(convert_to(&src, jpeg).unwrap().unwrap(), dir.join("My.photo.jpg"));
+        assert_eq!(convert_to(&src, jpeg).unwrap().unwrap(), dir.join("My.photo 2.jpg"));
         assert!(src.exists(), "the source stays");
         std::fs::write(dir.join("bad.png"), "not an image").unwrap();
         assert!(convert_to(&dir.join("bad.png"), jpeg).is_err());

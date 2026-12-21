@@ -37,6 +37,7 @@ enum Encoder {
 }
 
 impl Format {
+    pub fn requires_savings(&self) -> bool { matches!(self.encoder, Encoder::SmallerJpeg | Encoder::SmallerWebP) }
     pub fn ext(&self) -> &'static str { self.exts[0] }
 }
 
@@ -123,11 +124,7 @@ pub fn convert(src: &Path, format: &Format, out: &Path) -> io::Result<()> {
             }
             None => image(src, &format.encoder, out),
         }.map_err(io::Error::other),
-    }?;
-    if matches!(format.encoder, Encoder::SmallerJpeg | Encoder::SmallerWebP) && out.metadata()?.len() >= src.metadata()?.len() {
-        return Err(io::Error::other("No size saving with this format"));
     }
-    Ok(())
 }
 
 fn resize(img: DynamicImage, encoder: &Encoder) -> DynamicImage {
