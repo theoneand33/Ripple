@@ -212,6 +212,32 @@ pub const TOOLS: [(&str, TextTool); 10] = [
     ("Unix time", unix_time),
 ];
 
+/// Only decode names for matching. Re-encoding the remaining query could change its meaning.
+fn clean_link(text: &str) -> Option<String> {
+    let text = text.trim();
+    if !text.get(..4)?.eq_ignore_ascii_case("http") { return None }
+    let (before_fragment, fragment) = text.split_at(text.find('#').unwrap_or(text.len()));
+    let (base, query) = before_fragment.split_once('?')?;
+    crate::qr::link(text)?;
+    let authority = base.split_once("://")?.1.split('/').next()?;
+    if authority.is_empty() { return None }
+    let mut removed = false;
+    let mut kept = Vec::new();
+    for pair in query.split('&') {
+        let name = pair.split_once('=').map_or(pair, |(name, _)| name);
+        let key = crate::url::percent_decode(name).to_ascii_lowercase();
+        if key.starts_with("utm_") || matches!(key.as_str(),
+            "fbclid" | "gclid" | "dclid" | "msclkid" | "twclid" | "ttclid" | "gbraid" | "wbraid" | "mc_cid" | "mc_eid") {
+            removed = true;
+        } else {
+            kept.push(pair);
+        }
+    }
+    if !removed { return None }
+    let separator = if kept.is_empty() { "" } else { "?" };
+    Some(format!("{base}{separator}{}{fragment}", kept.join("&")))
+}
+
 /// Each word's first letter upper case, the rest lower.
 fn title_case(t: &str) -> String {
     let mut start = true;
@@ -414,14 +440,18 @@ impl Island {
         let Some(source) = c.tool_source().map(str::to_string) else { c.tool_error = Some("Copy some text first".into()); return };
         match (TOOLS[tool].1)(&source) {
             Ok(out) if out.is_empty() => c.tool_error = Some(format!("{}: the result is empty", TOOLS[tool].0)),
-            Ok(out) => {
-                tx.copy(out.clone());
-                c.push(Content::Text(out.clone()));
-                // Where the copy now sits: below the pins, or a pinned text it matches.
-                let at = c.items.iter().position(|i| matches!(&i.content, Content::Text(t) if *t == out)).unwrap_or(0);
-                (c.tool_error, c.copied) = (None, Some((at, tx.clock() + 2.0)));
-            }
+            Ok(out) => self.copy_result(out, tx),
             Err(e) => c.tool_error = Some(format!("{}: {e}", TOOLS[tool].0)),
+        }
+    }
+
+    fn copy_result(&mut self, out: String, tx: &mut Tx) {
+        let c = &mut self.clipboard;
+        c.push(Content::Text(out.clone()));
+        // A matching pin stays in place, so find the result before showing "Copied".
+        if let Some(i) = c.items.iter().position(|item| matches!(&item.content, Content::Text(t) if *t == out)) {
+            c.tool_error = None;
+            self.copy_clip(i, tx);
         }
     }
 
@@ -639,6 +669,11 @@ pub fn view(s: &Island) -> El {
                     .on_press(move |s: &mut Island| s.read_clip_image(image.clone(), pixels.clone()))
             }
         };
+        let clean = match &clip.content {
+            Content::Text(t) => clean_link(t).map(|url| pill(s, "clean-link", "Copy clean link")
+                .on_press(move |s: &mut Island, tx: &mut Tx| s.copy_result(url.clone(), tx))),
+            Content::Image(..) => None,
+        };
         let content = match &clip.content {
             Content::Text(t) => text(t).a11y_hidden().font(s.cfg.font(13.0, 400.0).lh(18.0)).color(fg).grow(1.0).min_w(0.0).wrap_anywhere().max_lines(4),
             Content::Image(image, pixels) => {
@@ -664,7 +699,9 @@ pub fn view(s: &Island) -> El {
                 .radius(s.cfg.radius(16.0))
                 .fill(super::card(fg))
                 .child(body.child(content))
-                .child(row().key("clip-tools").pl(4.0).pr(14.0).py(10.0).gap(8.0).items_start().child(action).child(pin).child(copy)),
+                .child(col().key("clip-tools").pl(4.0).pr(14.0).py(10.0).gap(6.0)
+                    .child(row().gap(8.0).items_start().child(action).child(pin).child(copy))
+                    .children(clean)),
         );
     }
     let tools = tool(s, "text-tools", &icons::TYPE, "Text tools").checked(s.clipboard.tools).on_press(|s: &mut Island| s.clipboard.tools = !s.clipboard.tools);
@@ -726,7 +763,7 @@ fn number(s: &Island, at: Option<usize>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Category, Clipboard, Content, Found, Island, PRIVATE, SETTLE, Tab, Tx, private};
+    use super::{Arc, Category, Clipboard, Content, Found, Island, PRIVATE, SETTLE, Tab, Tx, clean_link, private};
     use rune::ClipboardContent;
 
     fn texts(c: &Clipboard) -> Vec<String> {
@@ -940,6 +977,28 @@ mod tests {
         for t in texts { s.clipboard.push(Content::Text(t.to_string())); }
         (s.mode, s.tab) = (crate::island::Mode::Large, Tab::Clipboard);
         s
+    }
+
+    #[test]
+    fn clean_links_keep_the_raw_query_and_fragment() {
+        let url = "https://example.org/a?UTM_Source=x&q=a+b%2Fc&q=&flag&%67clid=y&ref=abc&si=1#part?fbclid=z";
+        assert_eq!(clean_link(url).as_deref(), Some("https://example.org/a?q=a+b%2Fc&q=&flag&ref=abc&si=1#part?fbclid=z"));
+        assert_eq!(clean_link("http://example.org?fbclid&msclkid=1#top").as_deref(), Some("http://example.org#top"));
+        for text in ["https://example.org/?source=x&ref=y", "https://example.org/#?utm_source=x",
+            "see https://example.org/?gclid=x", "ftp://example.org/?fbclid=x", "https://?gclid=x"] {
+            assert_eq!(clean_link(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn copying_a_clean_link_keeps_the_original_and_reuses_a_pin() {
+        let original = "https://example.org/?v=42&utm_medium=email";
+        let clean = "https://example.org/?v=42";
+        let mut s = island(&[original, clean]);
+        s.clipboard.toggle_pin(0);
+        s.copy_result(clean_link(original).unwrap(), &mut Tx::default());
+        assert_eq!(texts(&s.clipboard), [clean, original]);
+        assert_eq!(s.clipboard.copied.map(|c| c.0), Some(0));
     }
 
     #[test]
