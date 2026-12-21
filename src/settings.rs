@@ -1206,7 +1206,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                 stacked(s, "Hide the Island for these apps", hide),
             ]));
             let mut quiet = vec![
-                text("Water, break, rain, task, event, agent and script alerts wait until it ends; downloads don't show and timers end without a sound. Low battery still shows.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
+                text("Water, break, rain, task, event, agent and script alerts wait until it ends; downloads and builds don't show, and timers end without a sound. Low battery still shows.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
                 toggle(s, k, "Quiet hours", cfg.quiet_hours, |c| c.quiet_hours = !c.quiet_hours),
             ];
             if cfg.quiet_hours {

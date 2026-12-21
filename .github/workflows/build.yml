@@ -181,6 +181,11 @@ jobs:
           # The release exe is a GUI app: piped CLI output must still come through.
           $plugin = target/${{ matrix.target }}/release/ripple.exe --test-plugin plugins/example.lua --tick | Out-String
           if ($LASTEXITCODE -ne 0 -or -not $plugin.Trim()) { throw "ripple.exe --test-plugin printed nothing or failed ($LASTEXITCODE)" }
+          # The build hook: the command's output and exit code come through, and a .cmd is found by its bare name.
+          $build = target/${{ matrix.target }}/release/ripple.exe build run -- cmd /c "echo built&exit 3" | Out-String
+          if ($LASTEXITCODE -ne 3 -or $build -notmatch 'built') { throw "ripple.exe build run gave '$build' ($LASTEXITCODE)" }
+          $npm = target/${{ matrix.target }}/release/ripple.exe build run -- npm --version | Out-String
+          if ($LASTEXITCODE -ne 0 -or -not $npm.Trim()) { throw "ripple.exe build run could not run npm ($LASTEXITCODE)" }
           $p = Start-Process target/${{ matrix.target }}/release/ripple.exe -PassThru -RedirectStandardError out/smoke-Windows.log
           Start-Sleep 15
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing

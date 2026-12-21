@@ -151,6 +151,8 @@ pub enum Bubble {
     Phone,
     Pomodoro,
     Download,
+    /// The build with this key, by `ripple build`.
+    Build(u64),
     /// A call or meeting: Discord's, or one found from the app recording the microphone.
     Call,
     /// Coding agents working, or one waiting on the user.
@@ -169,7 +171,7 @@ pub enum Bubble {
 impl Bubble {
     /// The tab a press opens, when the activity has one.
     fn tab(self, s: &Island) -> Option<Tab> {
-        match self { Bubble::Phone => Some(Tab::Shelf), Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(tabs::call_tab(s)), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Vpn | Bubble::Fps | Bubble::CapsLock => None }
+        match self { Bubble::Phone => Some(Tab::Shelf), Bubble::Pomodoro => Some(Tab::Pomodoro), Bubble::Call => Some(tabs::call_tab(s)), Bubble::Agents => Some(Tab::Agents), Bubble::Offline => Some(Tab::Controls), Bubble::Plugin(_) => Some(Tab::Plugins), Bubble::Download | Bubble::Build(_) | Bubble::Vpn | Bubble::Fps | Bubble::CapsLock => None }
     }
 }
 
@@ -445,6 +447,8 @@ pub struct Island {
     pub ai: tabs::Assistant,
     pub clipboard: tabs::Clipboard,
     pub pomodoro: tabs::Pomodoro,
+    /// Builds running or just ended, as `builds::read` gives them.
+    pub builds: Vec<crate::builds::Build>,
     /// Files downloading now; None while none is.
     pub download: Option<crate::downloads::Progress>,
     /// Until when a finished download shows its tick.
@@ -623,6 +627,7 @@ impl Island {
             ai: tabs::Assistant::default(),
             clipboard: tabs::Clipboard::new(&cfg, store.dir().as_deref()),
             pomodoro: tabs::Pomodoro::new(tabs::PomodoroLengths::of(&cfg)),
+            builds: Vec::new(),
             download: None,
             download_done: None,
             calc: tabs::Calculator::default(),
@@ -816,10 +821,9 @@ impl Island {
             (self.shows_fps(), Bubble::Fps),
             (self.pomodoro.active(), Bubble::Pomodoro),
             (self.download.is_some(), Bubble::Download),
-            (tabs::call_live(self).is_some(), Bubble::Call),
-            (tabs::agents_live(self).is_some(), Bubble::Agents),
-            (self.offline, Bubble::Offline),
         ].into_iter()
+            .chain(self.builds.iter().map(|b| (!self.quiet(), Bubble::Build(b.key))))
+            .chain([(tabs::call_live(self).is_some(), Bubble::Call), (tabs::agents_live(self).is_some(), Bubble::Agents), (self.offline, Bubble::Offline)])
             .chain((0..plugins).map(|i| (tabs::plugin_live(self, i).is_some(), Bubble::Plugin(i))))
             .chain([(self.cfg.vpn_alerts && self.vpn.is_some(), Bubble::Vpn), (self.caps_lock, Bubble::CapsLock)])
             .filter_map(|(on, kind)| on.then_some(kind))).collect()
@@ -843,6 +847,7 @@ impl Island {
             Bubble::Phone => tabs::phone_live(self).map(|l| l.label),
             Bubble::Pomodoro => Some(self.pomodoro.live_label(!self.cfg.presenting)),
             Bubble::Download => self.download.map(|d| d.label()),
+            Bubble::Build(key) => self.build_live(*key).map(|l| l.label),
             Bubble::Call => tabs::call_live(self).map(|l| l.label),
             Bubble::Agents => tabs::agents_live(self).map(|l| l.label),
             Bubble::Offline => Some("Offline".into()),
@@ -853,6 +858,18 @@ impl Island {
         }
     }
 
+    /// The build with this key as its live activity.
+    fn build_live(&self, key: u64) -> Option<tabs::Live> {
+        use crate::builds::State;
+        let b = self.builds.iter().find(|b| b.key == key)?;
+        let (glyph, tint, progress) = match b.state {
+            State::Running(p) => (&icons::HAMMER, accent::blue(), p.map(|p| f32::from(p) / 100.0)),
+            State::Passed => (&icons::CHECK, accent::green(), Some(1.0)),
+            State::Failed => (&icons::X, accent::red(), Some(1.0)),
+        };
+        Some(tabs::Live { key: "build", glyph, tint, label: b.label(), spoken: b.spoken(), progress })
+    }
+
     pub fn alert(&self) -> Option<Alert> {
         // Caps Lock is an alert when it is the only live activity; otherwise it takes a bubble.
         let caps = !self.shows_track() && self.activities() == [Bubble::CapsLock];
@@ -860,7 +877,9 @@ impl Island {
     }
 
     /// What the compact Island shows, coarsely: a change opens, swaps or closes its content.
-    fn face(&self) -> (Mode, Option<Alert>, Vec<Bubble>, bool) { (self.mode, self.alert(), self.activities(), self.download_done.is_some()) }
+    fn face(&self) -> (Mode, Option<Alert>, Vec<Bubble>, bool, usize) {
+        (self.mode, self.alert(), self.activities(), self.download_done.is_some(), self.builds.iter().filter(|b| b.ended()).count())
+    }
 
     /// Applies a poller's report. Rune lands a commit no input caused at once, so an alert the
     /// report opens, swaps or ends animates here as the user's own change would.
@@ -1919,6 +1938,11 @@ impl Island {
         self.download != download && { self.download = download; true }
     }
 
+    /// Quiet hours hold builds back too, but where they show: a build outlasting them appears.
+    pub fn set_builds(&mut self, builds: Vec<crate::builds::Build>) -> bool {
+        self.builds != builds && { self.builds = builds; true }
+    }
+
     /// A match's alert shows from the moment a game reports it until it goes, even in quiet
     /// hours: the user queued for it. One the user answered stays hidden while it is still reported.
     pub fn set_game(&mut self, game: Option<crate::games::Match>) -> bool {
@@ -2293,6 +2317,10 @@ impl Island {
         std::thread::spawn(move || system::watch_levels(|v, b| h.update_if(move |s, tx| s.set_levels(v, b, tx))));
         let h = me.clone();
         std::thread::spawn(move || crate::downloads::watch(|d| h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_download(d, tx)))));
+        if let Some(dir) = self.store.dir() {
+            let h = me.clone();
+            every(500, move || { let b = crate::builds::read(&dir); h.update_if(move |s, tx| s.report(tx, |s, _| s.set_builds(b))); });
+        }
         let h = me.clone();
         std::thread::spawn({
             let store = self.store.clone();
@@ -2591,6 +2619,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Phone => ("bubble-phone".into(), tabs::phone_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Pomodoro => ("bubble-pomodoro".to_string(), tabs::pomodoro_bubble(&s.pomodoro, !cfg.presenting, h * 0.6)),
         Bubble::Download => ("bubble-download".into(), s.download.map_or_else(el, |d| download_ring(s, d, h * 0.6))),
+        Bubble::Build(key) => (format!("bubble-build-{key}"), s.build_live(key).map_or_else(el, |l| l.bubble(h))),
         Bubble::Call => ("bubble-call".into(), tabs::call_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Agents => ("bubble-agents".into(), tabs::agents_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Offline => ("bubble-offline".into(), icon(&icons::WIFI_OFF, h * 0.45).color(accent::red())),
@@ -2604,6 +2633,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Phone => "Phone transfer open: open the Shelf".into(),
         Bubble::Pomodoro => "Pomodoro: open its tab".to_string(),
         Bubble::Download => "Downloading: open Ripple".into(),
+        Bubble::Build(key) => s.build_live(key).map_or_else(|| "Build".into(), |l| format!("{}: open Ripple", l.spoken)),
         Bubble::Call => tabs::call_live(s).map_or_else(|| "Call".into(), |l| format!("{}: open its tab", l.spoken)),
         Bubble::Agents => "Coding agents: open their tab".into(),
         Bubble::Offline => "Offline: open Controls".into(),
@@ -2737,6 +2767,7 @@ fn glance(s: &Island, fg: Color) -> El {
             Bubble::Download => s.download.map_or_else(el, |d| row().key("download").gap(6.0).center_y()
                 .child(download_ring(s, d, 18.0))
                 .child(text(d.label()).font(style.features("'tnum' 1")).color(download_color(s)).a11y_hidden())),
+            Bubble::Build(key) => s.build_live(*key).map_or_else(el, |l| l.view(style.features("'tnum' 1"))),
             Bubble::Call => tabs::call_live(s).map_or_else(el, |l| l.view(style.features("'tnum' 1"))),
             Bubble::Agents => tabs::agents_live(s).map_or_else(el, |l| l.view(style)),
             Bubble::Offline => row().key("offline").gap(6.0).center_y()
@@ -4140,6 +4171,27 @@ mod tests {
         assert!(s.activities().is_empty());
         assert_eq!(tabs::clip("Carol", 3), "Ca…");
         assert_eq!(tabs::clip("Ünïcødé", 0), "…");
+    }
+
+    #[test]
+    fn builds_are_live_activities_until_quiet() {
+        use crate::builds::{Build, State};
+        let mut s = island(Config { hide_inactive: true, quiet_fullscreen: true, ..Config::default() });
+        let mut tx = Tx::default();
+        assert!(s.set_builds(vec![Build::new(7, "App", State::Running(Some(42)))]));
+        assert!(!s.set_builds(s.builds.clone()), "no change, no redraw");
+        assert!(!s.hidden(), "a build shows even when the Island hides");
+        assert_eq!((s.activities(), s.live().as_deref()), (vec![Bubble::Build(7)], Some("42% · App")));
+        s.set_builds(vec![Build::new(7, "App", State::Failed), Build::new(9, "Site", State::Running(None))]);
+        assert_eq!(s.live().as_deref(), Some("Failed · App"));
+        assert_eq!(s.bubbles().iter().map(|b| b.0).collect::<Vec<_>>(), [Bubble::Build(9)], "each build has its own activity");
+        s.set_fullscreen(true);
+        assert!(s.activities().is_empty(), "quiet holds builds back, as it does downloads");
+        s.set_fullscreen(false);
+        s.open_bubble(Bubble::Build(9), &mut tx);
+        assert_eq!(s.mode, Mode::Large);
+        s.set_mode(Mode::Still);
+        assert!(s.set_builds(Vec::new()) && s.hidden());
     }
 
     #[test]

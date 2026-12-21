@@ -93,6 +93,7 @@ icons! {
         CLIPBOARD_PASTE = ClipboardPaste,
         INBOX = Inbox,
         DOWNLOAD = Download,
+        HAMMER = Hammer,
         FILE = File,
         X = X,
         PLUS = Plus,
