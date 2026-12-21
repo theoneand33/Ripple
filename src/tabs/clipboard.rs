@@ -869,6 +869,28 @@ mod tests {
     }
 
     #[test]
+    fn scanning_an_image_opens_that_copy_in_screen_text() {
+        let mut s = island(&[]);
+        let image = rune::ClipboardImage::from_png(include_bytes!("../../assets/scenes/receipt.png").as_slice()).unwrap();
+        let size = image.size();
+        s.clipboard_image(image);
+        s.clipboard.push(Content::Text("newer copy".into()));
+        s.screen_text.qr.push("previous code".into());
+        let mut rt = rune::Runtime::new(s, |s, _| super::view(s), crate::tabs::size(Tab::Clipboard), rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        let (x, y) = rt.find("scan-image").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert_eq!(rt.state.tab, Tab::ScreenText);
+        let scan = &rt.state.screen_text;
+        assert!(scan.from_clipboard && scan.qr.is_empty());
+        assert!(matches!(scan.step, crate::tabs::ScreenTextStep::Reading(_)));
+        assert_eq!(scan.shot.as_ref().unwrap().size(), size);
+    }
+
+    #[test]
     fn a_known_image_copied_again_keeps_its_pixels() {
         let png = [&b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"[..], &[0, 0, 0, 2, 0, 0, 0, 3]].concat();
         let image = rune::ClipboardImage::from_png(png).unwrap();

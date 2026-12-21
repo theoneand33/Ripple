@@ -65,13 +65,15 @@ fn recognize(me: &Host, png: &[u8]) {
 impl Island {
     pub(super) fn read_clip_image(&mut self, image: ClipboardImage, preview: Option<rune::Image>) {
         if self.screen_text.step != Step::Idle { return }
-        let Some(me) = self.me.clone() else { return };
         self.screen_text = ScreenText {
             step: Step::Reading(false), from_clipboard: true,
             shot: Some(Shot::new(image.clone(), preview)), ..Default::default()
         };
         self.open_by_hand(Tab::ScreenText);
-        std::thread::spawn(move || recognize(&me, image.png()));
+        // Headless scenes have no host to deliver results and must not fetch OCR models.
+        if let Some(me) = self.me.clone() {
+            std::thread::spawn(move || recognize(&me, image.png()));
+        }
     }
 
     fn screen_text_capture(&mut self) { self.take_shot(true) }
