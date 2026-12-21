@@ -6,7 +6,7 @@ use crate::config::Account;
 use crate::sync::google::{Google, Service};
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum Target { Notes, Tasks, Calendar, Shelf }
+pub(crate) enum Target { Notes, Tasks, Calendar, Shelf }
 
 impl Target {
     fn slot(self, cfg: &Config) -> usize {
@@ -35,11 +35,14 @@ impl Target {
         }
     }
 
-    fn connect(self, cfg: &mut Config, mut google: Google) {
+    pub(crate) fn connect(self, cfg: &mut Config, mut google: Google) {
         let slot = cfg.accounts.iter().position(|a| matches!(a, Account::Google(g) if g.subject == google.subject && g.service == google.service));
         let i = slot.unwrap_or(cfg.accounts.len());
         if let Some(Account::Google(old)) = cfg.accounts.get_mut(i) {
-            google.folder = old.folder.clone();
+            if old.identity() == google.identity() {
+                google.folder = old.folder.clone();
+                google.folder_verified = old.folder_verified;
+            }
             google.list = old.list.clone();
             *old = google;
         } else {

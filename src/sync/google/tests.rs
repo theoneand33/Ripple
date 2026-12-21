@@ -182,3 +182,109 @@ fn replacing_a_removed_shelf_file_never_readopts_the_trashed_id() {
     assert_ne!(paired[0].id, id);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn drive_reconnect_keeps_the_folder_only_for_the_same_client() {
+    let (g, base, server) = login(Service::Drive);
+    let mut cfg = Config::default();
+    let mut old = g.clone();
+    old.client.id = "previous".into();
+    let same = old.clone();
+    old.folder = "private".into();
+    cfg.sync.shelf.synced_with = format!("google:{}", old.subject);
+    cfg.accounts.push(Account::Google(old));
+    cfg = cfg.normalized();
+    let slots = cfg.accounts.len();
+    let shelf = crate::settings::Target::Shelf;
+    shelf.connect(&mut cfg, same);
+    let Some(Account::Google(saved)) = cfg.shelf_account() else { panic!() };
+    assert_eq!(saved.folder, "private");
+    assert_eq!(cfg.shelf_account().unwrap().identity(), cfg.sync.shelf.synced_with);
+
+    shelf.connect(&mut cfg, g);
+    assert_eq!(cfg.accounts.len(), slots);
+    let Some(Account::Google(saved)) = cfg.shelf_account() else { panic!() };
+    let out = Api::new(saved, &base, &format!("{base}/token")).files(&[], &[], &std::env::temp_dir());
+    assert_eq!(out.error, None);
+    assert_eq!(out.folder_id.as_deref(), Some("shelf"));
+    assert!(server.lock().unwrap().folder_created);
+    assert_ne!(cfg.shelf_account().unwrap().identity(), cfg.sync.shelf.synced_with);
+}
+
+#[test]
+fn drive_restarts_once_when_the_first_chunk_never_arrived() {
+    let (g, base, server) = login(Service::Drive);
+    let token = format!("{base}/token");
+    let api = Api::new(&g, &base, &token);
+    let dir = std::env::temp_dir().join(format!("ripple-restart-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut data = vec![b'x'; 6 << 20];
+    data[2097152..2097158].copy_from_slice(b"resume");
+    let files = [dir.join("large")];
+    fs::write(&files[0], data).unwrap();
+    server.lock().unwrap().failed_chunks = 1;
+    let out = api.files(&files, &[], &dir);
+    assert_eq!(out.error, None);
+    assert_eq!(out.synced.unwrap()[0].id, "large");
+    let first = "bytes 0-4194303/6291456";
+    let status = "bytes */6291456";
+    {
+        let mut fake = server.lock().unwrap();
+        assert_eq!(fake.chunks, [first, status, first, "bytes 2097152-6291455/6291456"]);
+        fake.chunks.clear();
+        fake.failed_chunks = 2;
+    }
+    let stalled = api.files(&files, &[], &dir);
+    assert_eq!(stalled.error.as_deref(), Some("Google Drive upload stalled"));
+    assert_eq!(server.lock().unwrap().chunks, [first, status, first, status]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn drive_upgrade_recovers_an_inaccessible_legacy_folder_without_removing_local_files() {
+    let (mut g, base, server) = login(Service::Drive);
+    let dir = std::env::temp_dir().join(format!("ripple-upgrade-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("local");
+    fs::write(&file, "keep").unwrap();
+    let mut cfg = Config::default();
+    g.folder = "private".into();
+    cfg.sync.shelf.synced_with = format!("google:{}", g.subject);
+    cfg.sync.shelf.record.push(config::ShelfSynced { id: "private-file".into(), path: file.clone(), ..Default::default() });
+    cfg.sync.shelf.account = cfg.accounts.len();
+    cfg.accounts.push(Account::Google(g));
+    let cfg = cfg.normalized();
+    let Some(Account::Google(saved)) = cfg.shelf_account() else { panic!() };
+    let out = Api::new(saved, &base, &format!("{base}/token")).files(&[file], &cfg.sync.shelf.record, &dir);
+    assert_eq!(out.error, None);
+    assert_eq!(out.folder_id.as_deref(), Some("shelf"));
+    assert!(out.gone.is_empty());
+    let synced = out.synced.unwrap();
+    assert_eq!(synced.len(), 1);
+    assert_eq!(server.lock().unwrap().contents[&synced[0].id], "keep");
+
+    let mut verified = saved.clone();
+    verified.folder_verified = true;
+    let lost = Api::new(&verified, &base, &format!("{base}/token")).files(&[], &[], &dir);
+    assert_eq!(lost.error.as_deref(), Some("Google answered 404"));
+    assert!(lost.synced.is_none());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn drive_only_recovers_a_legacy_403_for_missing_app_access() {
+    let (mut g, base, server) = login(Service::Drive);
+    g.folder = "legacy".into();
+    let token = format!("{base}/token");
+    for (verified, reason, recover) in [
+        (false, "domainPolicy", false),
+        (true, "appNotAuthorizedToFile", false),
+        (false, "appNotAuthorizedToFile", true),
+    ] {
+        g.folder_verified = verified;
+        server.lock().unwrap().folder_error = Some(reason.into());
+        let out = Api::new(&g, &base, &token).files(&[], &[], &std::env::temp_dir());
+        assert_eq!(out.error.is_none(), recover, "{reason}, verified={verified}");
+        assert_eq!(server.lock().unwrap().folder_created, recover);
+    }
+}
