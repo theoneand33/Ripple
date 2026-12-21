@@ -20,8 +20,9 @@ pub struct Screen {
     pub size: (f32, f32),
     pub scale: f32,
     /// Top-left in the OS's global space: points on macOS, pixels elsewhere.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub origin: (f64, f64),
+    /// Width and height in that same space.
+    pub extent: (f64, f64),
     /// Top-left as the window factory places windows, in pixels.
     pub position: (i32, i32),
     pub primary: bool,
@@ -38,6 +39,7 @@ impl Screen {
                 size: (d.size.0 as f32 / scale, d.size.1 as f32 / scale),
                 scale,
                 origin: (bounds[0], bounds[1]),
+                extent: (bounds[2], bounds[3]),
                 position: d.position,
                 primary: d.primary,
             }
