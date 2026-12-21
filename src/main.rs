@@ -266,6 +266,13 @@ fn island_spec() -> AppSpec<Island> {
                 s.clipboard.toggle_pin(0);
                 if let Some(image) = rune::ClipboardImage::from_png(png) { s.clipboard_image(image); }
             }),
+            ("clipboard-image-read", |s| {
+                (s.mode, s.tab) = (Mode::Large, Tab::ScreenText);
+                s.screen_text.from_clipboard = true;
+                s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/scenes/receipt.png").as_slice()).map(|i| tabs::Shot::new(i, None));
+                s.screen_text.qr = vec!["https://example.com/menu".into()];
+                s.screen_text.result = Some(Ok("Lunch menu\nSoup of the day".into()));
+            }),
             ("clipboard-order", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Clipboard;

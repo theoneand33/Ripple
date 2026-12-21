@@ -576,9 +576,18 @@ pub fn view(s: &Island) -> El {
         let pin = tool(s, "pin", &icons::STAR, if clip.pinned { "Unpin" } else { "Pin" }).checked(clip.pinned)
             .on_press(move |s: &mut Island| s.toggle_clip_pin(i));
         let pin = if clip.pinned { pin.fill(super::accent::orange().alpha(0.3)) } else { pin };
-        let qr = matches!(clip.content, Content::Text(_)).then(|| tool(s, "qr", &icons::QR_CODE, "Show as a QR code").on_press(move |s: &mut Island| {
-            if let Some(Clip { content: Content::Text(t), .. }) = s.clipboard.items.get(i) { let t = t.clone(); s.clipboard.show_qr(&t) }
-        }));
+        let action = match &clip.content {
+            Content::Text(_) => tool(s, "qr", &icons::QR_CODE, "Show as a QR code").on_press(move |s: &mut Island| {
+                if let Some(Clip { content: Content::Text(t), .. }) = s.clipboard.items.get(i) { let t = t.clone(); s.clipboard.show_qr(&t) }
+            }),
+            Content::Image(image, pixels) => {
+                let idle = s.screen_text.step == super::ScreenTextStep::Idle;
+                let (image, pixels) = (image.clone(), pixels.clone());
+                tool(s, "scan-image", &icons::SCAN_TEXT, "Read text and QR codes")
+                    .disabled(!idle).focusable(idle).opacity(if idle { 1.0 } else { 0.4 })
+                    .on_press(move |s: &mut Island| s.read_clip_image(image.clone(), pixels.clone()))
+            }
+        };
         let content = match &clip.content {
             Content::Text(t) => text(t).a11y_hidden().font(s.cfg.font(13.0, 400.0).lh(18.0)).color(fg).grow(1.0).min_w(0.0).wrap_anywhere().max_lines(4),
             Content::Image(image, pixels) => {
@@ -604,7 +613,7 @@ pub fn view(s: &Island) -> El {
                 .radius(s.cfg.radius(16.0))
                 .fill(super::card(fg))
                 .child(body.child(content))
-                .child(row().key("clip-tools").pl(4.0).pr(14.0).py(10.0).gap(8.0).items_start().children(qr).child(pin).child(copy)),
+                .child(row().key("clip-tools").pl(4.0).pr(14.0).py(10.0).gap(8.0).items_start().child(action).child(pin).child(copy)),
         );
     }
     let tools = tool(s, "text-tools", &icons::TYPE, "Text tools").checked(s.clipboard.tools).on_press(|s: &mut Island| s.clipboard.tools = !s.clipboard.tools);
@@ -857,6 +866,28 @@ mod tests {
         assert_eq!(texts(&s.clipboard), ["c", "a", "b"]);
         s.paste_ended(clips[1..].to_vec(), Outcome { pasted: 2, stopped: None }, "Ctrl+V", &mut Tx::default());
         assert!(!s.clipboard.ordering && s.clipboard.picks.is_empty());
+    }
+
+    #[test]
+    fn scanning_an_image_opens_that_copy_in_screen_text() {
+        let mut s = island(&[]);
+        let image = rune::ClipboardImage::from_png(include_bytes!("../../assets/scenes/receipt.png").as_slice()).unwrap();
+        let size = image.size();
+        s.clipboard_image(image);
+        s.clipboard.push(Content::Text("newer copy".into()));
+        s.screen_text.qr.push("previous code".into());
+        let mut rt = rune::Runtime::new(s, |s, _| super::view(s), crate::tabs::size(Tab::Clipboard), rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        let (x, y) = rt.find("scan-image").unwrap();
+        rt.pointer_move(x, y);
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(0.016);
+        assert_eq!(rt.state.tab, Tab::ScreenText);
+        let scan = &rt.state.screen_text;
+        assert!(scan.from_clipboard && scan.qr.is_empty());
+        assert!(matches!(scan.step, crate::tabs::ScreenTextStep::Reading(_)));
+        assert_eq!(scan.shot.as_ref().unwrap().size(), size);
     }
 
     #[test]
