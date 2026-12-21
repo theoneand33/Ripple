@@ -21,6 +21,9 @@ pub struct Format {
 }
 
 enum Encoder {
+    Resize(u32),
+    SmallerJpeg,
+    SmallerWebP,
     Png,
     Jpeg,
     WebP,
@@ -46,6 +49,17 @@ static IMAGE: [&Format; 4] = [
     &Format { label: "TIFF", exts: &["tiff", "tif"], encoder: Encoder::Tiff },
 ];
 
+/// A mixed selection can have no common target format and still be all images.
+pub fn image_actions(paths: &[PathBuf]) -> &'static [&'static Format] {
+    static ACTIONS: [&Format; 4] = [
+        &Format { label: "Resize to 50% (PNG)", exts: &["png"], encoder: Encoder::Resize(50) },
+        &Format { label: "Resize to 25% (PNG)", exts: &["png"], encoder: Encoder::Resize(25) },
+        &Format { label: "Compress to JPEG (Q75)", exts: &["jpg"], encoder: Encoder::SmallerJpeg },
+        &Format { label: "Compress to WebP (lossless)", exts: &["webp"], encoder: Encoder::SmallerWebP },
+    ];
+    if !paths.is_empty() && paths.iter().all(|p| is_image(&extension(p))) { &ACTIONS } else { &[] }
+}
+
 static AUDIO: [&Format; 4] = [
     &MP3,
     &Format { label: "M4A", exts: &["m4a"], encoder: Encoder::Audio(&["-c:a", "aac", "-b:a", "192k"]) },
@@ -65,11 +79,19 @@ static VIDEO: [&Format; 4] = [
 
 static DOCUMENT: [&Format; 1] = [&Format { label: "PDF", exts: &["pdf"], encoder: Encoder::Pdf }];
 
+fn extension(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+fn is_image(ext: &str) -> bool {
+    matches!(ext, "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "ico" | "heic" | "heif" | "hif")
+}
+
 /// The formats `path` can be converted to, by its extension: none for a file Ripple can't convert.
 pub fn targets(path: &Path) -> impl Iterator<Item = &'static Format> {
-    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = extension(path);
     let formats: &[&Format] = match ext.as_str() {
-        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "ico" | "heic" | "heif" | "hif" => &IMAGE,
+        ext if is_image(ext) => &IMAGE,
         "mp3" | "m4a" | "aac" | "wav" | "flac" | "ogg" | "oga" | "opus" | "wma" | "aiff" | "aif" => &AUDIO,
         "mp4" | "m4v" | "mov" | "mkv" | "webm" | "avi" | "wmv" | "flv" | "mpg" | "mpeg" => &VIDEO,
         "docx" | "odt" | "xlsx" | "pptx" => &DOCUMENT,
@@ -101,7 +123,17 @@ pub fn convert(src: &Path, format: &Format, out: &Path) -> io::Result<()> {
             }
             None => image(src, &format.encoder, out),
         }.map_err(io::Error::other),
+    }?;
+    if matches!(format.encoder, Encoder::SmallerJpeg | Encoder::SmallerWebP) && out.metadata()?.len() >= src.metadata()?.len() {
+        return Err(io::Error::other("No size saving with this format"));
     }
+    Ok(())
+}
+
+fn resize(img: DynamicImage, encoder: &Encoder) -> DynamicImage {
+    let Encoder::Resize(percent) = encoder else { return img };
+    let scale = |n: u32| ((n as u64 * *percent as u64 + 50) / 100).max(1) as u32;
+    img.resize_exact(scale(img.width()), scale(img.height()), image::imageops::FilterType::Lanczos3)
 }
 
 /// An animation keeps its frames in PNG and WebP, and gives its first one to the rest.
@@ -112,15 +144,19 @@ fn image(src: &Path, encoder: &Encoder, out: &Path) -> image::ImageResult<()> {
     Limits::default().reserve(decoder.total_bytes())?;
     let icc = decoder.icc_profile()?;
     let orientation = decoder.orientation()?;
-    if matches!(encoder, Encoder::Png | Encoder::WebP) && animate(src, encoder, orientation, icc.as_deref(), out)? { return Ok(()) }
+    if matches!(encoder, Encoder::Png | Encoder::WebP | Encoder::Resize(_) | Encoder::SmallerWebP) && animate(src, encoder, orientation, icc.as_deref(), out)? { return Ok(()) }
+    if matches!(encoder, Encoder::SmallerJpeg) && frames(src)?.is_some_and(|(mut frames, _)| frames.nth(1).is_some()) {
+        return Err(io::Error::other("Use WebP to keep the animation").into());
+    }
     let mut img = DynamicImage::from_decoder(decoder)?;
     // Only the pixels are written, so a photo's rotation goes into them.
     img.apply_orientation(orientation);
+    let img = resize(img, encoder);
     let mut w = BufWriter::new(File::create(out)?);
     match encoder {
-        Encoder::Png => encode(&img, PngEncoder::new(&mut w), icc),
-        Encoder::Jpeg => encode(&on_white(img), JpegEncoder::new_with_quality(&mut w, 90), icc),
-        Encoder::WebP => encode(&img, WebPEncoder::new_lossless(&mut w), icc),
+        Encoder::Png | Encoder::Resize(_) => encode(&img, PngEncoder::new(&mut w), icc),
+        Encoder::Jpeg | Encoder::SmallerJpeg => encode(&on_white(img), JpegEncoder::new_with_quality(&mut w, if matches!(encoder, Encoder::SmallerJpeg) { 75 } else { 90 }), icc),
+        Encoder::WebP | Encoder::SmallerWebP => encode(&img, WebPEncoder::new_lossless(&mut w), icc),
         Encoder::Tiff => {
             // TIFF's encoder has no grey with alpha.
             let img = match img {
@@ -180,11 +216,11 @@ fn animate(src: &Path, encoder: &Encoder, orientation: Orientation, icc: Option<
     let Some((all, _)) = frames(src)?.filter(|_| count > 1) else { return Ok(false) };
     // Every frame is written as RGB.
     let icc = icc.filter(|p| p.get(16..20) == Some(b"RGB "));
-    let mut steps = steps(all, orientation).peekable();
+    let mut steps = steps(all, orientation, encoder).peekable();
     let Some(size) = steps.peek().map(|s| s.pixels.dimensions()) else { return Ok(false) };
     let w = BufWriter::new(File::create(out)?);
     match encoder {
-        Encoder::WebP => write_webp(w, size, plays, icc, steps)?,
+        Encoder::WebP | Encoder::SmallerWebP => write_webp(w, size, plays, icc, steps)?,
         _ => write_apng(w, size, (count, plays), icc, steps).map_err(io::Error::other)?,
     }
     Ok(true)
@@ -194,13 +230,13 @@ fn animate(src: &Path, encoder: &Encoder, orientation: Orientation, icc: Option<
 struct Step { x: u32, y: u32, pixels: RgbaImage, ms: u32 }
 
 /// The first step is the whole picture.
-fn steps(frames: Frames<'static>, orientation: Orientation) -> impl Iterator<Item = Step> {
+fn steps(frames: Frames<'static>, orientation: Orientation, encoder: &Encoder) -> impl Iterator<Item = Step> {
     let mut last: Option<RgbaImage> = None;
     frames.map_while(Result::ok).map(move |frame| {
         let ms = std::time::Duration::from(frame.delay()).as_millis() as u32;
         let mut img = DynamicImage::from(frame.into_buffer());
         img.apply_orientation(orientation);
-        let img = img.into_rgba8();
+        let img = resize(img, encoder).into_rgba8();
         let (x, y, w, h) = last.as_ref().map_or((0, 0, img.width(), img.height()), |last| changed(last, &img));
         let pixels = image::imageops::crop_imm(&img, x, y, w, h).to_image();
         last = Some(img);
@@ -512,6 +548,15 @@ mod tests {
             convert(&webp, to("a.webp", "PNG"), &back).unwrap();
             for out in [&png, &webp, &back] { assert!(played(out) == original, "{} plays {plays} times: {:?}", out.display(), played(out).1) }
         }
+        let gif = dir.join("a.gif");
+        let actions = image_actions(std::slice::from_ref(&gif));
+        let small = dir.join("small.png");
+        convert(&gif, actions.iter().find(|a| a.label.contains("50%")).unwrap(), &small).unwrap();
+        let (frames_out, loops) = played(&small);
+        assert_eq!(loops, played(&gif).1);
+        assert_eq!(frames_out.iter().map(|(img, ms)| (img.dimensions(), *ms)).collect::<Vec<_>>(), delays.map(|ms| ((4, 3), ms)));
+        let jpeg = actions.iter().find(|a| a.ext() == "jpg").unwrap();
+        assert!(convert(&gif, jpeg, &dir.join("small.jpg")).unwrap_err().to_string().contains("animation"));
         // JPEG and TIFF hold one picture: the first.
         for label in ["JPEG", "TIFF"] {
             let out = dir.join("still");

@@ -418,16 +418,22 @@ fn menu(s: &Island, path: &Path, tile: El, layer: &mut Vec<El>) -> El {
     // The selection when this file is in it, else this file alone.
     let files = chosen(s, path);
     let several = files.len() > 1;
-    let formats: Vec<MenuEntry> = convert::common_targets(&files).into_iter().map(|f| {
+    let entry = |f: &'static Format| {
         let files = files.clone();
         MenuEntry::item(MenuItem::new(f.label).on_select(move |s: &mut Island| { close_menu(s); convert_files(s, files.clone(), f) }))
-    }).collect();
+    };
+    let mut formats: Vec<_> = convert::common_targets(&files).into_iter().map(entry).collect();
+    let actions = convert::image_actions(&files);
+    if !actions.is_empty() {
+        if !formats.is_empty() { formats.push(MenuEntry::Separator) }
+        formats.extend(actions.iter().copied().map(entry));
+    }
     if !formats.is_empty() {
         // Rune may report the submenu after the menu has closed, which must not open it again.
         let show = |s: &mut Island, open: bool| if matches!(s.open_select, Some(MENU | CONVERT)) { s.open_select = Some(if open { CONVERT } else { MENU }) };
         m = m.item(MenuItem::new(if several { "Convert Selection To" } else { "Convert To" }).submenu(formats, s.open_select == Some(CONVERT)).on_submenu(show).on_select(move |s: &mut Island| show(s, true)));
     }
-    m = m.item(MenuItem::new("Compress").on_select_tx(act(|s, p, _| job(s, "Compressing…", vec![p.clone()], false, move || compress(&p)))));
+    m = m.item(MenuItem::new("Compress to ZIP").on_select_tx(act(|s, p, _| job(s, "Compressing…", vec![p.clone()], false, move || compress(&p)))));
     if is_zip(path) {
         m = m.item(MenuItem::new("Extract Here").on_select_tx(act(|s, p, _| job(s, "Extracting…", vec![p.clone()], false, move || extract(&p)))));
     }
@@ -696,6 +702,34 @@ mod tests {
         assert!(move_across(&dir.join("gone.txt"), &dir.join("to/gone.txt")).is_err());
         assert_eq!(hidden(&dir.join("to")), 0, "a partial copy is removed");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn image_actions_keep_originals_and_only_keep_compressed_copies_that_save_space() {
+        let dir = std::env::temp_dir().join(format!("ripple-shelf-images-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("photo.BMP");
+        image::RgbImage::new(128, 64).save(&src).unwrap();
+        let original = std::fs::read(&src).unwrap();
+        assert!(convert::image_actions(&[src.clone(), dir.join("notes.txt")]).is_empty());
+        let actions = convert::image_actions(&[src.clone(), dir.join("other.jpg")]);
+        let action = |ext| *actions.iter().find(|a| a.ext() == ext).unwrap();
+        for ext in ["jpg", "webp"] {
+            let copy = convert_to(&src, action(ext)).unwrap();
+            assert!(copy.metadata().unwrap().len() < original.len() as u64);
+            assert_eq!(image::image_dimensions(copy).unwrap(), (128, 64));
+        }
+        let png = dir.join("clear.png");
+        image::RgbaImage::new(8, 1).save(&png).unwrap();
+        let quarter = actions.iter().find(|a| a.label.contains("25%")).unwrap();
+        let resized = convert_to(&png, quarter).unwrap();
+        assert_eq!(resized, dir.join("clear 2.png"));
+        assert_eq!(image::open(resized).unwrap().to_rgba8(), image::RgbaImage::new(2, 1));
+        assert!(convert_to(&png, action("jpg")).unwrap_err().to_string().contains("No size saving"));
+        assert!(!dir.join("clear.jpg").exists());
+        assert_eq!(std::fs::read(&src).unwrap(), original);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
