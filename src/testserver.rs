@@ -108,6 +108,7 @@ pub mod google {
         pub trashed: Vec<String>,
         pub chunks: Vec<String>,
         pub failed_chunks: usize,
+        pub folder_error: Option<String>,
         pub folder_created: bool,
     }
 
@@ -168,6 +169,8 @@ pub mod google {
                     self.folder_created = true;
                     json(200, json!({"id":"shelf"}))
                 }
+                ("GET", "/drive/v3/files/legacy") if self.folder_error.is_some() =>
+                    json(403, json!({"error":{"errors":[{"reason":self.folder_error}]}})),
                 ("GET", "/drive/v3/files/shelf") => json(200, json!({"id":"shelf","trashed":false,"mimeType":"application/vnd.google-apps.folder"})),
                 ("GET", "/drive/v3/files") if query("q").contains("'shelf' in parents") && query("fields").contains("md5Checksum") => {
                     json(200, json!({"files":self.files}))

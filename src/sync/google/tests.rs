@@ -270,3 +270,21 @@ fn drive_upgrade_recovers_an_inaccessible_legacy_folder_without_removing_local_f
     assert!(lost.synced.is_none());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn drive_only_recovers_a_legacy_403_for_missing_app_access() {
+    let (mut g, base, server) = login(Service::Drive);
+    g.folder = "legacy".into();
+    let token = format!("{base}/token");
+    for (verified, reason, recover) in [
+        (false, "domainPolicy", false),
+        (true, "appNotAuthorizedToFile", false),
+        (false, "appNotAuthorizedToFile", true),
+    ] {
+        g.folder_verified = verified;
+        server.lock().unwrap().folder_error = Some(reason.into());
+        let out = Api::new(&g, &base, &token).files(&[], &[], &std::env::temp_dir());
+        assert_eq!(out.error.is_none(), recover, "{reason}, verified={verified}");
+        assert_eq!(server.lock().unwrap().folder_created, recover);
+    }
+}

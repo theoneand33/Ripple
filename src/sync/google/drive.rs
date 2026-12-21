@@ -29,10 +29,16 @@ impl Api<'_> {
         let id = &self.account.folder;
         if !id.is_empty() {
             let url = format!("{}{}?fields=id,trashed,mimeType", self.base, file_path(id));
-            let res = self.request("GET", &url, &[], &[])?;
-            // Only a legacy folder can belong to a previous client. Keep reporting
-            // lost access to a verified folder and never replace a trashed folder.
-            if self.account.folder_verified || res.status().as_u16() != 404 {
+            let mut res = self.request("GET", &url, &[], &[])?;
+            // A legacy folder may belong to another client. Other 403s (policy,
+            // quota, or an unreadable error) must never trigger folder creation.
+            let rediscover = !self.account.folder_verified && match res.status().as_u16() {
+                404 => true,
+                403 => serde_json::from_reader::<_, Value>(res.body_mut().as_reader().take(64 << 10))
+                    .is_ok_and(|v| v["error"]["errors"][0]["reason"] == "appNotAuthorizedToFile"),
+                _ => false,
+            };
+            if !rediscover {
                 let folder = response(res)?;
                 if folder["trashed"] != false || folder["mimeType"] != FOLDER {
                     return Err("Restore the Ripple Shelf folder in Google Drive".into())
