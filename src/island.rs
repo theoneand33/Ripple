@@ -646,7 +646,7 @@ impl Island {
             stats: None,
             hardware: None,
             hardware_interval: Default::default(),
-            limits: tabs::Limits::default(),
+            limits: tabs::Limits::new(store.dir().as_deref()),
             stocks: tabs::Stocks::default(),
             contributions: tabs::Contributions::default(),
             clocks: tabs::Clocks::default(),
@@ -2260,6 +2260,8 @@ impl Island {
         every(2000, move || { let t = system::media(&store.get().player); h.update_if(move |s, tx| s.poll_track(t, tx)); });
         let h = me.clone();
         every(10000, move || { let b = crate::bluetooth::connected(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_bluetooth(b, tx))); });
+        let h = me.clone();
+        every(tabs::LIMITS_EVERY_MS, move || h.update_if(|s, _| { s.limits_sample(); false }));
         let h = me.clone();
         every(3000, move || { let c = system::camera_in_use(); h.update_if(move |s, tx| s.report(tx, |s, tx| s.set_capture(Some(c), None, tx))); });
         let (h, store) = (me.clone(), self.store.clone());

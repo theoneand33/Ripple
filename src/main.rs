@@ -19,6 +19,7 @@ mod desktop;
 mod discord;
 mod downloads;
 mod find;
+mod forecast;
 mod fps;
 mod games;
 mod gpu;
@@ -765,18 +766,9 @@ fn island_spec() -> AppSpec<Island> {
                 ];
                 s.agents.picks.insert(("r2".into(), 0), vec!["Astro".into()]);
             }),
-            ("limits", |s| {
-                s.mode = Mode::Large;
-                s.tab = Tab::Limits;
-                let now = date::now_secs();
-                let w = |label: &str, used, hours: i64| limits::Window { label: label.into(), used, resets: Some(now + hours * 3600) };
-                s.limits.usage = Some(vec![
-                    limits::Usage { name: "Claude Code".into(), windows: Ok(vec![w("5 hours", 42.0, 3), w("Week", 71.0, 100)]) },
-                    limits::Usage { name: "Codex · me@example.com".into(), windows: Ok(vec![w("5 hours", 8.0, 4), w("Week", 93.0, 30)]) },
-                    limits::Usage { name: "OpenCode Go".into(), windows: Ok(vec![w("5 hours", 12.0, 2), w("Week", 55.0, 50), w("Month", 30.0, 400)]) },
-                    limits::Usage { name: "Grok Build".into(), windows: Err("Token expired: run its CLI once to refresh".into()) },
-                ]);
-            }),
+            ("limits", |s| limits_scene(s, 0)),
+            // The agents below the fold: three windows, an error, and an unlimited plan.
+            ("limits-more", |s| limits_scene(s, 2)),
             ("plugins", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Plugins;
@@ -1124,6 +1116,25 @@ fn bluetooth_device(name: &str, battery: Option<u8>) -> bluetooth::Device { blue
 
 /// A scene's reason for counting nothing: the longest one.
 const SCREEN_TIME_PROBLEM: &str = "This Wayland desktop doesn't tell Ripple which app is in front. It works on X11, and on GNOME with the Window Calls extension.";
+
+/// AI Limits with every forecast, without the first `skip` agents.
+fn limits_scene(s: &mut Island, skip: usize) {
+    use limits::{Usage, Window};
+    s.mode = Mode::Large;
+    s.tab = Tab::Limits;
+    let now = date::now_secs();
+    // Half a minute more, so the times don't tick over between two renders.
+    let w = |label: &str, used, length: i64, left: i64| { let resets = now + left * 3600 + 30; Window { label: label.into(), used, span: Some((resets - length * 3600, resets)), forecast: Default::default() } };
+    let mut usage = vec![
+        Usage { name: "Claude Code".into(), windows: Ok(vec![w("5 hours", 58.0, 5, 3), w("Week", 41.0, 168, 80)]) },
+        Usage { name: "Codex · me@example.com".into(), windows: Ok(vec![w("5 hours", 8.0, 5, 5), w("Week", 100.0, 168, 30)]) },
+        Usage { name: "OpenCode Go".into(), windows: Ok(vec![w("5 hours", 12.0, 5, 2), w("Week", 85.0, 168, 50), Window { span: None, ..w("Month", 0.0, 720, 0) }]) },
+        Usage { name: "Grok Build".into(), windows: Err("Token expired: run its CLI once to refresh".into()) },
+        Usage { name: "GitHub Copilot · octo".into(), windows: Ok(Vec::new()) },
+    ];
+    usage.drain(..skip);
+    s.limits.answered(usage, now);
+}
 
 /// A scene: Screen Time with a few apps today and more yesterday.
 fn screen_time_scene(s: &mut Island) {

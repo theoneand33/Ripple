@@ -55,7 +55,7 @@ pub use colors::Colors;
 pub use screentext::{ScreenText, Step as ScreenTextStep};
 pub use screentime::ScreenTime;
 pub use habits::Habits;
-pub use limits::Limits;
+pub use limits::{Limits, SAMPLE_EVERY_MS as LIMITS_EVERY_MS};
 pub use markup::{Shot, size as markup_size};
 pub use notes::{Notes, Reveal, width as notes_width};
 pub use obsidian::{Clash as VaultClash, Obsidian, Open as VaultNote};

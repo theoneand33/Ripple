@@ -6,13 +6,21 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::forecast::Forecast;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     pub label: String,
     /// Percent of the window used, 0 to 100.
     pub used: f32,
-    /// Unix seconds.
-    pub resets: Option<i64>,
+    /// When it started and when it resets, in Unix seconds; None when the agent names no reset.
+    pub span: Option<(i64, i64)>,
+    /// Filled in by `forecast::History`, which has the readings before this one.
+    pub forecast: Forecast,
+}
+
+impl Window {
+    pub fn resets(&self) -> Option<i64> { self.span.map(|s| s.1) }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,12 +42,13 @@ struct Account {
 }
 
 /// Every account signed in on this machine: each CLI's own sign-in, the Claude Code and Codex
-/// config folders in `extra_dirs`, and CLIProxyAPI's auth files in `cliproxy_dir`.
-pub fn all(extra_dirs: &[String], cliproxy_dir: &str) -> Vec<Usage> {
+/// config folders in `extra_dirs`, and CLIProxyAPI's auth files in `cliproxy_dir`. `may_renew` allows
+/// renewing expired sign-ins.
+pub fn all(extra_dirs: &[String], cliproxy_dir: &str, may_renew: bool) -> Vec<Usage> {
     let Some(home) = rune::dirs::home() else { return Vec::new() };
     let accounts = accounts(&home, &|k| std::env::var_os(k), extra_dirs, cliproxy_dir);
     // Two files with one account: one may hold an older, already-used refresh token, and spending it can revoke the sign-in.
-    let renew: Vec<bool> = accounts.iter().map(|a| a.renews.as_ref().is_some_and(|id| accounts.iter().filter(|b| b.renews.as_ref() == Some(id)).count() == 1)).collect();
+    let renew: Vec<bool> = accounts.iter().map(|a| may_renew && a.renews.as_ref().is_some_and(|id| accounts.iter().filter(|b| b.renews.as_ref() == Some(id)).count() == 1)).collect();
     let handles: Vec<_> = accounts.into_iter().zip(renew)
         .map(|(a, renew)| (a.name, std::thread::spawn(move || (a.fetch)(renew)))).collect();
     handles.into_iter().map(|(name, h)| Usage { name, windows: h.join().unwrap_or_else(|_| Err("Couldn't read its limits".into())) }).collect()
@@ -227,8 +236,30 @@ fn found(windows: Vec<Window>) -> Result<Vec<Window>, String> {
     if windows.is_empty() { Err("Unknown answer; Ripple may need an update".into()) } else { Ok(windows) }
 }
 
-fn window(label: &str, used: Option<f64>, resets: Option<i64>) -> Option<Window> {
-    Some(Window { label: label.into(), used: used?.clamp(0.0, 100.0) as f32, resets })
+fn window(label: &str, used: Option<f64>, resets: Option<i64>, length: Length) -> Option<Window> {
+    let span = resets.map(|r| (length.before(r), r));
+    Some(Window { label: label.into(), used: used?.clamp(0.0, 100.0) as f32, span, forecast: Forecast::default() })
+}
+
+/// How long a window is open.
+#[derive(Clone, Copy)]
+enum Length { Secs(i64), Month }
+
+const FIVE_HOURS: Length = Length::Secs(5 * 3600);
+const WEEK: Length = Length::Secs(7 * 86_400);
+
+impl Length {
+    /// When a window that resets at `resets` started.
+    fn before(self, resets: i64) -> i64 {
+        match self {
+            Length::Secs(secs) => resets - secs,
+            Length::Month => {
+                let t = rune::time::LocalTime::at_offset(resets * 1000, 0);
+                let (y, m) = crate::date::shift_month(t.year, t.month, -1);
+                crate::date::days_from_civil(y, m, t.day.min(crate::date::days_in(y, m))) * 86_400 + resets.rem_euclid(86_400)
+            }
+        }
+    }
 }
 
 fn claude(name: String, token: &str, saved: Option<Saved>) -> Account {
@@ -252,8 +283,8 @@ fn claude_keychain() -> Option<Value> {
 }
 
 fn claude_windows(v: &Value) -> Vec<Window> {
-    [("five_hour", "5 hours"), ("seven_day", "Week"), ("seven_day_opus", "Opus week"), ("seven_day_sonnet", "Sonnet week")].iter()
-        .filter_map(|(key, label)| window(label, v[key]["utilization"].as_f64(), v[key]["resets_at"].as_str().and_then(iso)))
+    [("five_hour", "5 hours", FIVE_HOURS), ("seven_day", "Week", WEEK), ("seven_day_opus", "Opus week", WEEK), ("seven_day_sonnet", "Sonnet week", WEEK)].iter()
+        .filter_map(|(key, label, length)| window(label, v[key]["utilization"].as_f64(), v[key]["resets_at"].as_str().and_then(iso), *length))
         .collect()
 }
 
@@ -268,7 +299,8 @@ fn codex(name: String, token: &str, account: &str, saved: Option<Saved>) -> Acco
 fn codex_windows(v: &Value) -> Vec<Window> {
     ["primary_window", "secondary_window"].iter().filter_map(|key| {
         let w = &v["rate_limit"][key];
-        window(&span(w["limit_window_seconds"].as_i64()?), w["used_percent"].as_f64(), w["reset_at"].as_i64())
+        let secs = w["limit_window_seconds"].as_i64()?;
+        window(&span(secs), w["used_percent"].as_f64(), w["reset_at"].as_i64(), Length::Secs(secs))
     }).collect()
 }
 
@@ -302,7 +334,7 @@ fn copilot_windows(v: &Value) -> Vec<Window> {
     [("premium_interactions", "Premium requests"), ("chat", "Chat")].iter().filter_map(|(key, label)| {
         let q = &v["quota_snapshots"][key];
         if q["unlimited"].as_bool() == Some(true) { return None }
-        window(label, q["percent_remaining"].as_f64().map(|p| 100.0 - p), resets)
+        window(label, q["percent_remaining"].as_f64().map(|p| 100.0 - p), resets, Length::Month)
     }).collect()
 }
 
@@ -314,9 +346,9 @@ fn opencode_go(key: String) -> Account {
 }
 
 fn opencode_windows(v: &Value) -> Vec<Window> {
-    [("rolling", "5 hours"), ("weekly", "Week"), ("monthly", "Month")].iter().filter_map(|(key, label)| {
+    [("rolling", "5 hours", FIVE_HOURS), ("weekly", "Week", WEEK), ("monthly", "Month", Length::Month)].iter().filter_map(|(key, label, length)| {
         let w = &v["usage"][key];
-        window(label, w["percent"].as_f64(), w["resetsAt"].as_str().and_then(iso))
+        window(label, w["percent"].as_f64(), w["resetsAt"].as_str().and_then(iso), *length)
     }).collect()
 }
 
@@ -329,9 +361,9 @@ fn grok(name: String, token: &str) -> Account {
 
 fn grok_windows(v: &Value) -> Vec<Window> {
     let c = &v["config"];
-    let label = if c["currentPeriod"]["type"].as_str() == Some("USAGE_PERIOD_TYPE_MONTHLY") { "Month" } else { "Week" };
+    let (label, length) = if c["currentPeriod"]["type"].as_str() == Some("USAGE_PERIOD_TYPE_MONTHLY") { ("Month", Length::Month) } else { ("Week", WEEK) };
     let resets = c["currentPeriod"]["end"].as_str().or(c["billingPeriodEnd"].as_str()).and_then(iso);
-    window(label, c["creditUsagePercent"].as_f64(), resets).into_iter().collect()
+    window(label, c["creditUsagePercent"].as_f64(), resets, length).into_iter().collect()
 }
 
 /// Unix seconds from "2026-08-13", "2026-08-13T16:27:38.287Z" or "...+02:00".
@@ -363,7 +395,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn w(label: &str, used: f32, resets: Option<i64>) -> Window { Window { label: label.into(), used, resets } }
+    const DAY: i64 = 86_400;
+
+    fn w(label: &str, used: f32, span: Option<(i64, i64)>) -> Window { Window { label: label.into(), used, span, forecast: Forecast::default() } }
 
     #[test]
     fn reads_iso_dates() {
@@ -380,17 +414,19 @@ mod tests {
     #[test]
     fn reads_each_agents_answer() {
         assert_eq!(claude_windows(&json!({"five_hour": {"utilization": 12.0, "resets_at": "1970-01-02T00:00:00Z"}, "seven_day": {"utilization": 40.5, "resets_at": null}, "seven_day_opus": null})),
-            [w("5 hours", 12.0, Some(86_400)), w("Week", 40.5, None)]);
+            [w("5 hours", 12.0, Some((DAY - 18_000, DAY))), w("Week", 40.5, None)]);
         assert_eq!(codex_windows(&json!({"rate_limit": {"primary_window": {"used_percent": 5, "limit_window_seconds": 18000, "reset_at": 99}, "secondary_window": {"used_percent": 120, "limit_window_seconds": 604800, "reset_at": 100}}})),
-            [w("5 hours", 5.0, Some(99)), w("Week", 100.0, Some(100))]);
+            [w("5 hours", 5.0, Some((99 - 18_000, 99))), w("Week", 100.0, Some((100 - 7 * DAY, 100)))]);
         assert_eq!(copilot_windows(&json!({"quota_reset_date": "1970-01-02", "quota_snapshots": {"premium_interactions": {"percent_remaining": 75.0, "unlimited": false}, "chat": {"unlimited": true}}})),
-            [w("Premium requests", 25.0, Some(86_400))]);
+            [w("Premium requests", 25.0, Some((-30 * DAY, DAY)))]);
         assert_eq!(opencode_windows(&json!({"usage": {"rolling": {"status": "ok", "percent": 4, "resetsAt": "1970-01-02T00:00:00.000Z"}, "weekly": {"percent": 3}}})),
-            [w("5 hours", 4.0, Some(86_400)), w("Week", 3.0, None)]);
+            [w("5 hours", 4.0, Some((DAY - 18_000, DAY))), w("Week", 3.0, None)]);
         assert_eq!(grok_windows(&json!({"config": {"currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": "1970-01-02T00:00:00+00:00"}, "creditUsagePercent": 75.0}})),
-            [w("Week", 75.0, Some(86_400))]);
+            [w("Week", 75.0, Some((-6 * DAY, DAY)))]);
         assert_eq!(found(grok_windows(&json!({"error": "x"}))), Err("Unknown answer; Ripple may need an update".into()));
         assert_eq!(span(2_592_000), "30 days");
+        // A month that resets on a day the one before lacks started on that one's last day.
+        assert_eq!(Length::Month.before(iso("2026-03-31T06:30:00Z").unwrap()), iso("2026-02-28T06:30:00Z").unwrap());
     }
 
     #[test]
