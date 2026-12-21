@@ -142,6 +142,7 @@ pub fn live(s: &Island) -> Option<Live> {
         else { ("call", &icons::HEADPHONES, accent::indigo()) };
     let state = if v.deaf { ", deafened" } else if v.mute { ", muted" } else { "" };
     let duration = elapsed(s);
+    if s.cfg.presenting { return Some(Live { key, glyph, tint, label: format!("{duration}{}", if duration.is_empty() { "In call" } else { "Call" }), spoken: format!("{duration}In a call on Discord{state}"), progress: None }) }
     let spoken = format!("{duration}In {} on Discord{state}{}", channel.name, speaking.map_or(String::new(), |m| format!(", {} speaking", m.name)));
     let label = format!("{duration}{}", clip(speaking.map_or(&channel.name, |m| &m.name), if duration.is_empty() { 12 } else { 7 }));
     Some(Live { key, glyph, tint, label, spoken, progress: None })
@@ -209,7 +210,7 @@ pub fn view(s: &Island) -> El {
         Ok(v) => v,
         Err(e) => return root.child(text("Discord").font(s.cfg.font(17.0, 700.0)).color(fg)).child(empty(s, e)),
     };
-    let title = v.channel.as_ref().map_or("Discord", |c| c.name.as_str());
+    let title = v.channel.as_ref().map_or("Discord", |c| if s.cfg.presenting { "Voice channel" } else { c.name.as_str() });
     let mut header = row().key("discord-header").w_full().min_h(28.0).gap(8.0).center_y()
         .child(text(format!("{}{title}", elapsed(s))).font(s.cfg.font(17.0, 700.0).features("'tnum' 1")).color(fg).truncate().min_w(0.0))
         .child(text(&s.discord.status).key("discord-status").role("status").font(s.cfg.font(12.0, 400.0)).color(muted).grow(1.0).min_w(0.0).align(rune::Align::End).truncate())
@@ -221,6 +222,8 @@ pub fn view(s: &Island) -> El {
     }
     let root = root.child(header);
     let Some(channel) = &v.channel else { return root.child(empty(s, "Not in a voice channel")) };
+    // Mute, deafen and leave stay in reach.
+    if s.cfg.presenting { return root.child(empty(s, &crate::privacy::hidden("Channel and members"))) }
     let mut list = col().key("discord-members").w_full().gap(6.0);
     for m in &channel.members {
         list = list.child(row().key(format!("member-{}", m.id)).role("group").label(describe(m)).w_full().h(44.0).px(8.0).gap(10.0).center_y()

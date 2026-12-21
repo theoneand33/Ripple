@@ -69,14 +69,32 @@ pub use translate::{Translate, Translation};
 pub use weather::RainMap;
 pub use teleprompter::Teleprompter;
 
-use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, el, icon, row, text, text_input};
+use rune::{Color, El, Key, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, icon, row, text, text_input};
 
 use crate::config::{Config, Item, Tab, Widget};
 use crate::sync::Kind;
 use crate::icons;
 use crate::island::{Island, Mode};
 
-pub fn view(s: &Island, layer: &mut Vec<El>) -> El { panel(s, s.tab, layer) }
+pub fn view(s: &Island, layer: &mut Vec<El>) -> El { if s.conceals(Widget::Panel(s.tab)) { concealed(s) } else { panel(s, s.tab, layer) } }
+
+/// A tab hidden while presenting, and the way to show it again.
+fn concealed(s: &Island) -> El {
+    let fg = s.cfg.text();
+    let name = s.tab.name();
+    col().key("concealed").w_full().h_full().px(16.0).gap(8.0).center()
+        .child(icon(crate::privacy::glyph(true), 28.0).color(fg.alpha(0.6 * fg.a)).a11y_hidden())
+        .child(text(crate::privacy::hidden(name)).font(s.cfg.font(15.0, 700.0)).color(fg))
+        .child(text("Turning this off shows all private content again").font(s.cfg.font(12.0, 500.0)).color(fg.alpha(0.6 * fg.a)))
+        .child(pill(s, "stop-presenting", "Turn off privacy").mt(6.0).on_press(Island::toggle_presenting))
+}
+
+/// The header button that turns presentation privacy on or off, lit while on.
+fn privacy_button(s: &Island) -> El {
+    let on = s.cfg.presenting;
+    let b = tool(s, "presenting", crate::privacy::glyph(on), "Hide private content while presenting").checked(on).on_press(Island::toggle_presenting);
+    if on { b.fill(accent::orange().alpha(0.3)) } else { b }
+}
 
 /// A tab's view, on its own or as a tile on the Overview.
 fn panel(s: &Island, tab: Tab, layer: &mut Vec<El>) -> El {
@@ -212,9 +230,9 @@ fn load_widget(s: &mut Island, widget: Widget) {
 /// Whether Large mode shows a tab: open, or as a panel on the Overview.
 pub fn shows(s: &Island, tab: Tab) -> bool { shows_widget(s, Widget::Panel(tab)) }
 
-/// Whether Large mode shows a widget: on the open Overview, or a panel's tab open itself.
+/// Whether Large mode shows a widget: on the open Overview, or a panel's tab open itself, and not hidden while presenting.
 fn shows_widget(s: &Island, widget: Widget) -> bool {
-    s.mode == Mode::Large && (widget == Widget::Panel(s.tab) || s.tab == Tab::Overview && s.cfg.on_dashboard(widget))
+    s.mode == Mode::Large && !s.conceals(widget) && (widget == Widget::Panel(s.tab) || s.tab == Tab::Overview && s.cfg.on_dashboard(widget))
 }
 
 /// Counts a reload's wait down a second; true once it is over.

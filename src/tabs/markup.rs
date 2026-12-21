@@ -254,8 +254,8 @@ impl Island {
     }
 }
 
-/// The shot being marked up in the open tab.
-pub fn marking(s: &Island) -> Option<&Shot> { s.screen_text.shot.as_ref().filter(|shot| shot.marking && s.tab == Tab::ScreenText) }
+/// The shot being marked up in the open tab, unless presenting hides it.
+pub fn marking(s: &Island) -> Option<&Shot> { s.screen_text.shot.as_ref().filter(|shot| shot.marking && s.tab == Tab::ScreenText && !s.conceals(crate::config::Widget::Panel(Tab::ScreenText))) }
 
 /// How big a `shot` draws in `room`, and the room left at each side.
 fn fit(room: Point, (w, h): (u32, u32)) -> (f32, Point) {

@@ -4,7 +4,7 @@
 
 use rune::{Color, Drag, El, Key, KeyEvent, Phase, Transition, Tx, col, el, icon, row, text};
 
-use super::{Scrolls, accent, card, empty, pill, ring, tool};
+use super::{Scrolls, accent, card, empty, pill, privacy_button, ring, tool};
 use crate::config::{Tab, Tile, Widget};
 use crate::icons;
 use crate::island::{Island, SPRING, control, cover, estimate_width, marquee, next_player, visualizer};
@@ -92,6 +92,7 @@ fn arranged(s: &Island, tiles: &[Tile], cols: u8) -> Vec<[f32; 4]> {
 /// What `widget` would do with more room at `w`×`h`, from what its view drops to fit.
 fn need(s: &Island, widget: Widget, w: f32, h: f32) -> Need {
     use Need::*;
+    if s.conceals(widget) { return Blank }
     let clipped = |cut: bool| if cut { Clipped } else { Blank };
     match widget {
         // Drawn for the whole Island: shorter cuts its list off, narrower squeezes it.
@@ -336,7 +337,7 @@ pub fn view(s: &Island, layer: &mut Vec<El>) -> El {
     header = if s.dashboard.edit {
         header.child(pill(s, "edit-done", "Done").on_press(|s: &mut Island| (s.dashboard.edit, s.dashboard.add) = (false, None)))
     } else {
-        header.child(tool(s, "edit-dashboard", &icons::PENCIL, "Edit dashboard").on_press(|s: &mut Island| s.dashboard.edit = true))
+        header.child(privacy_button(s)).child(tool(s, "edit-dashboard", &icons::PENCIL, "Edit dashboard").on_press(|s: &mut Island| s.dashboard.edit = true))
             .child(tool(s, "open-settings", &icons::SETTINGS, "Open settings").on_press(|s: &mut Island| if let Some(settings) = &s.settings { settings.open() }))
     };
 
@@ -386,6 +387,7 @@ fn tile(s: &Island, i: usize, t: Tile, [x, y, w, h]: [f32; 4], layer: &mut Vec<E
     let (bg, fg) = (s.cfg.bg().alpha(1.0), s.cfg.text());
     let radius = s.cfg.radius(18.0);
     let body = match t.widget {
+        widget if s.conceals(widget) => concealed(s, widget, w, h),
         Widget::Clock => clock(s, w, h),
         Widget::Media => media(s, w, h),
         Widget::Weather => weather(s, w, h),
@@ -421,6 +423,15 @@ fn tile(s: &Island, i: usize, t: Tile, [x, y, w, h]: [f32; 4], layer: &mut Vec<E
             .child(grip));
     }
     tile
+}
+
+/// A tile hidden while presenting: which one it is, where there is room to say.
+fn concealed(s: &Island, widget: Widget, w: f32, h: f32) -> El {
+    let muted = s.cfg.text().alpha(0.6 * s.cfg.text().a);
+    let c = stack("concealed-tile", h).px(8.0).child(icon(crate::privacy::glyph(true), grown(w, h, 0.2, 18.0, 28.0)).color(muted).a11y_hidden());
+    let label = |t: String| text(t).font(s.cfg.font(12.0, 500.0)).color(muted).truncate();
+    if narrow(w) { return c.child(label("Hidden".into())) }
+    c.child(label(format!("{} hidden", widget.name())))
 }
 
 /// The edit drawer: the widgets not on the dashboard, to drag onto it or press to add at the end.
@@ -486,6 +497,7 @@ fn weather(s: &Island, w: f32, h: f32) -> El {
         .child(icon(icons::weather(s.weather.code), size).color(fg))
         .child(text(s.weather.temp.map_or("??º".to_string(), |t| format!("{t}º"))).font(s.cfg.font(size + 2.0, 600.0)).color(fg)));
     // One cell holds the reading, not the place beside it.
+    if s.cfg.presenting { return c.role("group").label("Weather, place hidden") }
     if short(h) && narrow(w) { return c.role("group").label(format!("{place} weather")) }
     c.child(text(place).font(s.cfg.font(12.0, 500.0)).color(fg.alpha(0.6 * fg.a)).truncate().max_w(220.0))
 }
@@ -780,7 +792,7 @@ fn day(s: &Island, w: f32, h: f32) -> El {
 fn media(s: &Island, w: f32, h: f32) -> El {
     let fg = s.cfg.text();
     let muted = fg.alpha(0.6 * fg.a);
-    let Some(track) = &s.track else {
+    let Some(track) = s.shown_track() else {
         return stack("media", h)
             .child(icon(&icons::MUSIC, 28.0).color(fg.alpha(0.5 * fg.a)))
             .child(text("Nothing playing").font(s.cfg.font(12.0, 500.0)).color(muted));
@@ -848,7 +860,7 @@ fn media(s: &Island, w: f32, h: f32) -> El {
                     .radius(4.0).hover(fg.alpha(0.1)).child(time(value).a11y_hidden())
                     .on_press(|s: &mut Island| s.show_track_length = !s.show_track_length)
             }));
-        if let Some(line) = s.lyrics.as_deref().filter(|_| s.cfg.lyrics).and_then(|l| crate::net::lyric_at(l, s.lyric_ms)).filter(|l| !l.is_empty()) {
+        if let Some(line) = s.lyrics.as_deref().filter(|_| s.cfg.lyrics && !s.cfg.presenting).and_then(|l| crate::net::lyric_at(l, s.lyric_ms)).filter(|l| !l.is_empty()) {
             body = body.child(text(line).key(format!("lyric-{line}")).font(s.cfg.font(14.0, 600.0)).color(fg).w_full().truncate()
                 .transition(Transition::blur_replace()));
         }

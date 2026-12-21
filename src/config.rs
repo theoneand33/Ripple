@@ -681,6 +681,8 @@ pub struct Config {
     pub screen_time: bool,
     /// Keep the Island out of screenshots, recordings and screen sharing (Windows and macOS).
     pub hide_from_capture: bool,
+    /// Presentation privacy (`privacy`): what is private shows as hidden until this is off again.
+    pub presenting: bool,
     /// Quiet hours: from `quiet_from` until `quiet_to` (hours, 0-24, past midnight when `to` is
     /// earlier) non-urgent alerts wait. Low battery still shows.
     pub quiet_hours: bool,
@@ -727,6 +729,8 @@ pub struct Config {
     pub hotkey: String,
     /// The system-wide shortcut that takes a screenshot; empty (the default) turns it off.
     pub screenshot_hotkey: String,
+    /// The system-wide shortcut that turns presentation privacy on or off; empty (the default) turns it off.
+    pub presenting_hotkey: String,
     pub position_mode: Position,
     pub notch_mode: bool,
     /// Notch Mode: shrink the compact Island to fit its content instead of a fixed width.
@@ -881,6 +885,7 @@ impl Default for Config {
             hide_apps: Vec::new(),
             screen_time: false,
             hide_from_capture: false,
+            presenting: false,
             quiet_hours: false,
             quiet_from: 22,
             quiet_to: 7,
@@ -911,6 +916,7 @@ impl Default for Config {
             auto_launch: false,
             hotkey: "ctrl+alt+space".into(),
             screenshot_hotkey: String::new(),
+            presenting_hotkey: String::new(),
             position_mode: Position::Free,
             notch_mode: false,
             notch_auto_size: true,

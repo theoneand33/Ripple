@@ -429,7 +429,7 @@ impl Island {
         };
         c.note = Some(note);
         if !self.large_open() {
-            self.show_reminder(crate::reminders::Alert { tab: Some(Tab::Clipboard), ..crate::reminders::Alert::new(alert.into(), None) }, tx.clock());
+            self.show_reminder(crate::reminders::Alert { tab: Some(Tab::Clipboard), ..crate::reminders::Alert::own(alert.into()) }, tx.clock());
             tx.animated();
         }
     }

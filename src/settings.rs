@@ -196,7 +196,13 @@ impl Settings {
     fn save(&mut self, f: impl FnOnce(&mut Config)) {
         self.store.update(f);
         self.refresh();
-        if let Some(island) = &self.island { island.update(|s, _| s.reload()) }
+        if let Some(island) = &self.island {
+            island.update(|s, tx| {
+                let presenting = s.cfg.presenting;
+                s.reload();
+                if s.cfg.presenting != presenting { s.presenting_changed(tx) }
+            })
+        }
     }
 
     /// Turns to a tab's own page.
@@ -372,7 +378,8 @@ impl Settings {
         held.retain(|h| !self.refused.iter().any(|r| r.0 == h.0));
         let mut new = Hotkey::wanted(&cfg);
         new.retain(|n| !held.iter().any(|h| h.0 == n.0));
-        self.store.update(|c| *c = cfg);
+        // Another machine's settings don't end this one's presentation.
+        self.store.update(|c| *c = Config { presenting: c.presenting, ..cfg });
         let fresh = Settings::new(self.store.clone(), self.island.clone(), &[]);
         *self = Settings { me: self.me.clone(), screens: std::mem::take(&mut self.screens), installed: std::mem::take(&mut self.installed), away: std::mem::take(&mut self.away), page: self.page, ..fresh };
         self.save(|_| {});
@@ -657,6 +664,31 @@ fn sections(tab: Tab) -> &'static [Section] {
     }
 }
 
+impl Section {
+    /// The title of one hidden while presenting: it names accounts, people or places, or holds keys.
+    fn private(self) -> Option<&'static str> {
+        match self {
+            Section::Weather => Some("Weather"),
+            Section::Contributions => Some("Contribution graphs"),
+            Section::Ai => Some("Integrations"),
+            Section::T3 => Some("T3 Code devices"),
+            Section::Limits => Some("Accounts"),
+            Section::Accounts(_) => Some("Accounts"),
+            Section::CalendarLinks => Some("Calendar links"),
+            Section::Sure => Some("Sure"),
+            Section::Discord => Some("Discord app"),
+            Section::TrackedFolders => Some("Tracked folders"),
+            Section::Search | Section::Water | Section::Music | Section::QuickApps | Section::Workflows | Section::EventAlerts | Section::Pomodoro => None,
+        }
+    }
+}
+
+/// What `field` builds, or while presenting a line that says it is hidden.
+fn unless_presenting(s: &Settings, field: impl FnOnce() -> El) -> El {
+    if !s.cfg.presenting { return field() }
+    text("Hidden while presenting").font(s.cfg.font(13.0, 500.0)).color(s.cfg.text().alpha(0.6))
+}
+
 fn has_panel(tab: Tab) -> bool { !sections(tab).is_empty() }
 
 fn panel(s: &Settings, k: &Kit, layer: &mut Vec<El>, tab: Tab) -> Vec<El> {
@@ -666,6 +698,11 @@ fn panel(s: &Settings, k: &Kit, layer: &mut Vec<El>, tab: Tab) -> Vec<El> {
 fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
     let cfg = &s.cfg;
     let fg = cfg.text().alpha(1.0);
+    if cfg.presenting && let Some(title) = part.private() {
+        return section(s, &format!("hidden-{title}"), title, vec![row().w_full().min_h(40.0).gap(12.0).center_y().justify_between()
+            .child(text("Hidden while presenting").font(cfg.font(14.0, 500.0)).color(fg.alpha(0.6)).wrap().shrink())
+            .child(Button::new("Turn off privacy").on_press(|s: &mut Settings| s.save(|c| c.presenting = false)).build(k))]);
+    }
     match part {
         Section::Search => {
             let engines: Vec<(&str, &str)> = SEARCH_ENGINES.iter().map(|e| (e.0, e.1)).collect();
@@ -939,7 +976,7 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                     .on_choose(|s: &mut Settings, name: &str, _: &mut Tx| { s.open = None; let name = name.to_string(); s.save(|c| c.display = name) })
                     .build(k, layer)));
             }
-            for which in [Hotkey::Large, Hotkey::Screenshot] { general.push(setting(s, &which.name(cfg), recorder(s, k, which))) }
+            for which in Hotkey::OWN { general.push(setting(s, &which.name(cfg), recorder(s, k, which))) }
             general.push(setting(s, &format!("Hardware refresh ({:.1} s)", cfg.hardware_refresh),
                 slider(s, "hardware-refresh", "Hardware refresh in seconds", (0.5, 5.0, 0.5), |c| c.hardware_refresh, |c, v| c.hardware_refresh = v)));
             general.push(toggle(s, k, "Check for updates daily", cfg.update_check, |c| c.update_check = !c.update_check));
@@ -951,7 +988,8 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                     .child(Button::new("Export settings…").variant(ButtonVariant::Contrast).on_press(Settings::export).build(k))
                     .child(Button::new("Import settings…").on_press(Settings::import).build(k)),
             ];
-            if let Some(t) = &s.transfer { backup.push(text(t).key("transfer").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.8)).wrap()) }
+            // It names the file's folder.
+            if let Some(t) = &s.transfer { backup.push(text(if cfg.presenting { crate::privacy::hidden("Result") } else { t.clone() }).key("transfer").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.8)).wrap()) }
             sections.push(section(s, "backup", "Back up", backup));
         }
         Page::Tabs => {
@@ -1066,19 +1104,23 @@ fn page(s: &Settings, k: &Kit, layer: &mut Vec<El>, page: Page) -> Vec<El> {
                     .binds(|s| &mut s.bg_color, |c, v| c.bg_color = v.into()).build(k)),
                 setting(s, "Text color", TextInput::new(&s.text_color).label("Text color").placeholder("#FAFAFA").width(Some(160.0))
                     .binds(|s| &mut s.text_color, |c, v| c.text_color = v.into()).build(k)),
-                stacked(s, "Background image URL", TextInput::new(&s.bg_image).width(None).label("Background image URL").placeholder("https://...")
-                    .binds(|s| &mut s.bg_image, |c, v| c.bg_image = v.into()).build(k)),
+                stacked(s, "Background image URL", unless_presenting(s, || TextInput::new(&s.bg_image).width(None).label("Background image URL").placeholder("https://...")
+                    .binds(|s| &mut s.bg_image, |c, v| c.bg_image = v.into()).build(k))),
             ]));
         }
         Page::Features => {
+            sections.push(section(s, "presenting", "Presentation privacy", vec![
+                text("Hides your clipboard, notes, tasks, calendar, finances, files and AI chats, the text of alerts, and account settings while you present or share your screen, until you turn it off.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
+                toggle(s, k, "Hide private content while presenting", cfg.presenting, |c| c.presenting = !c.presenting),
+            ]));
             sections.extend(profile_note(s, "Standby, hiding, closing and quiet hours are"));
             let mut features = vec![
                 toggle(s, k, "Low battery alerts", cfg.battery_alerts, |c| c.battery_alerts = !c.battery_alerts),
                 toggle(s, k, "Screenshot alerts", cfg.screenshot_alerts, |c| c.screenshot_alerts = !c.screenshot_alerts),
                 toggle(s, k, "Call and meeting controls", cfg.call_controls, |c| c.call_controls = !c.call_controls),
                 toggle(s, k, "VPN alerts", cfg.vpn_alerts, |c| c.vpn_alerts = !c.vpn_alerts),
-                stacked(s, "VPN lookup URL (ipinfo.io when empty or down)", TextInput::new(&s.vpn_lookup).width(None).label("VPN lookup URL").placeholder("https://ipinfo.io/json")
-                    .binds(|s| &mut s.vpn_lookup, |c, v| c.vpn_lookup = v.into()).build(k)),
+                stacked(s, "VPN lookup URL (ipinfo.io when empty or down)", unless_presenting(s, || TextInput::new(&s.vpn_lookup).width(None).label("VPN lookup URL").placeholder("https://ipinfo.io/json")
+                    .binds(|s| &mut s.vpn_lookup, |c, v| c.vpn_lookup = v.into()).build(k))),
                 toggle(s, k, if cfg!(target_os = "linux") { "Mirror notifications" } else { "Mirror notifications (Linux only)" }, cfg.mirror_notifications, |c| c.mirror_notifications = !c.mirror_notifications),
             ];
             #[cfg(any(windows, target_os = "linux"))]
@@ -1289,9 +1331,11 @@ mod tests {
         let store = Store::memory(Config::default());
         let mut s = Settings::new(store.clone(), None, &[]);
         s.page = Page::Features;
+        s.save(|c| c.presenting = true);
         let cfg = crate::config::import(&crate::config::export(&Config { location: "Oslo".into(), quiet_hours: true, ..Config::default() })).unwrap();
         s.load(cfg, &mut Tx::default());
         assert_eq!((store.get().location.as_str(), store.get().quiet_hours), ("Oslo", true));
+        assert!(store.get().presenting, "a file from before doesn't bring private content back into view");
         assert_eq!((s.cfg.locations.as_slice(), s.page), (["Oslo".to_string()].as_slice(), Page::Features), "the rows show it, the page stays");
     }
 
@@ -1368,7 +1412,7 @@ mod tests {
         assert!(app.app.name.contains('X') && app.app.launch == app.app.name, "{app:?}");
         assert_eq!((app.group.as_str(), app.hotkey.as_str()), ("Play", "ctrl+alt+s"));
         let shown = |s: &Settings, i| s.recorders[&Hotkey::App(i)].shortcut().map(Shortcut::to_string);
-        assert_eq!((shown(&rt.state, 0), shown(&rt.state, 1), rt.state.recorders.len()), (Some("ctrl+alt+s".into()), Some("ctrl+alt+c".into()), 5));
+        assert_eq!((shown(&rt.state, 0), shown(&rt.state, 1), rt.state.recorders.len()), (Some("ctrl+alt+s".into()), Some("ctrl+alt+c".into()), 6));
     }
 
     #[test]

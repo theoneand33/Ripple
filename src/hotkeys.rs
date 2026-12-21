@@ -15,19 +15,24 @@ pub enum Hotkey {
     Large,
     /// Takes a screenshot and opens Screen Text on it.
     Screenshot,
+    /// Turns presentation privacy on or off.
+    Presenting,
     /// Opens the quick app at this place in the settings it was read from; another change to
     /// them can move it, so nothing keeps one.
     App(usize),
 }
 
 impl Hotkey {
+    /// Ripple's own shortcuts, as Settings → General lists them.
+    pub const OWN: [Hotkey; 3] = [Hotkey::Large, Hotkey::Screenshot, Hotkey::Presenting];
+
     pub fn all(cfg: &Config) -> impl Iterator<Item = Hotkey> + use<> {
-        [Hotkey::Large, Hotkey::Screenshot].into_iter().chain((0..cfg.quick_apps.len()).map(Hotkey::App))
+        Hotkey::OWN.into_iter().chain((0..cfg.quick_apps.len()).map(Hotkey::App))
     }
 
     /// Its chord in the settings, as Rune spells it; empty is off.
     fn text(self, cfg: &Config) -> &str {
-        match self { Hotkey::Large => &cfg.hotkey, Hotkey::Screenshot => &cfg.screenshot_hotkey, Hotkey::App(i) => cfg.quick_apps.get(i).map_or("", |a| &a.hotkey) }
+        match self { Hotkey::Large => &cfg.hotkey, Hotkey::Screenshot => &cfg.screenshot_hotkey, Hotkey::Presenting => &cfg.presenting_hotkey, Hotkey::App(i) => cfg.quick_apps.get(i).map_or("", |a| &a.hotkey) }
     }
 
     pub fn chord(self, cfg: &Config) -> Option<Shortcut> {
@@ -41,6 +46,7 @@ impl Hotkey {
         match self {
             Hotkey::Large => cfg.hotkey = text,
             Hotkey::Screenshot => cfg.screenshot_hotkey = text,
+            Hotkey::Presenting => cfg.presenting_hotkey = text,
             Hotkey::App(i) => if let Some(a) = cfg.quick_apps.get_mut(i) { a.hotkey = text },
         }
     }
@@ -49,6 +55,7 @@ impl Hotkey {
         match self {
             Hotkey::Large => "Open Large Mode".into(),
             Hotkey::Screenshot => "Take a screenshot".into(),
+            Hotkey::Presenting => "Turn presentation privacy on or off".into(),
             Hotkey::App(i) => format!("Open {}", cfg.quick_apps.get(i).map_or("", |a| a.app.name.trim())),
         }
     }
@@ -155,6 +162,7 @@ impl Island {
         match Hotkey::of(&self.cfg, chord) {
             Some(Hotkey::Large) => self.hotkey_with(token, tx),
             Some(Hotkey::Screenshot) => self.screenshot(),
+            Some(Hotkey::Presenting) => self.toggle_presenting(tx),
             Some(Hotkey::App(i)) => if let Some(a) = self.cfg.quick_apps.get(i) { crate::tabs::open_quick_app(&a.app) },
             None => {}
         }

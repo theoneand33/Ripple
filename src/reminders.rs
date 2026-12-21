@@ -49,6 +49,8 @@ pub struct Reminder {
 #[derive(Debug, PartialEq)]
 pub struct Alert {
     pub title: String,
+    /// Ripple's own words ("Drink water"), nothing of the user's: they show while presenting too.
+    pub own: bool,
     pub link: Option<String>,
     pub code: Option<String>,
     /// Shown only for a batch of one: in a batch, a button wouldn't say whose it is.
@@ -64,8 +66,11 @@ impl Alert {
     pub fn new(title: String, link: Option<String>) -> Alert {
         // An event's alert stays long enough for its Join button to be reached.
         let secs = if link.is_some() { 30.0 } else { 6.0 };
-        Alert { title, link, code: None, actions: None, secs, tab: None, fresh: Vec::new() }
+        Alert { title, own: false, link, code: None, actions: None, secs, tab: None, fresh: Vec::new() }
     }
+
+    /// One of Ripple's own, such as a break.
+    pub fn own(title: String) -> Alert { Alert { own: true, ..Alert::new(title, None) } }
 
     /// One with a code stays long enough to read the code and reach its Copy button.
     pub fn with_code(self, code: Option<String>) -> Alert {
