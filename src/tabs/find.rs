@@ -141,9 +141,10 @@ fn run(me: &Host, id: u64, screens: Vec<Screen>) {
 }
 
 impl Island {
-    /// Looks for text on every display. A search already open starts over.
+    /// Looks for text on every display. A search already open reads them again for its query.
     pub fn find_start(&mut self) {
         if self.screen_text.step != super::ScreenTextStep::Idle { return }
+        if self.screen_text.find.is_none() { self.screen_text.find_query.replace_text("") }
         let find = Find::new(Step::Capturing);
         let id = find.id;
         self.screen_text.find = Some(find);
@@ -377,6 +378,15 @@ mod tests {
         assert_eq!(find(&rt).current, 1);
         press(&mut rt, Key::Escape);
         assert!(rt.state.screen_text.find.is_none());
+    }
+
+    #[test]
+    fn reading_again_keeps_the_query_and_a_new_search_starts_empty() {
+        let mut rt = searching("order");
+        rt.update(|s, _| s.find_start());
+        assert_eq!(rt.state.screen_text.find_query.text, "order");
+        rt.update(|s, tx| { s.find_close(tx); s.find_start(); });
+        assert_eq!(rt.state.screen_text.find_query.text, "");
     }
 
     #[test]
