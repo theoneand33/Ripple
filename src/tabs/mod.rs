@@ -42,7 +42,7 @@ pub use assistant::{Assistant, Turn};
 pub use calculator::Calculator;
 pub use call::{Calls, live as call_live, tab as call_tab};
 pub use calendar::Calendar;
-pub use clipboard::{Clipboard, Content};
+pub use clipboard::{Category as ClipboardCategory, Clipboard, Content};
 pub use plugins::live as plugin_live;
 pub use overview::{Contributions, Dashboard, height as overview_height, width as overview_width};
 pub use clocks::Clocks;
@@ -130,7 +130,7 @@ pub const fn size(tab: Tab) -> (f32, f32) {
         Tab::Overview => (560.0, 320.0),
         Tab::Stocks => (560.0, 350.0),
         Tab::Assistant => (440.0, 300.0),
-        Tab::Clipboard => (420.0, 290.0),
+        Tab::Clipboard => (420.0, 328.0),
         Tab::Weather => (420.0, 280.0),
         Tab::Clocks => (480.0, 300.0),
         Tab::Controls => (500.0, 282.0),

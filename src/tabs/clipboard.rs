@@ -94,14 +94,69 @@ impl Content {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Category { Link, Image, Code, Colour, Text }
+
+impl Category {
+    fn of(content: &Content) -> Self {
+        let Content::Text(text) = content else { return Self::Image };
+        let t = text.trim();
+        if crate::qr::link(t).is_some() { Self::Link }
+        else if crate::config::parse_color(t).is_some() || picker_colour(t) { Self::Colour }
+        else if looks_like_code(t) { Self::Code }
+        else { Self::Text }
+    }
+}
+
+/// The picker also copies HSL and OKLCH, which theme settings don't parse.
+fn picker_colour(t: &str) -> bool {
+    let Some((name, body)) = t.strip_suffix(')').and_then(|s| s.split_once('(')) else { return false };
+    let number = |s: &str| s.parse::<f32>().is_ok_and(f32::is_finite);
+    let percent = |s: &str| s.strip_suffix('%').is_some_and(number);
+    let mut parts = body.split([',', ' ']).filter(|p| !p.is_empty());
+    let (Some(x), Some(y), Some(z), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else { return false };
+    name.eq_ignore_ascii_case("hsl") && number(x) && percent(y) && percent(z)
+        || name.eq_ignore_ascii_case("oklch") && percent(x) && number(y) && number(z)
+}
+
+/// Prefer syntax over keywords alone so ordinary sentences stay in Text.
+fn looks_like_code(t: &str) -> bool {
+    if t.starts_with(['{', '[']) && serde_json::from_str::<serde::de::IgnoredAny>(t).is_ok() { return true }
+    if t.starts_with('<') && t.ends_with('>') && t.contains("</") { return true }
+    t.lines().take(32).any(|line| {
+        let line = line.trim();
+        let first = line.split_whitespace().next().unwrap_or_default();
+        line.starts_with("#!") || line.starts_with("#include ") || line.starts_with("```")
+            || line.contains("=>") || line.contains(":= ")
+            || line.contains('(') && (line.ends_with(");") || line.ends_with('{') || line.ends_with("):"))
+            || line.ends_with(')') && line.split_once('(').is_some_and(|(f, _)| !f.is_empty() && !f.contains(char::is_whitespace))
+            || matches!(first, "let" | "const" | "var" | "val" | "static") && line.contains('=')
+            || matches!(first, "fn" | "def" | "function" | "func") && line[first.len()..].split_once('(').is_some_and(|(name, _)| {
+                let name = name.trim();
+                name.starts_with(|c: char| c == '_' || c.is_alphabetic()) && name.chars().all(|c| c == '_' || c.is_alphanumeric())
+            })
+            || matches!(first, "use" | "return" | "import") && line.ends_with(';')
+            || first.eq_ignore_ascii_case("select") && (line.contains('*') || line.ends_with(';'))
+                && line.split_whitespace().any(|w| w.eq_ignore_ascii_case("from"))
+    })
+}
+
 #[derive(Clone)]
 pub struct Clip {
+    category: Category,
     pub content: Content,
     pub pinned: bool,
 }
 
+impl Clip {
+    fn new(content: Content, pinned: bool) -> Self {
+        Self { category: Category::of(&content), content, pinned }
+    }
+}
+
 #[derive(Default)]
 pub struct Clipboard {
+    pub category: Option<Category>,
     /// Pinned items first, in the order pinned; then the rest, newest first.
     pub items: Vec<Clip>,
     /// The row whose button reads "Copied", and until when.
@@ -417,13 +472,10 @@ impl Clipboard {
     /// The items pinned last time; `dir` is the settings folder. An image whose file is gone is left out.
     pub fn new(cfg: &Config, dir: Option<&Path>) -> Clipboard {
         let dir = dir.map(|d| d.join("clipboard"));
-        let items = cfg.clipboard_pins.iter().filter_map(|pin| Some(Clip {
-            content: match pin {
-                Pin::Text(t) => Content::Text(t.clone()),
-                Pin::Image { image } => Content::Image(load_image(dir.as_deref()?, image)?, None),
-            },
-            pinned: true,
-        })).collect();
+        let items = cfg.clipboard_pins.iter().filter_map(|pin| Some(Clip::new(match pin {
+            Pin::Text(t) => Content::Text(t.clone()),
+            Pin::Image { image } => Content::Image(load_image(dir.as_deref()?, image)?, None),
+        }, true))).collect();
         Clipboard { items, dir, ..Clipboard::default() }
     }
 
@@ -459,7 +511,7 @@ impl Clipboard {
             Some(i) => if let (Content::Image(_, pixels @ None), Content::Image(_, Some(old))) = (&mut content, self.items.remove(i).content) { *pixels = Some(old) },
             None => {}
         }
-        self.items.insert(top, Clip { content, pinned: false });
+        self.items.insert(top, Clip::new(content, false));
         // Unpinned texts and images each keep their newest few.
         let (mut texts, mut images) = (0, 0);
         self.items.retain(|c| {
@@ -527,10 +579,9 @@ impl Clipboard {
     /// The items the search matches, by index; images only show with no search.
     pub fn listed(&self) -> Vec<usize> {
         let query = self.search.text.trim().to_lowercase();
-        (0..self.items.len()).filter(|i| match &self.items[*i].content {
-            Content::Text(t) => query.is_empty() || t.to_lowercase().contains(&query),
-            Content::Image(..) => query.is_empty(),
-        }).collect()
+        (0..self.items.len()).filter(|i| self.category.is_none_or(|cat| cat == self.items[*i].category))
+            .filter(|i| query.is_empty() || matches!(&self.items[*i].content, Content::Text(t) if t.to_lowercase().contains(&query)))
+            .collect()
     }
 }
 
@@ -627,6 +678,17 @@ pub fn view(s: &Island) -> El {
             .child(field(s, "clipboard-search", &s.clipboard.search, "Search clipboard", |s: &mut Island| &mut s.clipboard.search, |_, _| {}))
             .children(paste::possible().then_some(order))
             .child(if s.clipboard.tools { tools.fill(fg.alpha(0.26 * fg.a)) } else { tools }));
+    let mut filters = row().key("clipboard-filters").role("group").label("Clipboard category").w_full().gap(5.0);
+    for (label, category) in [
+        ("All", None), ("Links", Some(Category::Link)), ("Images", Some(Category::Image)),
+        ("Code", Some(Category::Code)), ("Colours", Some(Category::Colour)), ("Text", Some(Category::Text)),
+    ] {
+        let on = s.clipboard.category == category;
+        filters = filters.child(super::chip_button(s, label, label, super::accent::blue(), on)
+            .px(8.0).grow(1.0).role("button").label(label).checked(on)
+            .on_press(move |s: &mut Island| s.clipboard.category = category));
+    }
+    root = root.child(el().key("clipboard-filter-scroll").w_full().scroll_x().child(filters));
     if s.clipboard.tools {
         let source = s.clipboard.tool_source().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "));
         root = root.child(text(source.as_deref().map_or("Copy some text to use the tools".into(), |t| format!("On: {t}"))).key("tool-source")
@@ -664,7 +726,7 @@ fn number(s: &Island, at: Option<usize>) -> El {
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, Clipboard, Content, Found, Island, PRIVATE, SETTLE, Tab, Tx, private};
+    use super::{Arc, Category, Clipboard, Content, Found, Island, PRIVATE, SETTLE, Tab, Tx, private};
     use rune::ClipboardContent;
 
     fn texts(c: &Clipboard) -> Vec<String> {
@@ -797,6 +859,63 @@ mod tests {
         assert_eq!(texts(&c), ["a", "b"]);
         for i in 0..60 { c.push(t(&i.to_string())); }
         assert_eq!(c.items.len(), 50);
+    }
+
+    #[test]
+    fn categories_filter_original_indices_and_search_including_restored_pins() {
+        let cfg = crate::config::Config {
+            clipboard_pins: vec![crate::config::Pin::Text(" HTTPS://example.org/Keep ".into())],
+            ..Default::default()
+        };
+        let mut c = Clipboard::new(&cfg, None);
+        for t in ["https://example.org/other", "Keep this https://example.org", "const keep = 1;", "#abc"] {
+            c.push(Content::Text(t.into()));
+        }
+        let image = rune::ClipboardImage::from_png(include_bytes!("../../assets/icons/icon.png").as_slice()).unwrap();
+        c.push(Content::Image(image, None));
+        assert_eq!(c.listed(), [0, 1, 2, 3, 4, 5]);
+        for (category, indices) in [
+            (Category::Link, &[0, 5][..]), (Category::Image, &[1]), (Category::Colour, &[2]),
+            (Category::Code, &[3]), (Category::Text, &[4]),
+        ] {
+            c.category = Some(category);
+            assert_eq!(c.listed(), indices);
+        }
+        c.search.replace_text(" KEEP ");
+        c.category = Some(Category::Link);
+        assert_eq!(c.listed(), [0]);
+        c.category = Some(Category::Image);
+        assert!(c.listed().is_empty());
+        c.category = None;
+        assert_eq!(c.listed(), [0, 3, 4]);
+    }
+
+    #[test]
+    fn code_and_picker_colours_are_distinct_from_prose() {
+        let mut c = Clipboard::default();
+        for t in ["#FF0000", "rgb(255, 0, 0)", "hsl(0, 100%, 50%)", "oklch(62.8% 0.258 29.2)",
+            "fn main() {}", "def greet():\n    print('hello')", r#"{"key":42}"#, "let us meet tomorrow", "#notes", "one\ntwo"] {
+            c.push(Content::Text(t.into()));
+        }
+        c.category = Some(Category::Colour);
+        assert_eq!(c.listed(), [6, 7, 8, 9]);
+        c.category = Some(Category::Code);
+        assert_eq!(c.listed(), [3, 4, 5]);
+        c.category = Some(Category::Text);
+        assert_eq!(c.listed(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn sql_and_function_keywords_alone_do_not_make_prose_code() {
+        let mut c = Clipboard::default();
+        for t in ["Select one from the list", "Function (see below)", "function (see below)", "function of time (seconds)",
+            "SELECT * FROM clips", "select name from clips;", "function greet(name)"] {
+            c.push(Content::Text(t.into()));
+        }
+        c.category = Some(Category::Text);
+        assert_eq!(c.listed(), [3, 4, 5, 6]);
+        c.category = Some(Category::Code);
+        assert_eq!(c.listed(), [0, 1, 2]);
     }
 
     #[test]
