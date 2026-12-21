@@ -273,6 +273,14 @@ fn island_spec() -> AppSpec<Island> {
                 s.screen_text.qr = vec!["https://example.com/menu".into()];
                 s.screen_text.result = Some(Ok("Lunch menu\nSoup of the day".into()));
             }),
+            ("clipboard-code", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Clipboard;
+                for t in ["A note", "const count = 3;", "#4C9AFF", "https://github.com/theoneand33/Ripple", "print('Hello')"] {
+                    s.clipboard.push(tabs::Content::Text(t.into()));
+                }
+                s.clipboard.category = Some(tabs::ClipboardCategory::Code);
+            }),
             ("clipboard-order", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Clipboard;
