@@ -35,6 +35,8 @@ pub struct Reminder {
     /// What the source knows it by, to tell whether it still stands.
     pub id: String,
     pub title: String,
+    /// Ripple's own words, as in `Alert`.
+    pub own: bool,
     /// A meeting to join from the alert.
     pub link: Option<String>,
     /// A verification code to copy from the alert.
@@ -121,7 +123,7 @@ impl Reminders {
         // The newest code: one resent replaces the one before.
         let code = batch.iter().rev().find_map(|r| r.code.clone());
         let actions = match batch { [one] => one.actions.clone(), _ => None };
-        Some(Alert { tab: batch.iter().find_map(|r| r.tab.or(r.source.tab())), fresh, ..Alert::new(title, link).with_code(code).with_actions(actions) })
+        Some(Alert { own: batch.iter().all(|r| r.own), tab: batch.iter().find_map(|r| r.tab.or(r.source.tab())), fresh, ..Alert::new(title, link).with_code(code).with_actions(actions) })
     }
 
     /// The reminder on screen ended, or another took its place.
@@ -132,7 +134,7 @@ impl Reminders {
 mod tests {
     use super::*;
 
-    fn r(source: Source, title: &str) -> Reminder { Reminder { source, id: title.into(), title: title.into(), link: None, code: None, actions: None, tab: None } }
+    fn r(source: Source, title: &str) -> Reminder { Reminder { source, id: title.into(), title: title.into(), own: false, link: None, code: None, actions: None, tab: None } }
 
     #[test]
     fn waiting_reminders_share_one_alert_worded_by_their_source() {

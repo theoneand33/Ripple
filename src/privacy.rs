@@ -1,7 +1,8 @@
 //! Presentation privacy: a mode for presenting or sharing the screen. Until the user turns it off,
 //! what is private shows as hidden: whole tabs and widgets, a few details of others (a track's
 //! title, an alert's text), and the parts of Settings that name accounts and places. Nothing is
-//! deleted or paused, and the mode outlives a restart, so nothing comes back into view by itself.
+//! deleted or paused, except that a typed search clears, and the mode outlives a restart, so
+//! nothing comes back into view by itself.
 
 use std::borrow::Cow;
 
@@ -70,8 +71,10 @@ impl Island {
         tx.blur();
         self.open_select = None;
         self.finder.settings.take();
-        // What was hidden loads again as if just opened.
-        if !self.cfg.presenting && self.mode == Mode::Large { crate::tabs::entered(self) }
+        // A search typed before may name anything; one typed from here on is the user's to show.
+        if self.cfg.presenting { self.finder.field.clear() }
+        // What was hidden loads again, with an edit left open still there.
+        else if self.mode == Mode::Large { crate::tabs::load_shown(self) }
         if let Some(tray) = &self.tray { tray.set_menu(tray_menu(self.cfg.presenting)) }
     }
 }
@@ -250,6 +253,21 @@ mod tests {
         let mut rt = Runtime::new(s, crate::island::view, (1600.0, 1000.0), Env { system_dark: true, scale: 1.0 });
         rt.frame(0.0);
         assert!(says(&rt).contains("Drink water"));
+    }
+
+    #[test]
+    fn an_edit_left_open_survives_and_a_typed_search_does_not() {
+        let mut rt = island("tasks-due", false);
+        let cfg = rt.state.cfg.clone();
+        rt.state.save(|c| *c = cfg);
+        let key = rt.state.cfg.tasks[0].key;
+        rt.state.tasks.draft.editing = Some(key);
+        rt.state.tasks.field.replace_text("Half typed");
+        rt.state.finder.field.replace_text("severance letter");
+        rt.update(|s, tx| s.toggle_presenting(tx));
+        assert!(rt.state.finder.field.text.is_empty());
+        rt.update(|s, tx| s.toggle_presenting(tx));
+        assert_eq!((rt.state.tasks.field.text.as_str(), rt.state.tasks.draft.editing), ("Half typed", Some(key)));
     }
 
     #[test]

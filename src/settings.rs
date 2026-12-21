@@ -536,7 +536,8 @@ fn add_app(s: &Settings, k: &Kit, key: &'static str, label: &str, placeholder: &
             list.child(
                 col().key(format!("{key}-suggestion-{i}")).role("button").label(app.name.clone()).focusable(true).w_full().px(12.0).py(6.0).radius(8.0).hover(fg.alpha(0.07))
                     .child(text(&app.name).font(cfg.font(13.0, 600.0)).color(fg))
-                    .child(text(&app.launch).font(cfg.font(11.0, 400.0)).color(fg.alpha(0.4)).truncate())
+                    // A path can name the user.
+                    .children((!cfg.presenting).then(|| text(&app.launch).font(cfg.font(11.0, 400.0)).color(fg.alpha(0.4)).truncate()))
                     .on_press(move |s: &mut Settings| { let f = at(s); f.edit.replace_text(&app.name); f.picked = Some(app.clone()) }),
             )
         }));

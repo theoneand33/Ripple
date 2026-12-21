@@ -378,7 +378,6 @@ pub struct Island {
     /// The Bluetooth devices connected, those asleep since included.
     pub bluetooth: Vec<crate::bluetooth::Device>,
     bluetooth_low: crate::bluetooth::LowAlerts,
-    /// The low battery alert's text: the device and its level.
     /// The device the low battery alert is about, and its percent.
     bluetooth_low_device: (String, u8),
     /// The last Bluetooth poll found nothing connected, among the devices that keep their link and
@@ -416,9 +415,9 @@ pub struct Island {
     /// The alerts showing for a while, each until when; `alert` picks the first in `Alert` order.
     timed: Vec<(Alert, f64)>,
     reminder: String,
-    /// The reminder's meeting link, for its Join button.
     /// It is Ripple's own words, so it shows while presenting too.
     reminder_own: bool,
+    /// The reminder's meeting link, for its Join button.
     reminder_link: Option<String>,
     /// The reminder's verification code, for its Copy button.
     reminder_code: Option<String>,
@@ -1585,7 +1584,7 @@ impl Island {
 
     /// While a reply is being typed, the alert waits its turn rather than take the draft away.
     pub fn show_reminder(&mut self, alert: crate::reminders::Alert, now: f64) {
-        if self.drafting() { return self.offer(Reminder { title: alert.title, link: alert.link, code: alert.code, actions: alert.actions, tab: alert.tab, ..Self::script(String::new()) }) }
+        if self.drafting() { return self.offer(Reminder { title: alert.title, own: alert.own, link: alert.link, code: alert.code, actions: alert.actions, tab: alert.tab, ..Self::script(String::new()) }) }
         self.reminders.ended();
         self.put_up(alert, now)
     }
@@ -1741,7 +1740,7 @@ impl Island {
     fn unsent(&mut self, why: crate::mirror::Unsent, draft: Option<String>, tx: &mut Tx) {
         let title = match why { crate::mirror::Unsent::Gone => "Already dismissed", crate::mirror::Unsent::Unreachable => "Not sent" };
         let title = if let Some(draft) = draft { tx.copy(draft); format!("{title}: reply copied") } else { title.into() };
-        if self.reminding() { self.script_alert(title) } else { self.remind(title, tx.clock()) }
+        if self.reminding() { self.own_alert(title) } else { self.remind(title, tx.clock()) }
     }
 
     /// The alert or its notification ended mid-draft: the text goes to the clipboard, as a failed send's does.
@@ -1769,7 +1768,10 @@ impl Island {
         self.offer(Reminder { code, actions: notice.actions, ..Self::script(title) })
     }
 
-    /// A script's or a plugin's alert, or Ripple's own news: it goes stale like a queued one.
+    /// Ripple's own news: queued like a script's, and shown while presenting too.
+    pub fn own_alert(&mut self, title: String) { self.offer(Reminder { own: true, ..Self::script(title) }) }
+
+    /// A script's or a plugin's alert: it goes stale like a queued one.
     /// A code in its text gets a Copy button.
     pub fn script_alert(&mut self, title: String) {
         let code = crate::mirror::code(&title);
@@ -1780,7 +1782,7 @@ impl Island {
         // The count keeps two equal texts offered in one millisecond two alerts.
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Reminder { source: Source::Script, id: format!("{}-{n}", crate::date::now_ms()), title, link: None, code: None, actions: None, tab: None }
+        Reminder { source: Source::Script, id: format!("{}-{n}", crate::date::now_ms()), title, own: false, link: None, code: None, actions: None, tab: None }
     }
 
     /// An alert shows on the compact Island, except over a playing teleprompter: a call turning
@@ -2355,7 +2357,7 @@ impl Island {
                     // Not while held, as the alert would go stale: next hour.
                     if s.holds_reminders() { return }
                     s.save(|c| c.update_day = today);
-                    if crate::net::newer(&tag, env!("CARGO_PKG_VERSION")) { s.script_alert(format!("Ripple {tag} is out")) }
+                    if crate::net::newer(&tag, env!("CARGO_PKG_VERSION")) { s.own_alert(format!("Ripple {tag} is out")) }
                 });
             }
             std::thread::sleep(std::time::Duration::from_secs(3600));
@@ -3070,12 +3072,24 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_alert_knows_whose_words_it_has() {
+        let own = |offer: fn(&mut Island)| {
+            let mut s = Island::new(Store::memory(Config::default()), Vec::new());
+            offer(&mut s);
+            s.reminders.next(false).map(|a| a.own)
+        };
+        assert_eq!(own(|s| s.own_alert("Ripple v9 is out".into())), Some(true));
+        assert_eq!(own(|s| s.script_alert("Payroll failed".into())), Some(false), "a script's text may be private");
+        assert_eq!(own(|s| { s.own_alert("Ripple v9 is out".into()); s.script_alert("Payroll failed".into()) }), Some(false), "one private text makes the batch private");
+    }
+
+    #[test]
     fn an_offered_reminder_waits_for_quiet_hours_and_large_to_end() {
         let mut s = island(Config { standby: false, quiet_hours: true, quiet_from: 0, quiet_to: 24, ..Config::default() });
         s.script_alert("Deploy done".into());
         s.script_alert("Deploy done".into());
         // Offered at 1970: stale by the time it may show.
-        s.offer(Reminder { source: Source::Script, id: "0".into(), title: "Old news".into(), link: None, code: None, actions: None, tab: None });
+        s.offer(Reminder { source: Source::Script, id: "0".into(), title: "Old news".into(), own: false, link: None, code: None, actions: None, tab: None });
         s.poll(1.0, &mut Tx::default());
         assert!(!s.reminding(), "quiet");
         s.cfg.quiet_hours = false;

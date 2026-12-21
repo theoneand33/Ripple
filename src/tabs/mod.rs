@@ -211,6 +211,14 @@ pub fn has_content(s: &Island, tab: Tab) -> bool {
 pub fn entered(s: &mut Island) {
     s.dashboard.drag = None;
     s.dashboard.add = None;
+    let opened = |s: &Island, tab| s.tab == tab || s.tab == Tab::Overview && s.cfg.on_dashboard(Widget::Panel(tab));
+    if opened(s, Tab::Tasks) { tasks::entered(s) }
+    if opened(s, Tab::Calendar) { calendar::entered(s) }
+    load_shown(s);
+}
+
+/// Loads what the open tab shows, leaving what the user is doing in it as it is.
+pub fn load_shown(s: &mut Island) {
     load(s, s.tab);
     if s.tab == Tab::Overview {
         for tile in s.cfg.dashboard.clone() { load_widget(s, tile.widget) }
@@ -257,8 +265,8 @@ fn load(s: &mut Island, tab: Tab) {
         Tab::Weather => s.rain.close(),
         Tab::Controls => s.controls_load(),
         Tab::Notes => s.sync_items(Kind::Notes),
-        Tab::Tasks => tasks::entered(s),
-        Tab::Calendar => calendar::entered(s),
+        Tab::Tasks => s.sync_items(Kind::Tasks),
+        Tab::Calendar => calendar::load(s),
         Tab::Shelf => s.sync_shelf(),
         Tab::Plugins => s.plugins.scan(),
         Tab::Clipboard => s.clipboard.qr = None,

@@ -86,7 +86,7 @@ impl Island {
         let lead = i64::from(self.cfg.event_alert_minutes);
         if lead == 0 { return }
         for (id, title, link) in due_events(&self.cfg.events, this_minute(), lead, &self.cfg.alerted_events) {
-            self.offer(Reminder { source: Source::Event, id, title, link, code: None, actions: None, tab: None })
+            self.offer(Reminder { source: Source::Event, id, title, own: false, link, code: None, actions: None, tab: None })
         }
     }
 
@@ -147,10 +147,14 @@ fn start_edit(s: &mut Island, key: u64) {
     (s.calendar.editing, s.calendar.day) = (Some(key), Some(day));
 }
 
-/// As the tab opens: back to this month, an edit left open dropped, and events and feeds load.
+/// As the tab opens: back to this month, an edit left open dropped.
 pub(super) fn entered(s: &mut Island) {
     (s.calendar.offset, s.calendar.day) = (0, None);
     if s.calendar.editing.is_some() { cancel_edit(s) }
+}
+
+/// Events and feeds load.
+pub(super) fn load(s: &mut Island) {
     s.sync_items(Kind::Events);
     s.calendar_feeds_load();
 }

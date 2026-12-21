@@ -142,7 +142,7 @@ impl Island {
         for (chord, e) in &refused { eprintln!("Ripple: the shortcut {chord} is off: {e}") }
         // A desktop without global shortcuts would say so at every launch: Settings shows that one.
         let taken: Vec<String> = refused.iter().filter(|r| r.1 == ShortcutError::Conflict).map(|r| caps(&r.0)).collect();
-        if !taken.is_empty() { self.script_alert(format!("{} taken by another program", taken.join(", "))) }
+        if !taken.is_empty() { self.own_alert(format!("{} taken by another program", taken.join(", "))) }
         if let Some(settings) = &self.settings_app { settings.update(move |s, _| s.hotkeys_refused(refused)) }
     }
 
