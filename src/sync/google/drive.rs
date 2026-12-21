@@ -171,6 +171,7 @@ impl Api<'_> {
         let session = res.headers().get("location").and_then(|v| v.to_str().ok())
             .filter(|url| crate::url::origin(url) == self.base).ok_or("Invalid Google Drive upload location")?;
         let mut offset = 0;
+        let mut restarted = false;
         let mut chunk = vec![0; CHUNK as usize];
         while offset < size {
             let end = (offset + CHUNK).min(size);
@@ -181,7 +182,15 @@ impl Api<'_> {
             // An interrupted PUT may have committed any prefix. Ask Drive before sending more.
             let res = match sent {
                 Ok(r) if !r.status().is_server_error() => r,
-                _ => self.request("PUT", session, &[("content-range", &format!("bytes */{size}"))], &[])?,
+                _ => {
+                    let status = self.request("PUT", session, &[("content-range", &format!("bytes */{size}"))], &[])?;
+                    // No Range means Drive received nothing. Retry the first chunk only once.
+                    if offset == 0 && !restarted && status.status().as_u16() == 308 && !status.headers().contains_key("range") {
+                        restarted = true;
+                        continue
+                    }
+                    status
+                }
             };
             if res.status().as_u16() != 308 { return response(res) }
             offset = res.headers().get("range").and_then(|v| v.to_str().ok())

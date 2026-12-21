@@ -210,3 +210,32 @@ fn drive_reconnect_keeps_the_folder_only_for_the_same_client() {
     assert!(server.lock().unwrap().folder_created);
     assert_ne!(cfg.shelf_account().unwrap().identity(), cfg.sync.shelf.synced_with);
 }
+
+#[test]
+fn drive_restarts_once_when_the_first_chunk_never_arrived() {
+    let (g, base, server) = login(Service::Drive);
+    let token = format!("{base}/token");
+    let api = Api::new(&g, &base, &token);
+    let dir = std::env::temp_dir().join(format!("ripple-restart-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut data = vec![b'x'; 6 << 20];
+    data[2097152..2097158].copy_from_slice(b"resume");
+    let files = [dir.join("large")];
+    fs::write(&files[0], data).unwrap();
+    server.lock().unwrap().failed_chunks = 1;
+    let out = api.files(&files, &[], &dir);
+    assert_eq!(out.error, None);
+    assert_eq!(out.synced.unwrap()[0].id, "large");
+    let first = "bytes 0-4194303/6291456";
+    let status = "bytes */6291456";
+    {
+        let mut fake = server.lock().unwrap();
+        assert_eq!(fake.chunks, [first, status, first, "bytes 2097152-6291455/6291456"]);
+        fake.chunks.clear();
+        fake.failed_chunks = 2;
+    }
+    let stalled = api.files(&files, &[], &dir);
+    assert_eq!(stalled.error.as_deref(), Some("Google Drive upload stalled"));
+    assert_eq!(server.lock().unwrap().chunks, [first, status, first, status]);
+    fs::remove_dir_all(dir).unwrap();
+}

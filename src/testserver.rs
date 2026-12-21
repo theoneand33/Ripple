@@ -107,6 +107,7 @@ pub mod google {
         pub contents: std::collections::HashMap<String, String>,
         pub trashed: Vec<String>,
         pub chunks: Vec<String>,
+        pub failed_chunks: usize,
         pub folder_created: bool,
     }
 
@@ -206,7 +207,12 @@ pub mod google {
                 }
                 ("PUT", "/session") => {
                     self.chunks.push(r.header("content-range").unwrap_or_default().into());
-                    if self.chunks.len() == 1 {
+                    if r.body.is_empty() { return json(308, Value::Null) }
+                    if self.failed_chunks > 0 {
+                        self.failed_chunks -= 1;
+                        return json(503, Value::Null)
+                    }
+                    if r.header("content-range").is_some_and(|range| range.starts_with("bytes 0-")) {
                         return Response { status: 308, headers: vec![("range".into(), "bytes=0-2097151".into())], body: String::new() }
                     }
                     if r.body.len() != 4194304 || !r.body.starts_with("resume") { return json(400, Value::Null) }
