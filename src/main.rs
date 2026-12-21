@@ -1174,13 +1174,18 @@ fn overlay_island(screens: Vec<Screen>, store: Store, data_control: bool) -> Vec
     };
     let spec = OverlaySpec::new("ripple", (width, height), island::view).align(Align::Start).interactive(true);
     let overlay = host.overlay(
-        spec.options(options).exclusive_zone(zone).span_edge(span).setup(Island::start).poll(Island::poll).on_key(Island::key).on_focus(Island::window_focus),
+        spec.options(options).exclusive_zone(zone).span_edge(span).setup(Island::start).poll(Island::poll).on_key(Island::key).on_focus(Island::window_focus).on_availability(Island::availability),
         state,
     );
     let me = Host::Overlay(overlay.clone(), host.handle(), Arc::new(AtomicBool::new(false)));
     let (settings_app, settings) = settings_window(&mut host, Settings::new(store, Some(me.clone()), &screens), true);
     let island = me.clone();
     overlay.update(move |s, _| { s.me = Some(island); s.settings = Some(settings); s.settings_app = Some(settings_app); s.begin() });
+    let watched = overlay.clone();
+    let host = host.on_displays(move |_, displays| {
+        let screens = Screen::all(displays);
+        watched.update(move |s, _| s.displays_changed(screens));
+    });
     me.show();
     start_tray(me);
     vec![WindowSpec::from_app("host", host).into()]
