@@ -28,6 +28,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/games.rs` | Match found: known games asking for attention (Windows shell hook, X11/XWayland), League's ready check |
 | `src/stremflix.rs` | Stremflix-rs's local API: Continue Watching and playback |
 | `src/nextcloud.rs` | Notes API, CalDAV, WebDAV, and the merge that keeps local edits. `tabs/sync.rs` starts syncs and applies their outcome |
+| `src/vault.rs` | An Obsidian vault's files: listing its notes, reading one, and saves that never replace an edit made elsewhere. `tabs/obsidian.rs` shows and edits them |
 | `src/ics.rs` | iCalendar text: tasks and events to and from their one-line texts (an event's span and repeat rule included), in-place edits |
 | `src/links.rs` | `[[Name]]` links between notes and tasks: finding, following, and the `@` / `[[` picker |
 | `src/task.rs` | A task's one-line text (`!! Title due:… every:…`) |

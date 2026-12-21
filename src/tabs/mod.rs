@@ -19,6 +19,7 @@ mod markup;
 mod mixer;
 mod monitor;
 mod notes;
+mod obsidian;
 mod overview;
 mod phone;
 mod plugins;
@@ -56,7 +57,8 @@ pub use screentime::ScreenTime;
 pub use habits::Habits;
 pub use limits::Limits;
 pub use markup::{Shot, size as markup_size};
-pub use notes::{Notes, width as notes_width};
+pub use notes::{Notes, Reveal, width as notes_width};
+pub use obsidian::{Clash as VaultClash, Obsidian, Open as VaultNote};
 pub use shelf::{CONVERT as SHELF_CONVERT, Shelf, TRACKED as SHELF_TRACKED};
 pub use phone::{Open as PhoneOpen, Phone, live as phone_live};
 pub use pomodoro::{Clock, Lengths as PomodoroLengths, Phase as PomodoroPhase, Pomodoro, bubble as pomodoro_bubble, live as pomodoro_live};
@@ -111,6 +113,7 @@ fn panel(s: &Island, tab: Tab, layer: &mut Vec<El>) -> El {
         Tab::T3 => t3::view(s, layer),
         Tab::Agents => agents::view(s),
         Tab::Notes => notes::view(s),
+        Tab::Obsidian => obsidian::view(s),
         Tab::Stremflix => stremflix::view(s),
         Tab::Shelf => shelf::view(s, layer),
         Tab::System => monitor::view(s),
@@ -139,6 +142,7 @@ pub const fn size(tab: Tab) -> (f32, f32) {
         Tab::Search => (480.0, 330.0),
         Tab::Workflows => (520.0, 250.0),
         Tab::Notes | Tab::Stremflix | Tab::Limits | Tab::Discord => (520.0, 290.0),
+        Tab::Obsidian => (640.0, 320.0),
         Tab::Shelf => (520.0, 230.0),
         Tab::System => (520.0, 342.0),
         Tab::T3 | Tab::Plugins | Tab::Calculator => (420.0, 290.0),
@@ -175,6 +179,7 @@ pub fn icon_of(tab: Tab) -> &'static rune::Icon {
         Tab::T3 => &icons::TERMINAL,
         Tab::Agents => &icons::BOT,
         Tab::Notes => &icons::STICKY_NOTE,
+        Tab::Obsidian => &icons::GEM,
         Tab::Stremflix => &icons::TV,
         Tab::Shelf => &icons::INBOX,
         Tab::System => &icons::ACTIVITY,
@@ -198,11 +203,12 @@ pub fn icon_of(tab: Tab) -> &'static rune::Icon {
 }
 
 /// Whether a tab has anything to show: T3 Code needs a device, AI Limits a signed-in agent once
-/// looked for, Discord an app set up in Settings, Call a call going on.
+/// looked for, Discord an app and Obsidian a vault set up in Settings, Call a call going on.
 pub fn has_content(s: &Island, tab: Tab) -> bool {
     match tab {
         Tab::T3 => !s.cfg.t3_devices.is_empty(),
         Tab::Discord => s.discord_app().is_some(),
+        Tab::Obsidian => !s.cfg.obsidian_vault.as_os_str().is_empty(),
         Tab::Call => call::current(s).is_some() || call::left_muted(s),
         Tab::Limits => !s.limits.usage.as_ref().is_some_and(Vec::is_empty),
         _ => true,
@@ -267,6 +273,7 @@ fn load(s: &mut Island, tab: Tab) {
         Tab::Weather => s.rain.close(),
         Tab::Controls => s.controls_load(),
         Tab::Notes => s.sync_items(Kind::Notes),
+        Tab::Obsidian => s.vault_load(),
         Tab::Tasks => s.sync_items(Kind::Tasks),
         Tab::Calendar => calendar::load(s),
         Tab::Shelf => s.sync_shelf(),
@@ -282,6 +289,7 @@ fn load(s: &mut Island, tab: Tab) {
 pub fn each_second(s: &mut Island, now: f64) -> bool {
     let plugins = s.visible_tabs().contains(&Tab::Plugins) && s.plugins.tick(shows(s, Tab::Plugins));
     s.notes_tick();
+    s.vault_tick();
     s.task_reminders();
     s.event_alerts();
     let agents = s.agents_poll(now);
@@ -316,6 +324,7 @@ pub fn reloaded(s: &mut Island, old: &Config) {
     }
     s.pomodoro.set_lengths(PomodoroLengths::of(&s.cfg));
     if old.shelf_folders != s.cfg.shelf_folders || old.hidden_tabs != s.cfg.hidden_tabs { s.shelf_track() }
+    if old.obsidian_vault != s.cfg.obsidian_vault { s.vault_load() }
     // A hidden Shelf has nowhere to show or end an open transfer.
     if s.cfg.hidden_tabs.contains(&Tab::Shelf) { s.phone_close() }
     if old.screen_time && !s.cfg.screen_time { s.screen_time.log.finish() }

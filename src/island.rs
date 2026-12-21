@@ -459,9 +459,12 @@ pub struct Island {
     pub notes: tabs::Notes,
     /// The link picker under the note or task being typed.
     pub picker: crate::links::Picker,
+    /// Which lines of the Markdown editor being typed in show their source.
+    pub reveal: tabs::Reveal,
     /// Sync of Notes, Tasks and events, by `sync::Kind`.
     pub syncs: tabs::Syncs,
     pub stremflix: tabs::Stremflix,
+    pub obsidian: tabs::Obsidian,
     /// The System tab's figures; None until the first sample.
     pub stats: Option<system::Stats>,
     hardware: Option<Sender<Option<std::time::Duration>>>,
@@ -631,8 +634,10 @@ impl Island {
             calendar: tabs::Calendar::default(),
             notes: tabs::Notes::new(&cfg),
             picker: Default::default(),
+            reveal: Default::default(),
             syncs: Default::default(),
             stremflix: tabs::Stremflix::default(),
+            obsidian: tabs::Obsidian::default(),
             stats: None,
             hardware: None,
             hardware_interval: Default::default(),
@@ -767,6 +772,7 @@ impl Island {
     /// frees the space kept for the Island.
     pub fn quitting(&mut self) {
         self.store.flush();
+        self.vault_quit();
         if self.cfg.screen_time { self.screen_time.log.finish() }
         self.reserved = Reserved::default();
         // A Windows trace session outlives Ripple unless it is stopped.
@@ -4352,7 +4358,7 @@ mod tests {
     #[test]
     fn the_dock_fits_the_canvas_with_every_tab_visible() {
         let t3 = crate::config::T3Device { name: "t".into(), url: "u".into(), token: "t".into(), detected: false };
-        let mut s = island(Config { hidden_tabs: Vec::new(), t3_devices: vec![t3], discord_id: "1".into(), discord_secret: "s".into(), ..Config::default() });
+        let mut s = island(Config { hidden_tabs: Vec::new(), t3_devices: vec![t3], discord_id: "1".into(), discord_secret: "s".into(), obsidian_vault: "/vault".into(), ..Config::default() });
         s.mode = Mode::Large;
         s.calls_set(Some(crate::calls::App::Zoom), None, std::time::Instant::now());
         assert_eq!(s.visible_tabs().len(), Tab::ALL.len());
