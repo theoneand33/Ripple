@@ -201,8 +201,14 @@ impl Settings {
 
     /// Turns to a tab's own page.
     pub fn show_tab(&mut self, tab: Tab) {
-        (self.open, self.page) = (None, Page::Tab(tab));
-        self.query.clear();
+        self.navigate(Page::Tab(tab), "");
+    }
+
+    fn navigate(&mut self, page: Page, query: &str) {
+        self.open = None;
+        self.clash = None;
+        self.page = page;
+        self.query.replace_text(query);
     }
 
     /// Shows the saved settings, the Island's own changes too (the sun's theme, a found device).
@@ -541,7 +547,7 @@ fn found(s: &Settings, label: &str, row: El) -> El {
 }
 
 /// Every word of the search is in the label, in any case.
-fn matches(query: &str, label: &str) -> bool {
+pub fn matches(query: &str, label: &str) -> bool {
     let label = label.to_lowercase();
     query.split_whitespace().all(|w| label.contains(&w.to_lowercase()))
 }
@@ -1136,7 +1142,48 @@ fn nav_item(s: &Settings, item: Page) -> El {
         .fill(fg.alpha(if on { 0.1 } else { 0.0 })).hover(fg.alpha(if on { 0.12 } else { 0.06 }))
         .child(icon(item.icon(), 16.0).color(fg.alpha(if on { 1.0 } else { 0.6 })))
         .child(text(item.title()).font(s.cfg.font(13.0, if on { 600.0 } else { 500.0 })).color(fg.alpha(if on { 1.0 } else { 0.75 })).truncate().shrink())
-        .on_press(move |s: &mut Settings| { s.open = None; s.page = item; s.query.clear(); s.clash = None })
+        .on_press(move |s: &mut Settings| s.navigate(item, ""))
+}
+
+/// A sidebar page, or a control reached by filtering Settings to its full label.
+#[derive(Clone)]
+pub struct Destination {
+    pub page: Page,
+    pub label: String,
+    control: bool,
+}
+
+impl Destination {
+    pub fn open(&self, s: &mut Settings) {
+        s.navigate(self.page, if self.control { &self.label } else { "" });
+    }
+
+    pub fn detail(&self) -> String {
+        if self.control { format!("Settings · {}", self.page.title()) } else { "Settings page".into() }
+    }
+}
+
+fn matching_rows(s: &Settings, k: &Kit, layer: &mut Vec<El>, p: Page) -> Vec<(String, El)> {
+    *s.found.borrow_mut() = Some(Vec::new());
+    let _ = page(s, k, layer, p);
+    s.found.borrow_mut().take().unwrap_or_default()
+}
+
+/// Collect the same labels as Settings search, including conditional controls.
+pub fn destinations(store: Store, island: Option<Host>, screens: &[Screen]) -> Vec<Destination> {
+    let s = Settings::new(store, island, screens);
+    let k = s.cfg.kit();
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::new();
+    for page in APP_PAGES.into_iter().chain(tab_pages(&s.cfg)) {
+        items.push(Destination { page, label: format!("{} settings", page.title()), control: false });
+        for (label, _) in matching_rows(&s, &k, &mut Vec::new(), page) {
+            if seen.insert(label.clone()) {
+                items.push(Destination { page, control: true, label });
+            }
+        }
+    }
+    items
 }
 
 /// The rows of every page whose labels match the search, under their page's title.
@@ -1145,9 +1192,7 @@ fn results(s: &Settings, k: &Kit, layer: &mut Vec<El>) -> Vec<El> {
     let mut seen = Vec::new();
     let mut sections = Vec::new();
     for p in pages {
-        *s.found.borrow_mut() = Some(Vec::new());
-        let _ = page(s, k, layer, p);
-        let rows: Vec<El> = s.found.borrow_mut().take().unwrap_or_default().into_iter()
+        let rows: Vec<El> = matching_rows(s, k, layer, p).into_iter()
             .filter(|(label, _)| !seen.contains(label) && { seen.push(label.clone()); true }).map(|r| r.1).collect();
         let key = match p { Page::Tab(tab) => format!("found-tab-{}", tab as u8), p => format!("found-{p:?}") };
         if !rows.is_empty() { sections.push(section(s, &key, p.title(), rows)) }
