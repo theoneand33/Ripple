@@ -1435,6 +1435,7 @@ impl Island {
 
     /// Picks up settings another window changed.
     pub fn reload(&mut self) {
+        self.finder.settings.take();
         let old = std::mem::replace(&mut self.cfg, self.store.get());
         self.sync_settings_changed(&old);
         // No more readings come once no app is chosen, so the last one ends here.

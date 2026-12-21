@@ -224,6 +224,7 @@ fn island_spec() -> AppSpec<Island> {
                 s.finder.files = ["~/Documents/notes.md", "~/Projects/ripple-notes"].map(Into::into).into();
                 s.finder.field.replace_text("notes");
             }),
+            ("search-settings", |s| { s.mode = Mode::Large; s.tab = Tab::Search; s.finder.field.replace_text("battery") }),
             ("search-sum", |s| { s.mode = Mode::Large; s.tab = Tab::Search; s.finder.field.replace_text("(12+30)*1.5") }),
             ("workflows", |s| { s.mode = Mode::Large; s.tab = Tab::Workflows }),
             ("workflows-groups", |s| { s.mode = Mode::Large; s.tab = Tab::Workflows; launcher_scene(&mut s.cfg); s.cfg.workflows = vec![config::Workflow { name: "Morning".into(), urls: vec!["news.example".into(), "mail.example".into()] }] }),

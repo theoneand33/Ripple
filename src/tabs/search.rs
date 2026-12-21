@@ -1,4 +1,4 @@
-//! Search, Spotlight-style: one field, results in order of a sum's answer, apps, files, then the web.
+//! Search, Spotlight-style: one field, for sums, Ripple tools and settings, apps, files and the web.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -7,12 +7,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rune::{El, Key, KeyEvent, Tx, col, icon, row, text, text_input};
 
 use super::{Scrolls, tab_arrows};
-use crate::config::QuickApp;
+use crate::config::{QuickApp, Tab};
+use crate::settings::{self, Destination};
 use crate::icons;
 use crate::island::{Island, Mode};
 use crate::system;
 
-/// Most rows each kind shows, so files never push the web row out of sight.
+/// Most rows each kind shows.
 const PER_KIND: usize = 3;
 
 #[derive(Default)]
@@ -28,11 +29,15 @@ pub struct Finder {
     query: String,
     sent: Arc<AtomicU64>,
     finding_apps: bool,
+    /// Build the Settings pages once per search session, never on each keystroke.
+    pub settings: std::cell::OnceCell<Vec<Destination>>,
 }
 
 pub enum Hit<'a> {
     /// The Calculator's answer to the query, as `= 42`.
     Answer(String),
+    Tool(Tab),
+    Setting(&'a Destination),
     App(&'a QuickApp),
     File(&'a Path),
     Web,
@@ -41,6 +46,7 @@ pub enum Hit<'a> {
 impl Island {
     /// Finds the installed apps and loads exchange rates, off the UI thread.
     pub fn search_load(&mut self) {
+        self.finder.settings.take();
         // A currency sum's answer needs the Calculator's rates.
         self.rates_load();
         self.apps_load();
@@ -82,6 +88,15 @@ impl Island {
         if q.is_empty() { return Vec::new() }
         let apps = self.finder.apps.iter().flatten().map(|a| (a.name.to_lowercase(), a));
         let mut hits: Vec<Hit> = sum_answer(self.finder.field.text.trim(), self.rates.get()).map(Hit::Answer).into_iter().collect();
+        let tools = self.visible_tabs().into_iter().filter(|t| *t != Tab::Search).map(|t| (t.name().to_lowercase(), t));
+        hits.extend(ranked(tools, &q).map(Hit::Tool));
+        let settings = self.finder.settings.get_or_init(|| settings::destinations(self.store.clone(), &self.screens));
+        let mut matching: Vec<_> = settings.iter().filter(|d| settings::matches(&q, &d.label)).collect();
+        matching.sort_by_key(|d| {
+            let name = d.label.to_lowercase();
+            (name != q, !name.starts_with(&q))
+        });
+        hits.extend(matching.into_iter().take(PER_KIND).map(Hit::Setting));
         hits.extend(ranked(apps, &q).map(Hit::App));
         hits.extend(self.finder.files.iter().map(|p| Hit::File(p)));
         hits.push(Hit::Web);
@@ -91,7 +106,14 @@ impl Island {
     fn search_open(&mut self, tx: &mut Tx) {
         let hits = self.search_hits();
         let Some(hit) = hits.get(self.finder.pick.min(hits.len().saturating_sub(1))) else { return };
+        let mut tool = None;
         match hit {
+            Hit::Tool(tab) => tool = Some(*tab),
+            Hit::Setting(destination) => {
+                let d = (*destination).clone();
+                if let Some(app) = &self.settings_app { app.update(move |s, _| d.open(s)) }
+                if let Some(window) = &self.settings { window.open() }
+            }
             Hit::Answer(a) => tx.copy(a.clone()),
             Hit::App(app) => { let launch = app.launch.clone(); std::thread::spawn(move || system::launch_app(&launch)); }
             Hit::File(path) => system::open_external(&crate::url::file_url(path)),
@@ -101,7 +123,7 @@ impl Island {
         (self.finder.pick, self.finder.query) = (0, String::new());
         self.finder.files.clear();
         tx.blur();
-        self.set_mode(Mode::Still);
+        if let Some(tab) = tool { self.open_by_hand(tab) } else { self.set_mode(Mode::Still) }
     }
 
     /// A URL as typed, or a search for the text.
@@ -155,7 +177,7 @@ fn keys(s: &mut Island, ev: &KeyEvent, tx: &mut Tx) -> bool {
 pub fn view(s: &Island) -> El {
     let fg = s.cfg.text();
     let input = text_input(&s.finder.field, s.cfg.font(16.0, 400.0).lh(22.0)).key("browser-searchbar").label("Search").single_line().grow(1.0).min_w(0.0)
-        .color(fg).placeholder("Search apps, files and the web, or do a sum", fg.alpha(0.5 * fg.a))
+        .color(fg).placeholder("Search tools, settings, apps, files or the web", fg.alpha(0.5 * fg.a))
         // Any edit can change the results, so the first one is highlighted again.
         .on_edit(|s: &mut Island| { s.finder.pick = 0; &mut s.finder.field })
         .on_submit(Island::search_open)
@@ -172,6 +194,8 @@ pub fn view(s: &Island) -> El {
     for (i, hit) in hits.iter().enumerate() {
         let (glyph, name, detail) = match hit {
             Hit::Answer(a) => (&icons::CALCULATOR, format!("= {a}"), "Copy answer".to_string()),
+            Hit::Tool(tab) => (super::icon_of(*tab), tab.name().to_string(), "Ripple tool".to_string()),
+            Hit::Setting(d) => (&icons::SETTINGS, d.label.clone(), d.detail()),
             Hit::App(app) => (&icons::MONITOR, app.name.clone(), "App".to_string()),
             Hit::File(path) => (&icons::FILE, path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                 path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()),
@@ -195,6 +219,49 @@ pub fn view(s: &Island) -> El {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::config::{Config, Store};
+    use crate::settings::{Page, Settings};
+
+    fn searching(query: &str) -> Island {
+        let mut s = Island::new(Store::memory(Config::default()), Vec::new());
+        s.mode = Mode::Large;
+        s.tab = Tab::Search;
+        s.finder.field.replace_text(query);
+        s
+    }
+
+    #[test]
+    fn opening_a_tool_keeps_large_open_and_clears_search() {
+        let mut s = searching("  NoTeS ");
+        s.finder.apps = Some(vec![QuickApp { name: "Notes".into(), launch: "notes".into() }]);
+        assert!(matches!(s.search_hits().as_slice(), [Hit::Tool(Tab::Notes), Hit::Setting(_), .., Hit::App(_), Hit::Web]));
+        s.search_open(&mut Tx::default());
+        assert_eq!((s.mode, s.tab), (Mode::Large, Tab::Notes));
+        assert!(s.search_hits().is_empty());
+        s.cfg.hidden_tabs.push(Tab::Notes);
+        s.finder.field.replace_text("notes");
+        assert!(!s.search_hits().iter().any(|h| matches!(h, Hit::Tool(Tab::Notes))));
+    }
+
+    #[test]
+    fn settings_results_reach_the_control_or_clear_an_old_filter_for_a_page() {
+        let mut s = searching("alerts battery");
+        let mut prefs = Settings::new(s.store.clone(), None, &[]);
+        for (query, page, filter) in [
+            ("alerts battery", Page::Features, "Low battery alerts"),
+            ("settings weather", Page::Tab(Tab::Weather), ""),
+            ("appearance", Page::Appearance, ""),
+        ] {
+            s.finder.field.replace_text(query);
+            let hits = s.search_hits();
+            let Hit::Setting(d) = hits[0] else { panic!("missing {query}") };
+            d.open(&mut prefs);
+            assert_eq!((prefs.page, prefs.query.text.as_str()), (page, filter));
+        }
+        s.finder.field.replace_text("nextcloud server");
+        assert_eq!(s.search_hits().iter().filter(|h| matches!(h, Hit::Setting(_))).count(), 1);
+    }
 
     #[test]
     fn sums_get_an_answer_but_words_and_lone_numbers_do_not() {
