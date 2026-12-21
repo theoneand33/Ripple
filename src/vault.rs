@@ -1,8 +1,9 @@
 //! An Obsidian vault's files: its Markdown notes, reading one, and saving one so that an edit made
 //! elsewhere (in Obsidian, by a sync) is never lost. `tabs/obsidian.rs` shows and edits them.
 //!
-//! A save swaps the new file with the old in one step, then looks at what it took out. If that is
-//! not the text the edit began from, someone saved in between, and theirs goes back.
+//! On Linux and macOS a save swaps the new file with the old in one step, then looks at what it took
+//! out. If that is not the text the edit began from, someone saved in between, and theirs goes back.
+//! Windows can keep others from writing a file, so there a save looks and writes while it does.
 
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -83,9 +84,7 @@ pub fn save(root: &Path, path: &Path, known: &[String], text: &str) -> Result<Sa
         Some(now) if known.contains(&now) => {}
         now => return Ok(Saved::Clash(now)),
     }
-    let new = path.with_file_name(format!(".ripple-{}.tmp", std::process::id()));
-    let placed = write_like(path, &new, text).and_then(|()| replace(path, &new, known, text));
-    match placed {
+    match place(path, known, text) {
         Ok(true) => Ok(Saved::Yes),
         Ok(false) => Ok(Saved::Clash(read(root, path)?)),
         Err(e) => Err(format!("Can't save this note: {e}")),
@@ -115,15 +114,51 @@ fn copy_in(folder: &Path, stem: &str, bytes: &[u8]) -> std::io::Result<PathBuf> 
     }
 }
 
+/// Makes `text` the note if it holds one of `known`; false if it doesn't, and is left as it was.
+#[cfg(unix)]
+fn place(path: &Path, known: &[String], text: &str) -> std::io::Result<bool> {
+    let new = path.with_file_name(format!(".ripple-{}.tmp", std::process::id()));
+    write_like(path, &new, text)?;
+    replace(path, &new, known, text)
+}
+
+/// While the file is open here nobody else can write, move or delete it, and it doesn't open while
+/// someone is writing it. (`ReplaceFileW` moves the old file out and the new one in as two steps,
+/// and an edit that lands between them is lost.)
+#[cfg(windows)]
+fn place(path: &Path, known: &[String], text: &str) -> std::io::Result<bool> {
+    use std::io::{Read, Seek};
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    let mut file = match std::fs::File::options().read(true).write(true).share_mode(FILE_SHARE_READ).open(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        file => file?,
+    };
+    let mut old = Vec::new();
+    file.read_to_end(&mut old)?;
+    if !known.iter().any(|k| k.as_bytes() == old) { return Ok(false) }
+    let mut write = |bytes: &[u8]| {
+        // The room first: a full disk fails here, the old text still whole.
+        if bytes.len() > old.len() { file.set_len(bytes.len() as u64)? }
+        file.rewind()?;
+        file.write_all(bytes)?;
+        file.set_len(bytes.len() as u64)?;
+        file.sync_all()
+    };
+    if let Err(e) = write(text.as_bytes()) { let _ = write(&old); return Err(e) }
+    Ok(true)
+}
+
 /// Writes `text` to `new` with `path`'s permissions. Fails if `path` itself can't be written:
 /// a swap would get round a note's being read-only.
+#[cfg(unix)]
 fn write_like(path: &Path, new: &Path, text: &str) -> std::io::Result<()> {
     let old = std::fs::File::options().write(true).open(path)?.metadata()?;
     let write = || {
         let mut file = std::fs::File::create(new)?;
         file.write_all(text.as_bytes())?;
         file.set_permissions(old.permissions())?;
-        // The day a note was created shows in Obsidian; Windows carries it over by itself.
+        // The day a note was created shows in Obsidian.
         #[cfg(target_os = "macos")]
         if let Ok(created) = old.created() { file.set_times(std::os::macos::fs::FileTimesExt::set_created(std::fs::FileTimes::new(), created))? }
         file.sync_all()
@@ -135,6 +170,7 @@ fn write_like(path: &Path, new: &Path, text: &str) -> std::io::Result<()> {
 
 /// Puts `new` in `path`'s place if `path` holds one of `known`; false if it doesn't, and `path` is
 /// as whoever wrote it left it. `new` is gone after either.
+#[cfg(unix)]
 fn replace(path: &Path, new: &Path, known: &[String], text: &str) -> std::io::Result<bool> {
     let ours = |file: &Path| std::fs::read(file).is_ok_and(|b| known.iter().any(|k| k.as_bytes() == b));
     let done = |placed| { let _ = std::fs::remove_file(new); Ok(placed) };
@@ -175,32 +211,8 @@ fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
     if failed == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
 }
 
-/// `ReplaceFileW` puts `a` in `b`'s place and keeps what was there, which then takes `a`'s name.
-#[cfg(windows)]
-fn swap(a: &Path, b: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Storage::FileSystem::{REPLACEFILE_IGNORE_ACL_ERRORS, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW};
-    // The canonical folder's `\\?\` form lifts the 260-character limit.
-    let full = |p: &Path| match (p.parent().and_then(|d| d.canonicalize().ok()), p.file_name()) { (Some(d), Some(n)) => d.join(n), _ => p.to_path_buf() };
-    let (a, b) = (full(a), full(b));
-    let old = a.with_extension("old");
-    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<u16>>();
-    // SAFETY: each path is NUL-terminated and outlives the call; the last two arguments are reserved.
-    let ok = unsafe { ReplaceFileW(wide(&b).as_ptr(), wide(&a).as_ptr(), wide(&old).as_ptr(), REPLACEFILE_IGNORE_MERGE_ERRORS | REPLACEFILE_IGNORE_ACL_ERRORS, std::ptr::null(), std::ptr::null()) };
-    if ok == 0 {
-        let e = std::io::Error::last_os_error();
-        // It can stop halfway, `b` already under its backup name.
-        if !b.exists() && old.exists() { std::fs::rename(&old, &b)? }
-        return Err(e);
-    }
-    std::fs::rename(old, a)
-}
-
 #[cfg(unix)]
 fn cant_swap(e: &std::io::Error) -> bool { matches!(e.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)) }
-/// ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED.
-#[cfg(windows)]
-fn cant_swap(e: &std::io::Error) -> bool { matches!(e.raw_os_error(), Some(1 | 50)) }
 
 #[cfg(test)]
 pub mod tests {
@@ -264,6 +276,7 @@ pub mod tests {
     }
 
     /// The gap no look can close: they save after the last look and before the swap.
+    #[cfg(unix)]
     #[test]
     fn an_edit_that_lands_during_a_save_goes_back() {
         let dir = temp("race");
@@ -279,6 +292,19 @@ pub mod tests {
         std::fs::remove_file(&note).unwrap();
         assert!(!replace(&note, &new, &["theirs".into()], "mine").unwrap());
         assert_eq!(files(&dir), [""; 0]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A longer text, then a shorter one: nothing of the longer stays.
+    #[test]
+    fn a_shorter_save_leaves_no_tail() {
+        let dir = temp("short");
+        let note = dir.join("Note.md");
+        std::fs::write(&note, "one").unwrap();
+        for (known, text) in [("one", "a longer text"), ("a longer text", "b"), ("b", "")] {
+            assert_eq!(save(&dir, &note, &[known.into()], text).unwrap(), Saved::Yes);
+            assert_eq!(std::fs::read_to_string(&note).unwrap(), text);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
