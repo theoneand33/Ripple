@@ -61,17 +61,26 @@ pub fn linked<'a>(root: &Path, notes: &'a [Note], link: &str) -> Option<&'a Note
     }).min_by_key(|n| n.path.components().count())
 }
 
+/// Whether the vault is there. An unplugged drive takes its folder away, or leaves an empty one
+/// where it was mounted: its notes aren't deleted then, and nothing may be written in its place.
+fn present(root: &Path) -> Result<(), String> {
+    match std::fs::read_dir(root) {
+        Ok(mut entries) => if entries.next().is_some() { Ok(()) } else { Err("The vault's folder is empty".into()) },
+        Err(e) => Err(format!("Can't read the vault: {e}")),
+    }
+}
+
 /// A note's text, or None when it is gone. Text that isn't UTF-8 is refused: saving it would change it.
 pub fn read(root: &Path, path: &Path) -> Result<Option<String>, String> {
-    let meta = match std::fs::metadata(path) {
-        // An unplugged drive takes the vault with it, which is not a deleted note.
-        Err(e) if e.kind() == ErrorKind::NotFound => return if root.is_dir() { Ok(None) } else { Err("Can't read the vault: its folder is missing".into()) },
-        m => m.map_err(|e| format!("Can't read this note: {e}"))?,
-    };
-    if meta.len() > MAX { return Err("This note is too large to edit here".into()) }
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX) { return Err("This note is too large to edit here".into()) }
+    contents(root, path)
+}
+
+/// `read` for a note already open, which may have grown past the limit since.
+fn contents(root: &Path, path: &Path) -> Result<Option<String>, String> {
     match std::fs::read(path) {
         Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| "This note isn't UTF-8 text".into()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == ErrorKind::NotFound => present(root).map(|()| None),
         Err(e) => Err(format!("Can't read this note: {e}")),
     }
 }
@@ -79,23 +88,27 @@ pub fn read(root: &Path, path: &Path) -> Result<Option<String>, String> {
 /// Saves `text` as the note, if the file still holds one of `known`: the text the edit began from,
 /// or one Ripple saved since.
 pub fn save(root: &Path, path: &Path, known: &[String], text: &str) -> Result<Saved, String> {
-    match read(root, path)? {
+    match contents(root, path)? {
         Some(now) if now == text => return Ok(Saved::Yes),
         Some(now) if known.contains(&now) => {}
         now => return Ok(Saved::Clash(now)),
     }
     match place(path, known, text) {
         Ok(true) => Ok(Saved::Yes),
-        Ok(false) => Ok(Saved::Clash(read(root, path)?)),
+        Ok(false) => Ok(Saved::Clash(contents(root, path)?)),
         Err(e) => Err(format!("Can't save this note: {e}")),
     }
 }
 
 /// Writes `text` to a new file beside the note, or in the vault itself when the note's folder is gone.
 pub fn copy(root: &Path, path: &Path, text: &str) -> Result<PathBuf, String> {
-    let folder = path.parent().filter(|p| p.is_dir()).unwrap_or(root);
-    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-    copy_in(folder, &stem, text.as_bytes()).map_err(|e| format!("Can't save a copy: {e}"))
+    present(root)?;
+    copy_to(path.parent().filter(|p| p.is_dir()).unwrap_or(root), path, text)
+}
+
+/// Writes `text` to a new file in `folder`, named after the note.
+pub fn copy_to(folder: &Path, path: &Path, text: &str) -> Result<PathBuf, String> {
+    copy_in(folder, &path.file_stem().unwrap_or_default().to_string_lossy(), text.as_bytes()).map_err(|e| format!("Can't save a copy: {e}"))
 }
 
 fn copy_in(folder: &Path, stem: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
@@ -117,7 +130,9 @@ fn copy_in(folder: &Path, stem: &str, bytes: &[u8]) -> std::io::Result<PathBuf> 
 /// Makes `text` the note if it holds one of `known`; false if it doesn't, and is left as it was.
 #[cfg(unix)]
 fn place(path: &Path, known: &[String], text: &str) -> std::io::Result<bool> {
-    let new = path.with_file_name(format!(".ripple-{}.tmp", std::process::id()));
+    // Never over a file already there: one left by a crash may be the only copy of an edit.
+    let free = |n: &PathBuf| n.symlink_metadata().is_err();
+    let new = (0..).map(|n| path.with_file_name(format!(".ripple-{}-{n}.tmp", std::process::id()))).find(free).unwrap_or_default();
     write_like(path, &new, text)?;
     replace(path, &new, known, text)
 }
@@ -154,8 +169,8 @@ fn place(path: &Path, known: &[String], text: &str) -> std::io::Result<bool> {
 #[cfg(unix)]
 fn write_like(path: &Path, new: &Path, text: &str) -> std::io::Result<()> {
     let old = std::fs::File::options().write(true).open(path)?.metadata()?;
-    let write = || {
-        let mut file = std::fs::File::create(new)?;
+    let mut file = std::fs::File::create_new(new)?;
+    let mut write = || {
         file.write_all(text.as_bytes())?;
         file.set_permissions(old.permissions())?;
         // The day a note was created shows in Obsidian.
@@ -184,16 +199,20 @@ fn replace(path: &Path, new: &Path, known: &[String], text: &str) -> std::io::Re
     if ours(new) { return done(true) }
     // `new` is now someone's edit, saved since the last look. It goes back, and what it takes out
     // should be what Ripple put there; anything else is an edit newer still, which goes back in turn.
-    let mut placed = text.as_bytes().to_vec();
+    let mut placed = Some(text.as_bytes().to_vec());
     loop {
-        let theirs = std::fs::read(new)?;
-        if let Err(e) = swap(new, path) {
-            copy_in(path.parent().unwrap_or(Path::new("")), &path.file_stem().unwrap_or_default().to_string_lossy(), &theirs)?;
-            let _ = std::fs::remove_file(new);
-            return Err(e);
+        let theirs = std::fs::read(new).ok();
+        let out = swap(new, path).and_then(|()| std::fs::read(new));
+        match out {
+            Ok(out) if placed.as_ref() == Some(&out) => return done(false),
+            Ok(_) => placed = theirs,
+            // It can't go back, or what came out can't be read: `new` is an edit under a hidden name.
+            Err(e) => {
+                let seen = copy_in(path.parent().unwrap_or(Path::new("")), &path.file_stem().unwrap_or_default().to_string_lossy(), b"")?;
+                std::fs::rename(new, seen)?;
+                return Err(e);
+            }
         }
-        if std::fs::read(new)? == placed { return done(false) }
-        placed = theirs;
     }
 }
 
@@ -260,14 +279,25 @@ pub mod tests {
         let dir = temp("save");
         let note = dir.join("Note.md");
         let on_disk = || std::fs::read_to_string(&note).unwrap();
+        std::fs::create_dir(dir.join(".obsidian")).unwrap();
         std::fs::write(&note, "one\r\n").unwrap();
         assert_eq!(save(&dir, &note, &["one\r\n".into()], "two\r\n").unwrap(), Saved::Yes);
-        assert_eq!((on_disk().as_str(), files(&dir)), ("two\r\n", vec!["Note.md".into()]), "line ends kept, nothing left behind");
+        assert_eq!((on_disk().as_str(), files(&dir)), ("two\r\n", vec![".obsidian".into(), "Note.md".into()]), "line ends kept, nothing left behind");
         assert_eq!(save(&dir, &note, &["one\r\n".into()], "mine").unwrap(), Saved::Clash(Some("two\r\n".into())));
         assert_eq!(on_disk(), "two\r\n");
         std::fs::remove_file(&note).unwrap();
         assert_eq!(save(&dir, &note, &["two\r\n".into()], "mine").unwrap(), Saved::Clash(None));
-        assert_eq!(files(&dir), [""; 0], "a deleted note isn't brought back");
+        assert_eq!(files(&dir), [".obsidian"], "a deleted note isn't brought back");
+        // Where a drive was mounted, an empty folder stays: that deletes no note, and takes no copy.
+        std::fs::remove_dir(dir.join(".obsidian")).unwrap();
+        assert!(read(&dir, &note).is_err() && save(&dir, &note, &["two\r\n".into()], "mine").is_err() && copy(&dir, &note, "mine").is_err());
+        assert_eq!(files(&dir), [""; 0]);
+
+        // Grown past what opens, a note still saves.
+        std::fs::write(&note, "x").unwrap();
+        let long = "x".repeat(MAX as usize + 1);
+        assert_eq!(save(&dir, &note, &["x".into()], &long).unwrap(), Saved::Yes);
+        assert_eq!(save(&dir, &note, &[long], "short").unwrap(), Saved::Yes);
 
         std::fs::write(&note, b"caf\xe9").unwrap();
         assert!(read(&dir, &note).is_err() && save(&dir, &note, &["caf".into()], "x").is_err(), "not UTF-8");
@@ -341,8 +371,9 @@ pub mod tests {
     fn a_copy_never_replaces_a_file() {
         let dir = temp("copy");
         let gone = dir.join("Gone/Note.md");
+        std::fs::write(dir.join("Home.md"), "x").unwrap();
         for text in ["a", "b"] { copy(&dir, &gone, text).unwrap(); }
-        assert_eq!(files(&dir), ["Note (Ripple copy 2).md", "Note (Ripple copy).md"]);
+        assert_eq!(files(&dir), ["Home.md", "Note (Ripple copy 2).md", "Note (Ripple copy).md"]);
         assert_eq!(std::fs::read_to_string(dir.join("Note (Ripple copy).md")).unwrap(), "a");
         std::fs::remove_dir_all(&dir).unwrap();
     }

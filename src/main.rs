@@ -708,7 +708,7 @@ fn island_spec() -> AppSpec<Island> {
             ("obsidian-unreadable", |s| {
                 obsidian_scene(s);
                 (s.obsidian.notes, s.obsidian.open) = (None, None);
-                s.obsidian.error = Some("Can't read the vault: its folder is missing".into());
+                s.obsidian.list_error = Some("Can't read the vault: its folder is missing".into());
             }),
             ("notes-pinned-search", |s| {
                 s.mode = Mode::Large;

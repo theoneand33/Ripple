@@ -6,7 +6,8 @@
 //! before that is answered keeps its text in a copy too, so neither side's text is lost.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use rune::{Color, El, TextEdit, Transition, Tx, col, el, row, text};
@@ -27,6 +28,8 @@ const LIST_EVERY: (Duration, Duration) = (Duration::from_secs(2), Duration::from
 pub enum Clash { Changed(String), Gone }
 
 pub struct Open {
+    /// Which opening this is, so an answer meant for an earlier one of the same note isn't taken.
+    id: u64,
     pub path: PathBuf,
     /// The file's text when last read or saved; None until it is read. The editor's differs once typed in.
     pub base: Option<String>,
@@ -36,12 +39,21 @@ pub struct Open {
 }
 
 impl Open {
-    pub fn new(path: PathBuf, base: Option<String>) -> Open { Open { path, base, sending: None, clash: None } }
+    pub fn new(path: PathBuf, base: Option<String>) -> Open { Open { id: 0, path, base, sending: None, clash: None } }
 }
 
-/// Typed text of a note no longer open, still to be saved.
+/// Typed text of a note no longer open, until it is saved.
 #[derive(Clone)]
-struct Draft { root: PathBuf, path: PathBuf, known: Vec<String>, text: String }
+struct Draft {
+    root: PathBuf,
+    path: PathBuf,
+    known: Vec<String>,
+    text: String,
+    sending: bool,
+    failed: bool,
+    /// Set once it is in a file.
+    done: Arc<AtomicBool>,
+}
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -54,19 +66,28 @@ pub struct Obsidian {
     pub open: Option<Open>,
     pub editor: TextEdit,
     pub search: TextEdit,
-    /// Why the last look or save failed.
+    /// Why the open note couldn't be read or saved, and why the vault couldn't be listed.
     pub error: Option<String>,
+    pub list_error: Option<String>,
     /// Said until another note opens.
     pub notice: Option<String>,
     looking: bool,
+    listing: bool,
     list_at: Option<Instant>,
-    /// Drafts that couldn't be saved yet.
+    opened: u64,
     unsaved: Vec<Draft>,
-    /// One thread does all file work in the order asked, so a note is saved before it is read again.
+    /// One thread reads and writes notes in the order asked, so a note is saved before it is read
+    /// again. The list has its own: a save must not wait for a slow one.
     worker: Option<mpsc::Sender<Job>>,
+    /// File work a test holds back, to do when it says.
+    #[cfg(test)]
+    held: Option<std::collections::VecDeque<Box<dyn FnOnce(&mut Island)>>>,
 }
 
 impl Obsidian {
+    /// The open note, if it is still the opening `id`.
+    fn opening(&mut self, id: u64) -> Option<&mut Open> { self.open.as_mut().filter(|open| open.id == id) }
+
     fn dirty(&self) -> bool { self.open.as_ref().is_some_and(|o| o.base.as_ref().is_some_and(|b| *b != self.editor.text)) }
 
     /// Shows the file's new text, the caret staying by the text it was at.
@@ -109,6 +130,8 @@ impl Island {
     /// Does blocking `work` in turn on the vault's thread, then `done` with its answer on the UI
     /// thread; `done` says whether anything that shows changed. Without a window, at once.
     fn vault_run<T: Send + 'static>(&mut self, work: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(&mut Island, T) -> bool + Send + 'static) {
+        #[cfg(test)]
+        if let Some(held) = &mut self.obsidian.held { return held.push_back(Box::new(move |s| { let answer = work(); done(s, answer); })) }
         let Some(me) = self.me.clone() else { let answer = work(); done(self, answer); return };
         let worker = self.obsidian.worker.get_or_insert_with(|| {
             let (tx, rx) = mpsc::channel::<Job>();
@@ -123,7 +146,7 @@ impl Island {
         if self.obsidian.root != self.cfg.obsidian_vault {
             self.vault_leave();
             let old = std::mem::take(&mut self.obsidian);
-            self.obsidian = Obsidian { root: self.cfg.obsidian_vault.clone(), unsaved: old.unsaved, worker: old.worker, ..Obsidian::default() };
+            self.obsidian = Obsidian { root: self.cfg.obsidian_vault.clone(), opened: old.opened, unsaved: old.unsaved, worker: old.worker, ..Obsidian::default() };
         }
         self.obsidian.list_at = None;
         self.vault_look();
@@ -131,47 +154,53 @@ impl Island {
 
     /// Reads the open note again, and the list when it is due.
     fn vault_look(&mut self) {
+        self.vault_list();
         let o = &mut self.obsidian;
-        if o.root.as_os_str().is_empty() || o.looking { return }
+        let Some(open) = o.open.as_ref().filter(|_| !o.looking) else { return };
+        let (root, path, id) = (o.root.clone(), open.path.clone(), open.id);
         o.looking = true;
-        let root = o.root.clone();
-        let open = o.open.as_ref().map(|open| open.path.clone());
-        let due = o.list_at.is_none_or(|at| Instant::now() >= at);
-        self.vault_run(move || {
-            let disk = open.map(|path| (vault::read(&root, &path), path));
-            let began = Instant::now();
-            let list = due.then(|| vault::list(&root));
-            (root, disk, list, (began.elapsed() * 10).clamp(LIST_EVERY.0, LIST_EVERY.1))
-        }, |s, (root, disk, list, wait)| {
+        self.vault_run(move || vault::read(&root, &path), move |s, disk| {
             let o = &mut s.obsidian;
             o.looking = false;
-            if o.root != root { return false }
+            // A save on its way says for itself what it found.
+            if o.opening(id).is_none_or(|open| open.sending.is_some()) { return false }
             let was = o.error.take();
-            let mut changed = false;
-            match disk {
-                // A save on its way says for itself what it found.
-                Some((disk, path)) if o.open.as_ref().is_some_and(|open| open.path == path && open.sending.is_none()) => match disk {
-                    Ok(disk) => changed = o.saw(disk),
-                    Err(e) => o.error = Some(e),
-                },
-                _ => {}
-            }
-            let mut first = None;
-            match list {
-                Some(Ok(notes)) => {
-                    o.list_at = Some(Instant::now() + wait);
-                    if o.notes.is_none() && o.open.is_none() { first = notes.first().map(|n| n.path.clone()) }
-                    if o.notes.as_ref() != Some(&notes) { (o.notes, changed) = (Some(notes), true) }
-                }
-                Some(Err(e)) => o.error = Some(e),
-                // It still can't be read, for all this look knows.
-                None if o.error.is_none() && o.notes.is_none() => o.error = was.clone(),
-                None => {}
-            }
-            changed |= o.error != was;
-            if let Some(path) = first { s.vault_open(path) }
-            changed
+            let changed = match disk { Ok(disk) => o.saw(disk), Err(e) => { o.error = Some(e); false } };
+            changed || o.error != was
         });
+    }
+
+    fn vault_list(&mut self) {
+        let o = &mut self.obsidian;
+        if o.root.as_os_str().is_empty() || o.listing || o.list_at.is_some_and(|at| Instant::now() < at) { return }
+        o.listing = true;
+        let root = o.root.clone();
+        let work = move || {
+            let began = Instant::now();
+            let list = vault::list(&root);
+            (root, list, (began.elapsed() * 10).clamp(LIST_EVERY.0, LIST_EVERY.1))
+        };
+        match self.me.clone() {
+            Some(me) => { std::thread::spawn(move || { let answer = work(); me.update_if(move |s, _| s.vault_got_list(answer)) }); }
+            None => { self.vault_got_list(work()); }
+        }
+    }
+
+    fn vault_got_list(&mut self, (root, list, wait): (PathBuf, Result<Vec<Note>, String>, Duration)) -> bool {
+        let o = &mut self.obsidian;
+        if o.root != root { return false }
+        (o.listing, o.list_at) = (false, Some(Instant::now() + wait));
+        let was = o.list_error.take();
+        match list {
+            Ok(notes) => {
+                let first = notes.first().filter(|_| o.notes.is_none() && o.open.is_none()).map(|n| n.path.clone());
+                let changed = was.is_some() || o.notes.as_ref() != Some(&notes);
+                o.notes = Some(notes);
+                if let Some(path) = first { self.vault_open(path) }
+                changed
+            }
+            Err(e) => { o.list_error = Some(e); o.list_error != was }
+        }
     }
 
     pub fn vault_open(&mut self, path: PathBuf) {
@@ -180,11 +209,13 @@ impl Island {
         (self.obsidian.error, self.obsidian.notice) = (None, None);
         self.vault_leave();
         let o = &mut self.obsidian;
-        o.open = Some(Open::new(path.clone(), None));
+        o.opened += 1;
+        let id = o.opened;
+        o.open = Some(Open { id, ..Open::new(path.clone(), None) });
         let root = o.root.clone();
-        self.vault_run(move || (vault::read(&root, &path), path), |s, (disk, path)| {
+        self.vault_run(move || vault::read(&root, &path), move |s, disk| {
             let o = &mut s.obsidian;
-            if !o.open.as_ref().is_some_and(|open| open.path == path && open.base.is_none()) { return false }
+            if o.opening(id).is_none_or(|open| open.base.is_some()) { return false }
             match disk { Ok(disk) => { o.saw(disk); } Err(e) => o.error = Some(e) }
             true
         });
@@ -202,39 +233,54 @@ impl Island {
     /// Closes the open note; what was typed in it since its last save is saved, or kept in a copy.
     fn vault_leave(&mut self) {
         let o = &mut self.obsidian;
-        let dirty = o.dirty();
+        // A save on its way may fail, or hold text since undone.
+        let dirty = o.dirty() || o.open.as_ref().is_some_and(|open| open.sending.is_some());
         let text = o.editor.text.clone();
         o.editor = TextEdit::default();
         if let Some(open) = o.open.take() && dirty {
             let known = open.base.into_iter().chain(open.sending).collect();
-            let draft = Draft { root: o.root.clone(), path: open.path, known, text };
-            self.vault_settle(draft);
+            o.unsaved.push(Draft { root: o.root.clone(), path: open.path, known, text, sending: false, failed: false, done: Arc::default() });
+            self.vault_settle(false);
         }
     }
 
-    fn vault_settle(&mut self, draft: Draft) {
-        self.vault_run(move || {
-            let Draft { root, path, known, text } = &draft;
-            let copied = match vault::save(root, path, known, text) {
-                Ok(Saved::Yes) => Ok(None),
-                Ok(Saved::Clash(_)) => vault::copy(root, path, text).map(Some),
-                Err(e) => Err(e),
-            };
-            (copied, draft)
-        }, |s, (copied, draft)| {
-            let o = &mut s.obsidian;
-            match copied {
-                Ok(None) => return false,
-                Ok(Some(copy)) => { o.notice = Some(format!("{} changed outside Ripple; your text is in {}", vault::name(&draft.root, &draft.path), vault::name(&draft.root, &copy))); o.list_at = None }
-                Err(_) => o.unsaved.push(draft),
-            }
-            true
-        });
+    /// Saves the drafts not on their way, each in a copy if its note changed. At the `last` chance,
+    /// a note that can't be saved at all gets a copy too.
+    fn vault_settle(&mut self, last: bool) {
+        let mut waiting = Vec::new();
+        for d in self.obsidian.unsaved.iter_mut().filter(|d| last || !d.sending) { d.sending = true; waiting.push(d.clone()) }
+        for draft in waiting {
+            self.vault_run(move || {
+                let Draft { root, path, known, text, done, .. } = &draft;
+                if done.load(Ordering::SeqCst) { return (Ok(None), draft) }
+                let copied = match vault::save(root, path, known, text) {
+                    Ok(Saved::Yes) => Ok(None),
+                    Ok(Saved::Clash(_)) => vault::copy(root, path, text).map(Some),
+                    Err(_) if last => vault::copy(root, path, text).map(Some),
+                    Err(e) => Err(e),
+                };
+                if copied.is_ok() { done.store(true, Ordering::SeqCst) }
+                (copied, draft)
+            }, |s, (copied, draft)| {
+                let o = &mut s.obsidian;
+                let Some(i) = o.unsaved.iter().position(|d| Arc::ptr_eq(&d.done, &draft.done)) else { return false };
+                match copied {
+                    Ok(copy) => {
+                        let failed = o.unsaved.remove(i).failed;
+                        let Some(copy) = copy else { return failed };
+                        o.notice = Some(format!("{} changed outside Ripple; your text is in {}", vault::name(&draft.root, &draft.path), vault::name(&draft.root, &copy)));
+                        o.list_at = None;
+                        true
+                    }
+                    Err(_) => { let d = &mut o.unsaved[i]; d.sending = false; !std::mem::replace(&mut d.failed, true) }
+                }
+            });
+        }
     }
 
     /// Once a second: saves what was typed, or looks for what others saved.
     pub(super) fn vault_tick(&mut self) {
-        for draft in std::mem::take(&mut self.obsidian.unsaved) { self.vault_settle(draft) }
+        self.vault_settle(false);
         let showing = shows(self, Tab::Obsidian);
         let o = &mut self.obsidian;
         let dirty = o.dirty();
@@ -243,9 +289,10 @@ impl Island {
                 let (root, path, text) = (o.root.clone(), open.path.clone(), o.editor.text.clone());
                 let known: Vec<String> = open.base.iter().cloned().collect();
                 open.sending = Some(text.clone());
-                self.vault_run(move || (vault::save(&root, &path, &known, &text), path, text), |s, (saved, path, text)| {
+                let id = open.id;
+                self.vault_run(move || (vault::save(&root, &path, &known, &text), text), move |s, (saved, text)| {
                     let o = &mut s.obsidian;
-                    let Some(open) = o.open.as_mut().filter(|open| open.path == path) else { return false };
+                    let Some(open) = o.opening(id) else { return false };
                     open.sending = None;
                     match saved {
                         Ok(Saved::Yes) => { open.base = Some(text); o.error.take().is_some() }
@@ -262,7 +309,8 @@ impl Island {
     /// Answers a clash with the file's side: what was typed goes.
     fn vault_theirs(&mut self) {
         let o = &mut self.obsidian;
-        match o.open.as_mut().and_then(|open| open.clash.take()) {
+        // Not once the copy is being made: the note open then is about to be the copy.
+        match o.open.as_mut().filter(|open| open.sending.is_none()).and_then(|open| open.clash.take()) {
             Some(Clash::Changed(t)) => o.adopt(t),
             Some(Clash::Gone) => o.close(),
             None => {}
@@ -275,11 +323,12 @@ impl Island {
         let Some(open) = o.open.as_mut().filter(|open| open.clash.is_some() && open.sending.is_none()) else { return };
         let (root, path, text) = (o.root.clone(), open.path.clone(), o.editor.text.clone());
         open.sending = Some(text.clone());
-        self.vault_run(move || (vault::copy(&root, &path, &text), path, text), |s, (copy, path, text)| {
+        let id = open.id;
+        self.vault_run(move || (vault::copy(&root, &path, &text), text), move |s, (copy, text)| {
             let o = &mut s.obsidian;
-            let Some(open) = o.open.as_mut().filter(|open| open.path == path) else { return false };
+            let Some(open) = o.opening(id) else { return false };
             match copy {
-                Ok(copy) => (*open, o.list_at) = (Open::new(copy, Some(text)), None),
+                Ok(copy) => (*open, o.list_at) = (Open { id, ..Open::new(copy, Some(text)) }, None),
                 Err(e) => (open.sending, o.error) = (None, Some(e)),
             }
             true
@@ -289,11 +338,18 @@ impl Island {
     /// Before Ripple quits: waits for what was typed to be saved, though not long for a drive that hangs.
     pub fn vault_quit(&mut self) {
         self.vault_leave();
-        for draft in std::mem::take(&mut self.obsidian.unsaved) { self.vault_settle(draft) }
+        let drafts = self.obsidian.unsaved.clone();
+        self.vault_settle(true);
         if let Some(worker) = self.obsidian.worker.take() {
             let (tx, rx) = mpsc::channel();
             let _ = worker.send(Box::new(move || { let _ = tx.send(()); }));
             let _ = rx.recv_timeout(Duration::from_secs(3));
+        }
+        // The vault is away: Ripple's own folder keeps the text.
+        let Some(folder) = self.store.dir().map(|d| d.join("Unsaved notes")) else { return };
+        for draft in drafts.iter().filter(|d| !d.done.load(Ordering::SeqCst)) {
+            let _ = std::fs::create_dir_all(&folder);
+            if let Err(e) = vault::copy_to(&folder, &draft.path, &draft.text) { eprintln!("Ripple: {e}") }
         }
     }
 
@@ -325,14 +381,14 @@ pub fn view(s: &Island) -> El {
         .child(text(s.cfg.obsidian_vault.file_name().map_or("Obsidian".into(), |n| n.to_string_lossy())).font(s.cfg.font(17.0, 700.0)).color(fg).max_w(220.0).truncate())
         .child(text(count).font(s.cfg.font(15.0, 500.0).features("'tnum' 1")).color(muted))
         .child(el().grow(1.0));
-    let unsaved = (!o.unsaved.is_empty()).then(|| "A note you left isn't saved yet; Ripple keeps trying".to_string());
-    if let Some(status) = unsaved.as_ref().or(o.error.as_ref()).or(o.notice.as_ref()) {
+    let unsaved = o.unsaved.iter().any(|d| d.failed).then(|| "A note you left isn't saved yet; Ripple keeps trying".to_string());
+    if let Some(status) = unsaved.as_ref().or(o.list_error.as_ref()).or(o.error.as_ref()).or(o.notice.as_ref()) {
         header = header.child(text(status).key("obsidian-status").role("status").font(s.cfg.font(12.0, 400.0)).color(muted).shrink().min_w(0.0).truncate());
     }
     let root = col().key("obsidian").w_full().h_full().px(16.0).pt(14.0).pb(14.0).gap(10.0).child(header);
     if s.cfg.obsidian_vault.as_os_str().is_empty() { return root.child(empty(s, "Choose your vault in Settings, under Obsidian")) }
     match &o.notes {
-        None => return root.child(empty(s, if o.error.is_some() { "The vault can't be read now" } else { "Reading the vault" })),
+        None => return root.child(empty(s, if o.list_error.is_some() { "The vault can't be read now" } else { "Reading the vault" })),
         Some(notes) if notes.is_empty() && o.open.is_none() => return root.child(empty(s, "No Markdown notes in this vault")),
         _ => {}
     }
@@ -508,7 +564,7 @@ mod tests {
 
     #[test]
     fn a_note_deleted_while_typing_stays_deleted_and_keeps_the_text() {
-        let (mut s, dir) = island("gone", &[("Note.md", "base")]);
+        let (mut s, dir) = island("gone", &[("Note.md", "base"), (".obsidian/app.json", "{}")]);
         s.obsidian.editor.insert("mine ");
         std::fs::remove_file(dir.join("Note.md")).unwrap();
         s.vault_tick();
@@ -516,6 +572,63 @@ mod tests {
         assert!(!dir.join("Note.md").exists());
         s.vault_quit();
         assert_eq!(on_disk(&dir.join("Note (Ripple copy).md")), "mine base");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Does the next `n` pieces of file work held back.
+    fn work(s: &mut Island, n: usize) { for _ in 0..n { let job = s.obsidian.held.as_mut().unwrap().pop_front().unwrap(); job(s) } }
+
+    #[test]
+    fn a_slow_save_answers_only_the_opening_it_was_for() {
+        let (mut s, dir) = island("slow", &[("A.md", "a"), ("B.md", "b")]);
+        let (a, b) = (dir.join("A.md"), dir.join("B.md"));
+        s.vault_open(a.clone());
+        s.obsidian.held = Some(Default::default());
+        s.obsidian.editor.replace_text("a typed");
+        s.vault_tick();
+        // Away and back before the save is done.
+        s.vault_open(b.clone());
+        s.vault_open(a.clone());
+        work(&mut s, 1);
+        assert_eq!(s.obsidian.open.as_ref().unwrap().base, None, "not read yet, so nothing to save");
+        s.obsidian.held.as_mut().unwrap().truncate(3);
+        work(&mut s, 3);
+        assert_eq!((s.obsidian.editor.text.as_str(), on_disk(&a).as_str(), s.obsidian.unsaved.len()), ("a typed", "a typed", 0));
+
+        // Undone while the save is on its way, then left: the file goes back too.
+        s.obsidian.editor.replace_text("oops");
+        s.vault_tick();
+        s.obsidian.editor.replace_text("a typed");
+        s.vault_open(b);
+        work(&mut s, 3);
+        assert_eq!((on_disk(&a).as_str(), std::fs::read_dir(&dir).unwrap().count()), ("a typed", 2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_on_its_way_is_not_replaced_by_the_files_text() {
+        let (mut s, dir) = island("copying", &[("Note.md", "base")]);
+        s.obsidian.editor.replace_text("mine");
+        std::fs::write(dir.join("Note.md"), "theirs").unwrap();
+        s.vault_tick();
+        s.obsidian.held = Some(Default::default());
+        s.vault_copy();
+        s.vault_theirs();
+        work(&mut s, 1);
+        s.vault_tick();
+        assert_eq!((s.obsidian.editor.text.as_str(), on_disk(&dir.join("Note (Ripple copy).md")).as_str()), ("mine", "mine"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn quitting_keeps_text_its_note_cant_take() {
+        let (mut s, dir) = island("refused", &[("Note.md", "base")]);
+        s.obsidian.editor.replace_text("mine");
+        std::fs::write(dir.join("Note.md"), b"caf\xe9").unwrap();
+        s.vault_tick();
+        assert!(s.obsidian.error.is_some());
+        s.vault_quit();
+        assert_eq!((std::fs::read(dir.join("Note.md")).unwrap().as_slice(), on_disk(&dir.join("Note (Ripple copy).md")).as_str()), (&b"caf\xe9"[..], "mine"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
