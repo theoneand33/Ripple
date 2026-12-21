@@ -1,7 +1,7 @@
 //! The Settings window. Every change saves at once and the Island picks it up.
 
 mod accounts;
-use accounts::Target;
+pub(crate) use accounts::Target;
 
 use std::cell::RefCell;
 use std::path::PathBuf;

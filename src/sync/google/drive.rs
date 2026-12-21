@@ -28,12 +28,23 @@ impl Api<'_> {
     fn folder(&self) -> Result<String, String> {
         let id = &self.account.folder;
         if !id.is_empty() {
-            // A lost grant or trashed folder must not look like every file was removed.
-            let folder = self.json("GET", &format!("{}?fields=id,trashed,mimeType", file_path(id)), &Value::Null, None)?;
-            if folder["trashed"] != false || folder["mimeType"] != FOLDER {
-                return Err("Restore the Ripple Shelf folder in Google Drive".into())
+            let url = format!("{}{}?fields=id,trashed,mimeType", self.base, file_path(id));
+            let mut res = self.request("GET", &url, &[], &[])?;
+            // A legacy folder may belong to another client. Other 403s (policy,
+            // quota, or an unreadable error) must never trigger folder creation.
+            let rediscover = !self.account.folder_verified && match res.status().as_u16() {
+                404 => true,
+                403 => serde_json::from_reader::<_, Value>(res.body_mut().as_reader().take(64 << 10))
+                    .is_ok_and(|v| v["error"]["errors"][0]["reason"] == "appNotAuthorizedToFile"),
+                _ => false,
+            };
+            if !rediscover {
+                let folder = response(res)?;
+                if folder["trashed"] != false || folder["mimeType"] != FOLDER {
+                    return Err("Restore the Ripple Shelf folder in Google Drive".into())
+                }
+                return Ok(id.clone())
             }
-            return Ok(id.clone())
         }
         // Find the same folder on another device, even if it was renamed.
         let query = format!("trashed = false and mimeType = '{FOLDER}' and appProperties has {{ key='ripple' and value='shelf' }}");
@@ -51,6 +62,8 @@ impl Api<'_> {
 
     fn sync_files(&self, files: &[PathBuf], base: &[ShelfSynced], cache: &Path, out: &mut ShelfOutcome) -> Result<(), String> {
         let folder = self.folder()?;
+        // IDs missing from a replacement folder are not remote deletions.
+        let base = if folder == self.account.folder { base } else { &[] };
         let query = format!("'{}' in parents and trashed = false", folder.replace('\\', "\\\\").replace('\'', "\\'"));
         let path = format!("{FILES}?q={}&fields=nextPageToken,incompleteSearch,files(id,name,size,modifiedTime,md5Checksum,mimeType)&pageSize=1000", percent_encode(&query));
         let mut entries = self.pages(&path, "files")?;
@@ -171,6 +184,7 @@ impl Api<'_> {
         let session = res.headers().get("location").and_then(|v| v.to_str().ok())
             .filter(|url| crate::url::origin(url) == self.base).ok_or("Invalid Google Drive upload location")?;
         let mut offset = 0;
+        let mut restarted = false;
         let mut chunk = vec![0; CHUNK as usize];
         while offset < size {
             let end = (offset + CHUNK).min(size);
@@ -181,7 +195,15 @@ impl Api<'_> {
             // An interrupted PUT may have committed any prefix. Ask Drive before sending more.
             let res = match sent {
                 Ok(r) if !r.status().is_server_error() => r,
-                _ => self.request("PUT", session, &[("content-range", &format!("bytes */{size}"))], &[])?,
+                _ => {
+                    let status = self.request("PUT", session, &[("content-range", &format!("bytes */{size}"))], &[])?;
+                    // No Range means Drive received nothing. Retry the first chunk only once.
+                    if offset == 0 && !restarted && status.status().as_u16() == 308 && !status.headers().contains_key("range") {
+                        restarted = true;
+                        continue
+                    }
+                    status
+                }
             };
             if res.status().as_u16() != 308 { return response(res) }
             offset = res.headers().get("range").and_then(|v| v.to_str().ok())
