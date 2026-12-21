@@ -35,7 +35,7 @@ impl Account {
     }
 
     pub fn identity(&self) -> String {
-        match self { Account::Nextcloud(nc) => nc.account(), Account::Google(g) => format!("google:{}", g.subject) }
+        match self { Account::Nextcloud(nc) => nc.account(), Account::Google(g) => g.identity() }
     }
 
     pub fn enabled(&self) -> bool {

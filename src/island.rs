@@ -709,6 +709,25 @@ impl Island {
         }
     }
 
+    /// A display was plugged in, unplugged, or woke from sleep (Wayland overlay). The compositor
+    /// drops the layer surface of a display that goes away, and the display that comes back has
+    /// a new id, so the Island moves to the displays connected now and shows again unless hidden.
+    pub fn displays_changed(&mut self, screens: Vec<Screen>) {
+        let names: Vec<String> = screens.iter().map(|s| s.name.clone()).collect();
+        if let Some(settings) = &self.settings_app { settings.update(move |s, _| s.screens = names) }
+        self.screens = screens;
+        self.place_window();
+        if let Some(me) = &self.me && me.is_visible() { me.show() }
+    }
+
+    /// The overlay lost its surface (Wayland): the compositor closed it, or its GPU surface or
+    /// device failed. A show makes a new one. Rune reports only changes, so a show that fails
+    /// before the overlay is available again isn't retried in a loop.
+    pub fn availability(&mut self, availability: rune::Availability, _: &mut Tx) {
+        if availability != rune::Availability::Unavailable { return }
+        if let Some(me) = &self.me && me.is_visible() { me.show() }
+    }
+
     /// The layer surface's placement, how it treats the space panels reserve, and whether it spans
     /// its edge (Wayland layer-shell). To reserve space itself it must be anchored along the whole
     /// top edge, and can't ignore panels: compositors place this layer first, so a panel there moves below it.
@@ -3442,6 +3461,20 @@ mod tests {
         assert_eq!([free(400.0, (1920.0, 1080.0)), free(400.0, (1024.0, 600.0))], [None; 2], "low, even where the window fills the display");
         let large = Config { island_scale: 150.0, position_mode: Position::TopCenter, ..Config::default() };
         assert_eq!(space(large.clone(), (2560.0, 1440.0)), Some(60.0 * large.zoom()), "as large as the Island is drawn");
+    }
+
+    #[test]
+    fn a_display_that_comes_back_with_a_new_id_gets_the_island() {
+        let screen = |id: u64, width: f32| Screen {
+            name: "DP-1".into(), target: DisplayTarget::Id(rune::DisplayId::from_raw(id)), size: (width, 1080.0),
+            scale: 1.0, origin: (0.0, 0.0), position: (0, 0), primary: true,
+        };
+        let mut s = Island::new(Store::memory(Config { display: "DP-1".into(), ..Config::default() }), vec![screen(1, 1920.0)]);
+        s.displays_changed(vec![]);
+        assert_eq!(s.screen().target, DisplayTarget::Primary, "no display left: the compositor's choice");
+        s.displays_changed(vec![screen(2, 2560.0)]);
+        assert_eq!(s.screen().target, screen(2, 2560.0).target);
+        assert_eq!(s.placement, Placement::of(&s.cfg, (2560.0, 1080.0)), "placed for the display there now");
     }
 
     #[test]

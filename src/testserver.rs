@@ -107,6 +107,8 @@ pub mod google {
         pub contents: std::collections::HashMap<String, String>,
         pub trashed: Vec<String>,
         pub chunks: Vec<String>,
+        pub failed_chunks: usize,
+        pub folder_error: Option<String>,
         pub folder_created: bool,
     }
 
@@ -167,6 +169,8 @@ pub mod google {
                     self.folder_created = true;
                     json(200, json!({"id":"shelf"}))
                 }
+                ("GET", "/drive/v3/files/legacy") if self.folder_error.is_some() =>
+                    json(403, json!({"error":{"errors":[{"reason":self.folder_error}]}})),
                 ("GET", "/drive/v3/files/shelf") => json(200, json!({"id":"shelf","trashed":false,"mimeType":"application/vnd.google-apps.folder"})),
                 ("GET", "/drive/v3/files") if query("q").contains("'shelf' in parents") && query("fields").contains("md5Checksum") => {
                     json(200, json!({"files":self.files}))
@@ -206,7 +210,12 @@ pub mod google {
                 }
                 ("PUT", "/session") => {
                     self.chunks.push(r.header("content-range").unwrap_or_default().into());
-                    if self.chunks.len() == 1 {
+                    if r.body.is_empty() { return json(308, Value::Null) }
+                    if self.failed_chunks > 0 {
+                        self.failed_chunks -= 1;
+                        return json(503, Value::Null)
+                    }
+                    if r.header("content-range").is_some_and(|range| range.starts_with("bytes 0-")) {
                         return Response { status: 308, headers: vec![("range".into(), "bytes=0-2097151".into())], body: String::new() }
                     }
                     if r.body.len() != 4194304 || !r.body.starts_with("resume") { return json(400, Value::Null) }
