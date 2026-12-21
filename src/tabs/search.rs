@@ -245,6 +245,21 @@ mod tests {
     }
 
     #[test]
+    fn choosing_settings_below_a_tool_returns_to_rest_and_clears_search() {
+        let mut s = searching("notes");
+        let mut app = rune::App::new(crate::island_spec());
+        let prefs = Settings::new(s.store.clone(), None, &[]);
+        let (settings, window) = app.window(rune::WindowSpec::new("settings", crate::settings_spec()).state(prefs));
+        s.settings_app = Some(settings);
+        s.settings = Some(window);
+        s.finder.pick = 1;
+        s.search_open(&mut Tx::default());
+        assert_eq!((s.mode, s.tab), (s.rest(), Tab::Search));
+        assert!(s.search_hits().is_empty());
+        assert_eq!(s.finder.pick, 0);
+    }
+
+    #[test]
     fn settings_results_reach_the_control_or_clear_an_old_filter_for_a_page() {
         let mut s = searching("alerts battery");
         let mut prefs = Settings::new(s.store.clone(), None, &[]);
