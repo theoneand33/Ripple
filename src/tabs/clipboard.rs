@@ -131,9 +131,13 @@ fn looks_like_code(t: &str) -> bool {
             || line.contains('(') && (line.ends_with(");") || line.ends_with('{') || line.ends_with("):"))
             || line.ends_with(')') && line.split_once('(').is_some_and(|(f, _)| !f.is_empty() && !f.contains(char::is_whitespace))
             || matches!(first, "let" | "const" | "var" | "val" | "static") && line.contains('=')
-            || matches!(first, "fn" | "def" | "function" | "func") && line.contains('(')
+            || matches!(first, "fn" | "def" | "function" | "func") && line[first.len()..].split_once('(').is_some_and(|(name, _)| {
+                let name = name.trim();
+                name.starts_with(|c: char| c == '_' || c.is_alphabetic()) && name.chars().all(|c| c == '_' || c.is_alphanumeric())
+            })
             || matches!(first, "use" | "return" | "import") && line.ends_with(';')
-            || first.eq_ignore_ascii_case("select") && line.split_whitespace().any(|w| w.eq_ignore_ascii_case("from"))
+            || first.eq_ignore_ascii_case("select") && (line.contains('*') || line.ends_with(';'))
+                && line.split_whitespace().any(|w| w.eq_ignore_ascii_case("from"))
     })
 }
 
@@ -898,6 +902,19 @@ mod tests {
         c.category = Some(Category::Code);
         assert_eq!(c.listed(), [3, 4, 5]);
         c.category = Some(Category::Text);
+        assert_eq!(c.listed(), [0, 1, 2]);
+    }
+
+    #[test]
+    fn sql_and_function_keywords_alone_do_not_make_prose_code() {
+        let mut c = Clipboard::default();
+        for t in ["Select one from the list", "Function (see below)", "function (see below)", "function of time (seconds)",
+            "SELECT * FROM clips", "select name from clips;", "function greet(name)"] {
+            c.push(Content::Text(t.into()));
+        }
+        c.category = Some(Category::Text);
+        assert_eq!(c.listed(), [3, 4, 5, 6]);
+        c.category = Some(Category::Code);
         assert_eq!(c.listed(), [0, 1, 2]);
     }
 
