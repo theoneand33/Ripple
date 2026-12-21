@@ -506,6 +506,12 @@ mod tests {
         // `image` reads a TIFF's profile only when it is small beside the pixels, as in any real photo.
         DynamicImage::new_rgb8(64, 32).write_with_encoder(encoder).unwrap();
 
+        let photo = dir.join("a.jpg");
+        let half = image_actions(std::slice::from_ref(&photo)).iter().find(|a| a.label.contains("50%")).unwrap();
+        let small = dir.join("small.png");
+        convert(&photo, half, &small).unwrap();
+        assert_eq!(image::image_dimensions(small).unwrap(), (16, 32));
+
         for format in IMAGE {
             let out = dir.join(format!("out.{}", format.ext()));
             convert(&dir.join("a.jpg"), format, &out).unwrap();
@@ -571,6 +577,24 @@ mod tests {
             assert!(frames(&dir.join(name)).unwrap().is_none(), "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn webp_compression_saves_space_and_keeps_the_animation() {
+        let dir = dir("compressed-animation");
+        let gif = dir.join("large.gif");
+        let mut encoder = image::codecs::gif::GifEncoder::new(File::create(&gif).unwrap());
+        for colour in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+            let pixels = RgbaImage::from_pixel(256, 256, image::Rgba(colour));
+            encoder.encode_frame(image::Frame::from_parts(pixels, 0, 0, image::Delay::from_numer_denom_ms(100, 1))).unwrap();
+        }
+        drop(encoder);
+        let webp = image_actions(std::slice::from_ref(&gif)).iter().find(|a| a.ext() == "webp").unwrap();
+        let compressed = dir.join("compressed.webp");
+        convert(&gif, webp, &compressed).unwrap();
+        assert!(compressed.metadata().unwrap().len() < gif.metadata().unwrap().len());
+        assert!(played(&compressed) == played(&gif));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
