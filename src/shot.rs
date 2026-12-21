@@ -32,7 +32,7 @@ fn cut(whole: &RgbImage, screens: &[Screen]) -> Result<Vec<RgbImage>, String> {
     let (right, bottom) = (edge(|s| s.origin.0 + s.extent.0, f64::max), edge(|s| s.origin.1 + s.extent.1, f64::max));
     let (kx, ky) = (f64::from(whole.width()) / (right - left), f64::from(whole.height()) / (bottom - top));
     // Another shape is not the whole desktop: highlights would land in the wrong places.
-    if screens.is_empty() || (kx / ky - 1.0).abs() >= 0.02 { return Err("The desktop's screenshot doesn't match the displays. If you changed them, restart Ripple.".into()) }
+    if screens.is_empty() || (kx / ky - 1.0).abs() >= 0.02 { return Err("The desktop's screenshot doesn't match the displays. Try again, or restart Ripple if you changed them.".into()) }
     Ok(screens.iter().map(|s| {
         let px = |v: f64, k: f64| (v * k).round() as u32;
         image::imageops::crop_imm(whole, px(s.origin.0 - left, kx), px(s.origin.1 - top, ky), px(s.extent.0, kx), px(s.extent.1, ky)).to_image()

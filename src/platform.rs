@@ -11,7 +11,7 @@
 
 use rune::{Display, DisplayTarget, Tx, WindowHandle};
 
-/// One display as the window factory saw it at startup.
+/// One display as the window factory last saw it.
 #[derive(Clone, Debug)]
 pub struct Screen {
     pub name: String,
@@ -213,6 +213,14 @@ fn connect() -> Option<(x11rb::rust_connection::RustConnection, u32)> {
     let (conn, screen) = x11rb::connect(None).ok()?;
     let cm = conn.intern_atom(false, format!("_NET_WM_CM_S{screen}").as_bytes()).ok()?.reply().ok()?.atom;
     Some((conn, cm))
+}
+
+/// Whether a transparent window lets the screen behind it show: everywhere but X11 without a
+/// compositing manager, where it is black. Blocks briefly.
+pub fn see_through() -> bool {
+    #[cfg(target_os = "linux")]
+    if !crate::system::wayland_session() { return connect().is_some_and(|(conn, cm)| composited(&conn, cm).unwrap_or(false)) }
+    true
 }
 
 /// A compositing manager owns this selection (EWMH).

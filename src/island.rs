@@ -716,6 +716,8 @@ impl Island {
         let names: Vec<String> = screens.iter().map(|s| s.name.clone()).collect();
         if let Some(settings) = &self.settings_app { settings.update(move |s, _| s.screens = names) }
         self.screens = screens;
+        // A search's places and marks are on the displays as they were.
+        self.screen_text.find = None;
         self.place_window();
         if let Some(me) = &self.me && me.is_visible() { me.show() }
     }
@@ -3467,7 +3469,7 @@ mod tests {
     fn a_display_that_comes_back_with_a_new_id_gets_the_island() {
         let screen = |id: u64, width: f32| Screen {
             name: "DP-1".into(), target: DisplayTarget::Id(rune::DisplayId::from_raw(id)), size: (width, 1080.0),
-            scale: 1.0, origin: (0.0, 0.0), position: (0, 0), primary: true,
+            scale: 1.0, origin: (0.0, 0.0), extent: (f64::from(width), 1080.0), position: (0, 0), primary: true,
         };
         let mut s = Island::new(Store::memory(Config { display: "DP-1".into(), ..Config::default() }), vec![screen(1, 1920.0)]);
         s.displays_changed(vec![]);

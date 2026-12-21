@@ -58,7 +58,9 @@ impl Drop for Highlights {
 }
 
 impl Highlights {
+    /// None where they would black out the screen: the matches are still listed.
     fn over(host: &Host, screens: impl Iterator<Item = Screen>) -> Highlights {
+        if !crate::platform::see_through() { return Highlights::default() }
         Highlights(screens.map(|screen| {
             let build = move || {
                 let options = OverlayOptions { placement: Some(OverlayPlacement::FullScreen), display: screen.target, input: OverlayInput::None, ..Default::default() };
@@ -387,6 +389,16 @@ mod tests {
         assert_eq!(rt.state.screen_text.find_query.text, "order");
         rt.update(|s, tx| { s.find_close(tx); s.find_start(); });
         assert_eq!(rt.state.screen_text.find_query.text, "");
+    }
+
+    #[test]
+    fn changed_displays_and_a_new_shot_end_the_search() {
+        let mut rt = searching("order");
+        rt.update(|s, _| s.displays_changed(vec![screen("A")]));
+        assert!(rt.state.screen_text.find.is_none());
+        let mut rt = searching("order");
+        rt.update(|s, _| s.screenshot());
+        assert!(rt.state.screen_text.find.is_none());
     }
 
     #[test]

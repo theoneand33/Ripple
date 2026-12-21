@@ -88,6 +88,8 @@ impl Island {
 
     fn take_shot(&mut self, read: bool) {
         if self.screen_text.step != Step::Idle { return }
+        // A search's marks would be in the shot, and its view over the result.
+        self.screen_text.find = None;
         let Some(me) = self.me.clone() else { return };
         self.screen_text.step = Step::Selecting;
         self.screenshots.taking();
