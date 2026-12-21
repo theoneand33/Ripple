@@ -248,6 +248,13 @@ fn island_spec() -> AppSpec<Island> {
             }),
             ("assistant-thinking", |s| { s.mode = Mode::Large; s.tab = Tab::Assistant; s.ai.turns = vec![tabs::Turn { question: "What is Rust?".into(), answer: String::new(), ended: None }] }),
             ("clipboard", |s| { s.mode = Mode::Large; s.tab = Tab::Clipboard; s.clipboard.push(tabs::Content::Text("Hello from Ripple".into())); }),
+            ("clipboard-link", |s| {
+                s.mode = Mode::Large;
+                s.tab = Tab::Clipboard;
+                for t in ["https://example.org/search?q=ripple", "https://example.org/watch?v=42&utm_source=news#details"] {
+                    s.clipboard.push(tabs::Content::Text(t.into()));
+                }
+            }),
             ("clipboard-tools", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Clipboard;
