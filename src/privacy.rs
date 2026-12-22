@@ -142,6 +142,7 @@ mod tests {
             ("shelf-menu", &["Report final"]),
             ("calculator", &["1299"]),
             ("screen-text-read", &["PR review queue"]),
+            ("find-matches", &["Invoice 2041"]),
             ("translate-done", &["Der Zug"]),
             ("teleprompter", &["Good morning, and thanks"]),
             ("weather-cities", &["San Francisco"]),
