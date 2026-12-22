@@ -76,18 +76,24 @@ impl Build {
     pub fn ended(&self) -> bool { !matches!(self.state, State::Running(_)) }
 
     /// Beside the time: short, the part that changes first, so a long name is what gets cut.
-    pub fn label(&self) -> String {
+    /// `named` is false while presenting, when which build it is stays hidden.
+    pub fn label(&self, named: bool) -> String {
+        let name: &str = if named { &self.name } else { "Build" };
         let label = match self.state {
-            State::Failed => format!("Failed · {}", self.name),
-            State::Passed => format!("Passed · {}", self.name),
-            State::Running(Some(p)) => format!("{p}% · {}", self.name),
-            State::Running(None) => self.name.clone(),
+            State::Failed => format!("Failed · {name}"),
+            State::Passed => format!("Passed · {name}"),
+            State::Running(Some(p)) => format!("{p}% · {name}"),
+            State::Running(None) => name.into(),
         };
         crate::tabs::clip(&label, 15)
     }
 
-    pub fn spoken(&self) -> String {
+    pub fn spoken(&self, named: bool) -> String {
         match self.state {
+            State::Failed if !named => "Build failed".into(),
+            State::Passed if !named => "Build passed".into(),
+            State::Running(Some(p)) if !named => format!("Building, {p}%"),
+            State::Running(None) if !named => "Building".into(),
             State::Failed => format!("Build failed: {}", self.name),
             State::Passed => format!("Build passed: {}", self.name),
             State::Running(Some(p)) => format!("Building {}, {p}%", self.name),
@@ -164,7 +170,7 @@ impl Entry {
         match report {
             // Under `run` a build is started already, and its exit code ends it.
             Report::Start(new) => {
-                let unnamed = if held { &build.name } else { name };
+                let unnamed: &str = if held { &build.name } else { name };
                 self.write(&Build { held, ..Build::new(0, new.as_deref().unwrap_or(unnamed), State::Running(None)) })
             }
             Report::Progress(p) => self.write(&Build { state: State::Running(Some(p)), ..build }),
@@ -476,9 +482,10 @@ mod tests {
     #[test]
     fn labels_put_the_state_before_a_long_name() {
         let b = |state| Build::new(1, "my-long-project", state);
-        assert_eq!(b(State::Running(Some(42))).label(), "42% · my-long-…");
-        assert_eq!(b(State::Failed).label(), "Failed · my-lo…");
-        assert_eq!(b(State::Running(None)).label(), "my-long-project");
-        assert_eq!(b(State::Passed).spoken(), "Build passed: my-long-project");
+        assert_eq!(b(State::Running(Some(42))).label(true), "42% · my-long-…");
+        assert_eq!(b(State::Failed).label(true), "Failed · my-lo…");
+        assert_eq!(b(State::Running(None)).label(true), "my-long-project");
+        assert_eq!(b(State::Passed).spoken(true), "Build passed: my-long-project");
+        assert_eq!((b(State::Failed).label(false), b(State::Running(Some(42))).spoken(false)), ("Failed · Build".into(), "Building, 42%".into()));
     }
 }

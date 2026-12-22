@@ -165,6 +165,7 @@ mod tests {
             ("vpn", &["Sweden"]),
             ("vpn-live", &["185.65.135.1", "Sweden"]),
             ("timer-label-live", &["pasta"]),
+            ("build-long-name", &["a-monorepo"]),
             ("meeting-discord-takeover", &["Ada"]),
         ];
         let mut wrong = Vec::new();

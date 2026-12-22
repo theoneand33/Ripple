@@ -1095,6 +1095,7 @@ fn island_spec() -> AppSpec<Island> {
             ("privacy-notification-reply-alert", |s| presenting(s, "notification-reply-alert")),
             ("privacy-notification-actions-alert", |s| presenting(s, "notification-actions-alert")),
             ("privacy-screenshot-alert", |s| presenting(s, "screenshot-alert")),
+            ("privacy-build", |s| presenting(s, "build")),
             ("privacy-bluetooth-low", |s| presenting(s, "bluetooth-low")),
             ("privacy-vpn", |s| presenting(s, "vpn")),
             ("privacy-vpn-live", |s| presenting(s, "vpn-live")),

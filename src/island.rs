@@ -867,7 +867,7 @@ impl Island {
             State::Passed => (&icons::CHECK, accent::green(), Some(1.0)),
             State::Failed => (&icons::X, accent::red(), Some(1.0)),
         };
-        Some(tabs::Live { key: "build", glyph, tint, label: b.label(), spoken: b.spoken(), progress })
+        Some(tabs::Live { key: "build", glyph, tint, label: b.label(!self.cfg.presenting), spoken: b.spoken(!self.cfg.presenting), progress })
     }
 
     pub fn alert(&self) -> Option<Alert> {
