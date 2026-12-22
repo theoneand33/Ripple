@@ -42,25 +42,30 @@ struct Account {
 }
 
 /// Every account signed in on this machine: each CLI's own sign-in, the Claude Code and Codex
-/// config folders in `extra_dirs`, and CLIProxyAPI's auth files in `cliproxy_dir`. `may_renew` allows
-/// renewing expired sign-ins.
-pub fn all(extra_dirs: &[String], cliproxy_dir: &str, may_renew: bool) -> Vec<Usage> {
+/// config folders in `extra_dirs`, and CLIProxyAPI's auth files in `cliproxy_dir`. In the `background`,
+/// no sign-in is renewed and nothing asks the user for permission.
+pub fn all(extra_dirs: &[String], cliproxy_dir: &str, background: bool) -> Vec<Usage> {
     let Some(home) = rune::dirs::home() else { return Vec::new() };
-    let accounts = accounts(&home, &|k| std::env::var_os(k), extra_dirs, cliproxy_dir);
-    // Two files with one account: one may hold an older, already-used refresh token, and spending it can revoke the sign-in.
-    let renew: Vec<bool> = accounts.iter().map(|a| may_renew && a.renews.as_ref().is_some_and(|id| accounts.iter().filter(|b| b.renews.as_ref() == Some(id)).count() == 1)).collect();
+    let accounts = accounts(&home, &|k| std::env::var_os(k), extra_dirs, cliproxy_dir, background);
+    let renew = renewable(&accounts, background);
     let handles: Vec<_> = accounts.into_iter().zip(renew)
         .map(|(a, renew)| (a.name, std::thread::spawn(move || (a.fetch)(renew)))).collect();
     handles.into_iter().map(|(name, h)| Usage { name, windows: h.join().unwrap_or_else(|_| Err("Couldn't read its limits".into())) }).collect()
 }
 
+/// Which accounts may renew an expired sign-in: none in the `background`, as the CLIs may be renewing theirs.
+fn renewable(accounts: &[Account], background: bool) -> Vec<bool> {
+    // Two files with one account: one may hold an older, already-used refresh token, and spending it can revoke the sign-in.
+    accounts.iter().map(|a| !background && a.renews.as_ref().is_some_and(|id| accounts.iter().filter(|b| b.renews.as_ref() == Some(id)).count() == 1)).collect()
+}
+
 /// `var` reads the environment, where each CLI's own folder may be set.
-fn accounts(home: &Path, var: &dyn Fn(&str) -> Option<std::ffi::OsString>, extra_dirs: &[String], cliproxy_dir: &str) -> Vec<Account> {
+fn accounts(home: &Path, var: &dyn Fn(&str) -> Option<std::ffi::OsString>, extra_dirs: &[String], cliproxy_dir: &str, background: bool) -> Vec<Account> {
     let mut out = Vec::new();
     let extra: Vec<PathBuf> = extra_dirs.iter().map(|d| d.trim()).filter(|d| !d.is_empty()).map(|d| crate::paths::expand_home(home, d)).collect();
     let claude_dirs = std::iter::once(dir(var, "CLAUDE_CONFIG_DIR", home.join(".claude"))).chain(extra.iter().cloned());
     for (i, d) in claude_dirs.enumerate() {
-        let Some(creds) = read_json(d.join(".credentials.json")).or_else(|| if i == 0 { claude_keychain() } else { None }) else { continue };
+        let Some(creds) = read_json(d.join(".credentials.json")).or_else(|| if i == 0 { claude_keychain(background) } else { None }) else { continue };
         let Some(token) = creds["claudeAiOauth"]["accessToken"].as_str() else { continue };
         // Claude Code keeps the account beside its folder by default, and inside it otherwise.
         let profile = if d == home.join(".claude") { home.join(".claude.json") } else { d.join(".claude.json") };
@@ -271,12 +276,18 @@ fn claude(name: String, token: &str, saved: Option<Saved>) -> Account {
 }
 
 /// macOS keeps Claude Code's sign-in in the login Keychain instead of a file.
-fn claude_keychain() -> Option<Value> {
+/// Reading it may show a permission prompt, so the `background` reuses what the last read found.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn claude_keychain(background: bool) -> Option<Value> {
     // Not `system::output`: its timeout would cut off the Keychain's permission prompt.
     #[cfg(target_os = "macos")]
     {
+        static LAST: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+        if background { return LAST.lock().unwrap_or_else(|e| e.into_inner()).clone() }
         let out = std::process::Command::new("security").args(["find-generic-password", "-s", "Claude Code-credentials", "-w"]).output().ok()?;
-        return serde_json::from_slice(&out.stdout).ok();
+        let found: Option<Value> = serde_json::from_slice(&out.stdout).ok();
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = found.clone();
+        return found;
     }
     #[allow(unreachable_code)]
     None
@@ -481,12 +492,14 @@ mod tests {
         put("proxy/codex-d.json", json!({"type": "codex", "email": "d@x.com", "access_token": "x2"}));
         put("proxy/gemini.json", json!({"type": "gemini", "access_token": "g"}));
         put(".config/github-copilot/apps.json", json!({"github.com:1": {"user": "octo", "oauth_token": "gh1"}, "github.com:2": {"user": "cat", "oauth_token": "gh2"}}));
-        let found = accounts(&home, &|_| None, &["~/work".into(), " ".into()], &home.join("proxy").to_string_lossy());
+        let found = accounts(&home, &|_| None, &["~/work".into(), " ".into()], &home.join("proxy").to_string_lossy(), false);
         let _ = std::fs::remove_dir_all(&home);
         // Only a CLI's own file with a known account renews: not CLIProxyAPI or Copilot.
         let ids: Vec<Option<&str>> = found.iter().map(|a| a.renews.as_deref()).collect();
         // ~/.claude's token is also in CLIProxyAPI's folder, so it doesn't renew either.
         assert_eq!(ids, [None, Some("claude:u2"), Some("codex:acc"), None, None, None]);
+        assert_eq!(renewable(&found, false), [false, true, true, false, false, false]);
+        assert_eq!(renewable(&found, true), [false; 6], "the background spends no refresh token");
         let names: Vec<String> = found.into_iter().map(|a| a.name).collect();
         assert_eq!(names, ["Claude Code · a@x.com", "Claude Code", "Codex · b@x.com", "Codex · d@x.com", "GitHub Copilot · octo", "GitHub Copilot · cat"]);
     }

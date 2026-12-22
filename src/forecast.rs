@@ -73,7 +73,7 @@ impl Track {
         let used = f64::from(used);
         let pace = ((used - self.used_at(now - behind)) / behind as f64).max(0.0);
         let at_reset = used + pace * ahead as f64;
-        if at_reset < 100.0 { Forecast::Lasts { left: (100.0 - at_reset) as f32 } }
+        if at_reset <= 100.0 { Forecast::Lasts { left: (100.0 - at_reset) as f32 } }
         else { Forecast::RunsOut { at: now + ((100.0 - used) / pace) as i64 } }
     }
 }
@@ -156,7 +156,7 @@ mod tests {
     #[test]
     fn one_reading_forecasts_from_the_windows_start() {
         // 40% in 2 hours is 20% an hour: 3 more hours take the 60% left exactly.
-        assert_eq!(fresh(5, &[(2.0, 40.0)]), Forecast::RunsOut { at: 5 * HOUR });
+        assert_eq!(fresh(5, &[(2.0, 40.0)]), Forecast::Lasts { left: 0.0 });
         assert_eq!(fresh(5, &[(2.0, 80.0)]), Forecast::RunsOut { at: 5 * HOUR / 2 });
         assert_eq!(fresh(5, &[(2.0, 20.0)]), Forecast::Lasts { left: 50.0 });
         assert_eq!(fresh(5, &[(2.0, 0.0)]), Forecast::Lasts { left: 100.0 });
