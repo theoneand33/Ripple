@@ -256,8 +256,8 @@ fn run(entry: Option<&Entry>, name: &str, id: &str, command: &[String]) -> std::
     });
     let passed = result.as_ref().is_ok_and(ExitStatus::success);
     let _lock = entry.and_then(Entry::lock);
-    // The name a script inside gave it stays.
-    let build = entry.and_then(Entry::running).unwrap_or(build);
+    // The name a script inside gave it stays, however old the file: the computer may have slept.
+    let build = entry.and_then(Entry::build).unwrap_or(build);
     show(&Build { state: if passed { State::Passed } else { State::Failed }, ..build });
     result
 }
@@ -505,6 +505,23 @@ mod tests {
             wait();
             assert_eq!(shown(&dir), [("App".into(), State::Running(None))]);
         });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_given_inside_run_outlives_a_missed_beat() {
+        let dir = temp("slept");
+        let entry = Entry::new(&dir, "a");
+        // Over before the first beat, so the file is still old when the result is written.
+        let command = if cfg!(windows) { ["cmd", "/c", "ping -n 2 127.0.0.1 >nul"] } else { ["sh", "-c", "sleep 1"] }.map(String::from);
+        std::thread::scope(|scope| {
+            let build = scope.spawn(|| run(Some(&entry), "folder", "a", &command).unwrap());
+            while shown(&dir).is_empty() { std::thread::sleep(Duration::from_millis(20)) }
+            entry.report(Report::Start(Some("App".into())), "folder").unwrap();
+            backdate(&entry, GONE * 2);
+            build.join().unwrap();
+        });
+        assert_eq!(shown(&dir), [("App".into(), State::Passed)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
