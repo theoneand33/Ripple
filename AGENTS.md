@@ -59,6 +59,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/date.rs` | Calendar date maths and the wall clock |
 | `src/agents.rs` | `ripple hook <agent>`: records agent sessions and waits for the Island's answer to a permission or question. Called from `integrations/opencode/ripple.ts` |
 | `src/mirror.rs` | Notification mirroring: other apps' notifications (Linux, a D-Bus monitor) and the verification code in an alert's text |
+| `src/builds.rs` | `ripple build`: the hook build scripts and tools call, the files it keeps each build in, and which of them the Island shows |
 | `src/reminders.rs` | Reminders held until the Island may show them, then shown as one alert |
 | `src/notify.rs` | `ripple notify "text"`: queues a script's alert as a file the Island picks up |
 | `src/sound.rs` | The chime when a Pomodoro phase or the timer ends, and each OS's way to play it |

@@ -21,7 +21,7 @@ https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 - Notch Mode on macOS moves the Island into the MacBook notch. Mini notch keeps that look on displays without one.
 - Standby mode (on by default) rests the Island in Quick Mode instead of hiding it, or in Large Mode if you prefer.
 - While an app is full screen, the Island can switch to standby, hide when inactive, turn standby off, or stay as it is (the default). Native Wayland windows don't report full screen.
-- Presentation privacy hides private content while you present or share your screen, until you turn it off; it stays on through a restart. Turn it on with the eye button on the Overview, from the tray menu, in Settings → Features, or with a shortcut you record in Settings → General. It hides the Clipboard, Stocks, Notes, Tasks, Calendar, AI Assistant, Translate, T3 Code, Coding Agents, AI Limits, Shelf, Stremflix, Calculator, Habits, Screen Time, Screen Text, Teleprompter, Plugins and Weather tabs and their Overview tiles; the text, codes and buttons' names of alerts; track titles and covers; file results in Search; Discord names; timer labels; VPN addresses; and the accounts, places and folders in Settings. The names of your quick apps, workflows, World Clocks cities and audio devices still show. A crossed-out eye on the Island tells you it is on.
+- Presentation privacy hides private content while you present or share your screen, until you turn it off; it stays on through a restart. Turn it on with the eye button on the Overview, from the tray menu, in Settings → Features, or with a shortcut you record in Settings → General. It hides the Clipboard, Stocks, Notes, Tasks, Calendar, AI Assistant, Translate, T3 Code, Coding Agents, AI Limits, Shelf, Stremflix, Calculator, Habits, Screen Time, Screen Text, Teleprompter, Plugins and Weather tabs and their Overview tiles; the text, codes and buttons' names of alerts; track titles and covers; file results in Search; Discord names; timer labels; build names; VPN addresses; and the accounts, places and folders in Settings. The names of your quick apps, workflows, World Clocks cities and audio devices still show. A crossed-out eye on the Island tells you it is on.
 - Hide for apps (Settings → Features) hides the Island while a chosen app has focus, even with music playing. Alerts, a hover and the shortcut still bring it out. On Wayland this needs GNOME with the [Window Calls](https://github.com/ickyicky/window-calls) extension.
 - Keep maximized windows below the Island (Settings → Appearance, off by default) reserves the top of the display on Windows, X11, GNOME, KDE Plasma and other layer-shell compositors. It needs the Island at the top, and on X11 no display above its own. The space stays reserved while the Island hides itself, and is freed when you hide Ripple from the tray, quit, or turn the setting off. On layer-shell compositors a top panel moves below the Island too. If Ripple crashes on Windows, the space stays reserved until Explorer notices. macOS can't do this.
 - The open Island closes once the pointer leaves it and a safe zone around it (16pt by default), or on a click in that zone. You can instead keep Large Mode open until you click the Island or press the shortcut.
@@ -53,6 +53,7 @@ https://github.com/user-attachments/assets/44171a15-ad2e-4f5f-989c-26578ba98882
 - Coding Agents lists your running Claude Code, Codex, OpenCode and other agent sessions and whether each is working, idle or waiting on you. Allow or deny permission requests and answer questions on the Island; a new request opens this tab. See [Connecting coding agents](#connecting-coding-agents).
 - Pomodoro runs focus rounds and breaks (25 and 5 minutes by default), with an optional long break after every fourth round, plus a timer and stopwatch. Label the timer ("pasta") to see the label on the compact Island. While one runs, the compact Island shows its time beside a ring, and a finished timer stays there until you open the tab. A short sound plays when a phase or the timer ends, unless you turn it off or quiet hours are on.
 - Downloads show as a live activity whose ring fills as they progress. On Linux the percent comes from the app's launcher progress (Firefox, Chrome and KDE apps under Plasma, GNOME and others), on macOS from what browsers report to Finder. On Windows, and for Linux apps that report nothing, partial files in Downloads show without a percent.
+- Builds show as live activities with their progress, then a green tick or a red cross. Wrap any build command in `ripple build run`, or report from a script. See [Showing builds](#showing-builds).
 - Match found: when a multiplayer game pops a match while you're tabbed out, the Island shows it in green with a Show button. It covers Counter-Strike 2, Dota 2, Deadlock, Valorant, Overwatch 2, Marvel Rivals, Apex Legends, Rocket League, Fortnite, Call of Duty and about 20 more on Windows and Linux (X11, or XWayland under GNOME and Plasma: Proton games and Steam's native builds). League of Legends shows its ready check on Windows and macOS with an Accept button. It shows even in quiet hours.
 - FPS counter (off by default; Settings → Features) shows the focused game's frame rate and, after 100 frame intervals, its 1% low over the last 10 seconds. It recognises Match found games, Proton's `steam_app_` windows and full screen apps (including non-games). Quiet hours, Hide for apps and full screen rules apply. Ripple doesn't hook or inject into games.
   - Windows counts ETW presents for Direct3D 9–12 and, where drivers report kernel presents, Vulkan and OpenGL. Use an account in **Performance Log Users** (sign in again after joining) or run as administrator. If Windows denies access, Settings explains why.
@@ -116,7 +117,7 @@ Windows Setup installs an unpackaged app. Even with MSIX/Store packaging, the [W
 
 Alerts that hold a verification code get a Copy button. Scripts can raise their own alert: `ripple notify "Build passed"`.
 
-Quiet hours hold back alerts that can wait, between set times or while an app is full screen. Water, break, rain, task, event, coding agent and update alerts show once they end, as do plugin, `ripple notify` and mirrored alerts under five minutes old. Downloads don't show. Low battery always shows.
+Quiet hours hold back alerts that can wait, between set times or while an app is full screen. Water, break, rain, task, event, coding agent and update alerts show once they end, as do plugin, `ripple notify` and mirrored alerts under five minutes old. Downloads and builds don't show. Low battery always shows.
 
 Ripple checks GitHub once a day for a new release; turn this off in Settings → General.
 
@@ -184,6 +185,36 @@ Claude Code's questions (AskUserQuestion) arrive through `PermissionRequest` and
 OpenCode: copy [`integrations/opencode/ripple.ts`](integrations/opencode/ripple.ts) to `~/.config/opencode/plugins/`. It reports sessions and permission requests; answer OpenCode's questions in OpenCode.
 
 Any other agent: run `ripple hook <name>` from its hooks with Claude Code's JSON fields (`session_id`, `cwd`, `hook_event_name`, `prompt`, `tool_name`, `tool_input`, `last_assistant_message`). For `PermissionRequest`, it prints `{"hookSpecificOutput": {"decision": {"behavior": "allow"}}}` or `"deny"`, or nothing when it has no answer.
+
+### Showing builds
+
+`ripple build` is a hook for any build script or tool. The simplest way wraps the command:
+
+```bash
+ripple build run -- cargo build --release
+ripple build run --name Website -- npm run build
+```
+
+The Island shows the build until the command exits, then whether it passed (for 5 seconds) or failed (30 seconds, or until a build with the same name starts). `ripple build run` exits with the command's exit code, so it fits in a Makefile, npm script or CI step. The name is the folder's by default, so give different commands in one folder a `--name` each. If `ripple` itself is killed, the Island drops the build within about 10 seconds, though the command may keep running.
+
+From a script, report each step yourself:
+
+```bash
+ripple build start "My app"   # the name is optional: the folder's by default
+ripple build progress 40      # percent, 0 to 100
+ripple build pass             # or: fail, or cancel to show no result
+```
+
+- A script run by `ripple build run` can call `ripple build progress` to add a percent. The exit code still decides the result.
+- These commands act on the build of the folder they run in. Pass `--id ID`, or set `RIPPLE_BUILD_ID`, when a script changes folder or runs several builds at once.
+- They exit 0 even when Ripple isn't running or can't show the build, so they never break it. Only a wrong command line fails, with 2.
+- Begin each build with `start`. A `progress` sent while the last result still shows counts as late and is ignored.
+- A script's build that reports nothing for an hour is dropped.
+- A command is run directly, not by a shell. For pipes or shell built-ins, wrap a shell: `ripple build run -- sh -c "…"`, or `cmd /c "…"` on Windows.
+- On Windows, a terminal doesn't wait for `ripple.exe`, since it is a GUI app. Batch files wait. In PowerShell, pipe it: `ripple build run -- npm run build | Out-Host`, then read `$LASTEXITCODE`.
+- If `ripple` isn't on your PATH, use its full path: `/Applications/Ripple.app/Contents/MacOS/Ripple` on macOS, or the `.AppImage` on Linux.
+
+Each build is a file in a `builds` folder next to `prefs.json`. Nothing is sent over the network.
 
 ## How to use
 

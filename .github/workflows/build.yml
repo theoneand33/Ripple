@@ -181,6 +181,24 @@ jobs:
           # The release exe is a GUI app: piped CLI output must still come through.
           $plugin = target/${{ matrix.target }}/release/ripple.exe --test-plugin plugins/example.lua --tick | Out-String
           if ($LASTEXITCODE -ne 0 -or -not $plugin.Trim()) { throw "ripple.exe --test-plugin printed nothing or failed ($LASTEXITCODE)" }
+          # The build hook: the command's output and exit code come through, and a .cmd is found by its bare name.
+          $build = target/${{ matrix.target }}/release/ripple.exe build run -- cmd /c "echo built&exit 3" | Out-String
+          if ($LASTEXITCODE -ne 3 -or $build -notmatch 'built') { throw "ripple.exe build run gave '$build' ($LASTEXITCODE)" }
+          $npm = target/${{ matrix.target }}/release/ripple.exe build run -- npm --version | Out-String
+          if ($LASTEXITCODE -ne 0 -or -not $npm.Trim()) { throw "ripple.exe build run could not run npm ($LASTEXITCODE)" }
+          # In a console, as README.md says to run it in PowerShell: only stdout is piped, and errors must still show.
+          $exe = Resolve-Path target/${{ matrix.target }}/release/ripple.exe
+          $seen = "$env:RUNNER_TEMP/console.txt"
+          Set-Content "$env:RUNNER_TEMP/console.ps1" @"
+          & '$exe' build run -- cmd /c "echo to-stdout&echo to-stderr>&2&exit 3" | Out-Host
+          `$code = `$LASTEXITCODE
+          `$ui = `$Host.UI.RawUI
+          `$screen = `$ui.GetBufferContents([System.Management.Automation.Host.Rectangle]::new(0, 0, `$ui.BufferSize.Width - 1, 20))
+          Set-Content '$seen' "`$code `$(-join (`$screen | ForEach-Object Character))"
+          "@
+          Start-Process pwsh -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-File', "$env:RUNNER_TEMP/console.ps1"
+          $console = (Get-Content $seen -Raw) -replace '\s+', ' '
+          if ($console -notmatch '^3 .*to-stdout' -or $console -notmatch 'to-stderr') { throw "ripple.exe build run in a console showed '$console'" }
           $p = Start-Process target/${{ matrix.target }}/release/ripple.exe -PassThru -RedirectStandardError out/smoke-Windows.log
           Start-Sleep 15
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing

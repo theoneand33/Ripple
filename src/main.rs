@@ -8,6 +8,7 @@ mod audio;
 mod ai;
 mod bluetooth;
 mod brightness;
+mod builds;
 mod calc;
 mod calls;
 mod command;
@@ -639,6 +640,15 @@ fn island_spec() -> AppSpec<Island> {
             }),
             ("download", |s| { s.set_download(Some(downloads::Progress { fraction: Some(0.42), count: 1, done: false }), &mut rune::Tx::default()); }),
             ("download-done", |s| { let mut tx = rune::Tx::default(); s.set_download(Some(downloads::Progress { fraction: Some(0.9), count: 1, done: false }), &mut tx); s.set_download(Some(downloads::Progress { fraction: Some(1.0), count: 1, done: true }), &mut tx); }),
+            ("build", |s| { s.set_builds(vec![builds::Build::new(1, "Ripple", builds::State::Running(Some(42)))]); }),
+            ("build-no-percent", |s| { s.set_builds(vec![builds::Build::new(1, "Ripple", builds::State::Running(None))]); }),
+            ("build-passed", |s| { s.set_builds(vec![builds::Build::new(1, "Ripple", builds::State::Passed)]); }),
+            ("build-failed", |s| { s.set_builds(vec![builds::Build::new(1, "Ripple", builds::State::Failed)]); }),
+            ("build-long-name", |s| { s.set_builds(vec![builds::Build::new(1, "a-monorepo-package-with-a-long-name", builds::State::Failed)]); }),
+            ("build-bubbles", |s| {
+                s.set_track(Some(system::Track { name: "Song".into(), artist: "Artist".into(), playing: true, ..Default::default() }), &mut rune::Tx::default());
+                s.set_builds([builds::State::Failed, builds::State::Passed, builds::State::Running(Some(42))].into_iter().zip(1..).map(|(state, key)| builds::Build::new(key, "Ripple", state)).collect());
+            }),
             ("calculator", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Calculator;
@@ -1085,6 +1095,7 @@ fn island_spec() -> AppSpec<Island> {
             ("privacy-notification-reply-alert", |s| presenting(s, "notification-reply-alert")),
             ("privacy-notification-actions-alert", |s| presenting(s, "notification-actions-alert")),
             ("privacy-screenshot-alert", |s| presenting(s, "screenshot-alert")),
+            ("privacy-build", |s| presenting(s, "build")),
             ("privacy-bluetooth-low", |s| presenting(s, "bluetooth-low")),
             ("privacy-vpn", |s| presenting(s, "vpn")),
             ("privacy-vpn-live", |s| presenting(s, "vpn-live")),
@@ -1341,6 +1352,11 @@ fn main() {
         #[cfg(windows)]
         attach_console();
         std::process::exit(notify::cli(&args[1..]))
+    }
+    if args.first().is_some_and(|a| a == "build") {
+        #[cfg(windows)]
+        attach_console();
+        std::process::exit(builds::cli(&args[1..]))
     }
     // No console: the agent reads the hook's answer from the stdout it piped.
     if args.first().is_some_and(|a| a == "hook") { std::process::exit(agents::cli(&args[1..])) }
