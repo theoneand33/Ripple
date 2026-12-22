@@ -117,7 +117,9 @@ impl History {
             Some((starts, resets)) => {
                 let fresh = || Track { resets, points: vec![(starts, 0.0)] };
                 let track = self.tracks.entry(key).or_insert_with(fresh);
-                if (track.resets - resets).abs() > WANDER { *track = fresh() }
+                // Frequent refreshes can keep an unstarted window's moving reset within WANDER.
+                if starts >= now || (track.resets - resets).abs() > WANDER { *track = fresh() }
+                track.resets = resets;
                 track.add(now, w.used);
                 track.forecast(resets - starts)
             }
@@ -193,19 +195,30 @@ mod tests {
     fn a_reset_or_a_fall_starts_over() {
         let mut h = History::default();
         after(&mut h, 5, &[(4.0, 90.0)]);
-        // The next window: only its own readings count, though the server's clock wanders.
-        let next = |s: i64| (5 * HOUR + s, 10 * HOUR + s);
-        assert_eq!(read(&mut h, "Claude Code", next(0), 3.0, 5 * HOUR + 600), Forecast::NotEnoughData);
-        assert_eq!(read(&mut h, "Claude Code", next(1), 10.0, 7 * HOUR), Forecast::Lasts { left: 75.0 });
+        // The next window: only its own readings count.
+        let next = (5 * HOUR, 10 * HOUR);
+        assert_eq!(read(&mut h, "Claude Code", next, 3.0, 5 * HOUR + 600), Forecast::NotEnoughData);
+        assert_eq!(read(&mut h, "Claude Code", next, 10.0, 7 * HOUR), Forecast::Lasts { left: 75.0 });
         // Use given back early: the window's start no longer says when it was at 0%.
-        assert_eq!(read(&mut h, "Claude Code", next(0), 2.0, 7 * HOUR + 60), Forecast::NotEnoughData);
-        assert_eq!(read(&mut h, "Claude Code", next(0), 52.0, 8 * HOUR + 60), Forecast::RunsOut { at: 8 * HOUR + 60 + 3456 });
+        assert_eq!(read(&mut h, "Claude Code", next, 2.0, 7 * HOUR + 60), Forecast::NotEnoughData);
+        assert_eq!(read(&mut h, "Claude Code", next, 52.0, 8 * HOUR + 60), Forecast::RunsOut { at: 8 * HOUR + 60 + 3456 });
+    }
+
+    #[test]
+    fn small_reset_shifts_keep_the_pace_and_use_the_latest_reset() {
+        let mut h = History::default();
+        read(&mut h, "Codex", (0, 5 * HOUR), 40.0, 2 * HOUR);
+        read(&mut h, "Codex", (90, 5 * HOUR + 90), 40.0, 3 * HOUR - 180);
+        // The last 63 minutes took 20%. Another 63 minutes remain.
+        assert_eq!(read(&mut h, "Codex", (180, 5 * HOUR + 180), 60.0, 4 * HOUR), Forecast::Lasts { left: 20.0 });
     }
 
     #[test]
     fn a_window_that_has_not_started_gathers_no_readings() {
         let mut h = History::default();
-        for i in 0..20 { assert_eq!(read(&mut h, "Codex", (i * 900, i * 900 + 5 * HOUR), 0.0, i * 900), Forecast::NotEnoughData) }
+        for now in (0..=HOUR).step_by(60) {
+            assert_eq!(read(&mut h, "Codex", (now, now + 5 * HOUR), 0.0, now), Forecast::NotEnoughData);
+        }
     }
 
     #[test]
