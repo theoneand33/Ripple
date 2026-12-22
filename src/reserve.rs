@@ -242,7 +242,7 @@ mod tests {
     use super::*;
 
     fn screen(position: (i32, i32), size: (f32, f32), scale: f32) -> Screen {
-        Screen { name: String::new(), target: rune::DisplayTarget::Primary, size, scale, origin: (0.0, 0.0), position, primary: false }
+        Screen { name: String::new(), target: rune::DisplayTarget::Primary, size, scale, origin: (0.0, 0.0), extent: (0.0, 0.0), position, primary: false }
     }
 
     #[test]

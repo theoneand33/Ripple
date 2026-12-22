@@ -1,14 +1,123 @@
-//! Screen capture: a part of the screen the user selects, as PNG bytes. Blocks until they finish
-//! or cancel; call it off the UI thread.
+//! Screen capture: a part of the screen the user selects, as PNG bytes, or every display whole.
+//! Blocks until they finish or cancel, or allow it; call it off the UI thread.
+
+use image::RgbImage;
 
 use crate::pick::LIMIT;
+use crate::platform::Screen;
+
+/// A picture of each of `screens`, in their order, with nothing for the user to select. The first
+/// time, Wayland desktops and macOS ask the user to allow it.
+pub fn displays(screens: &[Screen]) -> Result<Vec<RgbImage>, String> {
+    #[cfg(target_os = "linux")]
+    {
+        // XWayland's root window is black, so a Wayland session always asks the portal.
+        if !crate::system::wayland_session() { return x11_displays(screens).map_err(|e| format!("Could not capture the screen: {e}")) }
+        let png = portal(false).map_err(|e| format!("The desktop has no screenshot portal: {e}"))?
+            .ok_or("The desktop didn't allow a screenshot. Allow Ripple to take screenshots in its privacy or app permission settings, then try again.")?;
+        let whole = image::load_from_memory(&png).map_err(|e| format!("Could not read the screenshot: {e}"))?;
+        cut(&whole.into_rgb8(), screens)
+    }
+    #[cfg(target_os = "macos")]
+    { mac_displays(screens) }
+    #[cfg(windows)]
+    { screens.iter().map(windows_display).collect() }
+}
+
+/// Each display's part of `whole`, one picture of the desktop they share at any one scale.
+#[cfg(any(target_os = "linux", test))]
+fn cut(whole: &RgbImage, screens: &[Screen]) -> Result<Vec<RgbImage>, String> {
+    let edge = |f: fn(&Screen) -> f64, pick: fn(f64, f64) -> f64| screens.iter().map(f).reduce(pick).unwrap_or(0.0);
+    let (left, top) = (edge(|s| s.origin.0, f64::min), edge(|s| s.origin.1, f64::min));
+    let (right, bottom) = (edge(|s| s.origin.0 + s.extent.0, f64::max), edge(|s| s.origin.1 + s.extent.1, f64::max));
+    let (kx, ky) = (f64::from(whole.width()) / (right - left), f64::from(whole.height()) / (bottom - top));
+    // Another shape is not the whole desktop: highlights would land in the wrong places.
+    if screens.is_empty() || (kx / ky - 1.0).abs() >= 0.02 { return Err("The desktop's screenshot doesn't match the displays. Try again, or restart Ripple if you changed them.".into()) }
+    Ok(screens.iter().map(|s| {
+        let px = |v: f64, k: f64| (v * k).round() as u32;
+        image::imageops::crop_imm(whole, px(s.origin.0 - left, kx), px(s.origin.1 - top, ky), px(s.extent.0, kx), px(s.extent.1, ky)).to_image()
+    }).collect())
+}
+
+#[cfg(target_os = "linux")]
+fn x11_displays(screens: &[Screen]) -> Result<Vec<RgbImage>, Box<dyn std::error::Error>> {
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = x11rb::connection::Connection::setup(&conn).roots[screen].root;
+    screens.iter().map(|s| x11_image(&conn, root, (s.origin.0 as i16, s.origin.1 as i16), (s.extent.0 as u16, s.extent.1 as u16))).collect()
+}
+
+/// Part of the root window: what is on screen there.
+#[cfg(target_os = "linux")]
+fn x11_image(conn: &x11rb::rust_connection::RustConnection, root: u32, (x, y): (i16, i16), (w, h): (u16, u16)) -> Result<RgbImage, Box<dyn std::error::Error>> {
+    use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat};
+    let image = conn.get_image(ImageFormat::Z_PIXMAP, root, x, y, w, h, !0)?.reply()?;
+    // shortcut: reads 24/32-bit TrueColor pixels (B, G, R, X), as current X servers use; decode visuals for 16-bit or big-endian servers.
+    if image.data.len() != usize::from(w) * usize::from(h) * 4 { return Err(format!("screen capture needs a 24-bit display, not {}-bit", image.depth).into()) }
+    bgrx(u32::from(w), u32::from(h), &image.data).ok_or_else(|| "the X server sent a short image".into())
+}
+
+/// Rows of B, G, R, X pixels, top row first.
+#[cfg(any(target_os = "linux", windows))]
+fn bgrx(w: u32, h: u32, data: &[u8]) -> Option<RgbImage> { RgbImage::from_raw(w, h, data.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect()) }
+
+/// macOS's `screencapture`, once per display. Without the permission it would show only the
+/// wallpaper, so that is asked for first.
+#[cfg(target_os = "macos")]
+fn mac_displays(screens: &[Screen]) -> Result<Vec<RgbImage>, String> {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+    // SAFETY: neither takes arguments. The request shows macOS's own prompt, once per app.
+    if !unsafe { CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() } {
+        return Err("Allow Ripple in System Settings, Privacy & Security, Screen & System Audio Recording, then reopen Ripple.".into());
+    }
+    let path = std::env::temp_dir().join(format!("ripple-display-{}.png", std::process::id()));
+    screens.iter().map(|s| {
+        // -x: no sound. -R: points on the desktop all displays share, so no guess at their order.
+        let area = format!("-R{},{},{},{}", s.origin.0, s.origin.1, s.extent.0, s.extent.1);
+        let done = std::process::Command::new("/usr/sbin/screencapture").args(["-x", "-t", "png", &area]).arg(&path).status().map_err(|e| e.to_string())?;
+        let png = std::fs::read(&path);
+        let _ = std::fs::remove_file(&path);
+        if !done.success() { return Err("screencapture failed. Allow Ripple to record the screen in System Settings.".into()) }
+        let image = png.map_err(|e| e.to_string()).and_then(|png| image::load_from_memory(&png).map_err(|e| e.to_string()));
+        image.map(|i| i.into_rgb8()).map_err(|e| format!("Could not read the screenshot: {e}"))
+    }).collect()
+}
+
+/// Copies one display off the desktop; Windows asks no permission for it.
+#[cfg(windows)]
+fn windows_display(s: &Screen) -> Result<RgbImage, String> {
+    use windows_sys::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC, SRCCOPY, SelectObject};
+    let (w, h) = (s.extent.0 as i32, s.extent.1 as i32);
+    let mut info = BITMAPINFO::default();
+    // A negative height stores the top row first.
+    info.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB, ..Default::default() };
+    // SAFETY: every handle is released here, and the section's pixels, w * h * 4 bytes, are copied
+    // before it is deleted. A null handle only makes the calls that take it fail.
+    unsafe {
+        let screen = GetDC(std::ptr::null_mut());
+        let memory = CreateCompatibleDC(screen);
+        let mut bits = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(memory, &info, DIB_RGB_COLORS, &mut bits, std::ptr::null_mut(), 0);
+        let old = SelectObject(memory, bitmap);
+        let copied = BitBlt(memory, 0, 0, w, h, screen, s.origin.0 as i32, s.origin.1 as i32, SRCCOPY) != 0 && GdiFlush() != 0;
+        let image = if copied && !bits.is_null() { bgrx(w as u32, h as u32, std::slice::from_raw_parts(bits.cast::<u8>(), w as usize * h as usize * 4)) } else { None };
+        SelectObject(memory, old);
+        DeleteObject(bitmap);
+        DeleteDC(memory);
+        ReleaseDC(std::ptr::null_mut(), screen);
+        image.ok_or_else(|| "Could not capture the screen".into())
+    }
+}
 
 /// The selected part of the screen as a PNG; None when the user cancels.
 pub fn capture() -> Result<Option<Vec<u8>>, String> {
     #[cfg(target_os = "linux")]
     {
         // The portal's selector works on Wayland too; plain X11 window managers may have none.
-        match portal() {
+        match portal(true) {
             Ok(shot) => Ok(shot),
             Err(_) if !crate::system::wayland_session() => x11().map_err(|e| e.to_string()),
             Err(e) => Err(format!("The desktop has no screenshot portal: {e}")),
@@ -20,12 +129,12 @@ pub fn capture() -> Result<Option<Vec<u8>>, String> {
     { windows() }
 }
 
-/// xdg-desktop-portal's interactive `Screenshot`: the desktop shows its own selector and saves
-/// the shot to a file it names.
+/// xdg-desktop-portal's `Screenshot`, saved to a file the desktop names: `interactive` shows the
+/// desktop's own selector; otherwise it is every display, once the user has allowed that.
 #[cfg(target_os = "linux")]
-fn portal() -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
+fn portal(interactive: bool) -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
     use zbus::zvariant::Value;
-    let options = std::collections::HashMap::from([("interactive", Value::from(true))]);
+    let options = std::collections::HashMap::from([("interactive", Value::from(interactive))]);
     let Some(results) = crate::portal::screenshot("Screenshot", options, LIMIT)? else { return Ok(None) };
     let Some(uri) = results.get("uri") else { return Ok(None) };
     let uri: String = uri.try_clone()?.try_into()?;
@@ -42,7 +151,7 @@ fn portal() -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
 fn x11() -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
     use x11rb::connection::Connection;
     use x11rb::protocol::Event;
-    use x11rb::protocol::xproto::{ConnectionExt as _, EventMask, ImageFormat};
+    use x11rb::protocol::xproto::{ConnectionExt as _, EventMask};
     let (conn, screen) = x11rb::connect(None)?;
     let root = conn.setup().roots[screen].root;
     if !crate::pick::grab_x11(&conn, root, EventMask::BUTTON_PRESS | EventMask::BUTTON_RELEASE)? { return Ok(None) }
@@ -65,11 +174,8 @@ fn x11() -> Result<Option<Vec<u8>>, Box<dyn std::error::Error>> {
     let Some(((x0, y0), (x1, y1))) = span else { return Ok(None) };
     let (w, h) = (x0.abs_diff(x1), y0.abs_diff(y1));
     if w < 4 || h < 4 { return Ok(None) }
-    let image = conn.get_image(ImageFormat::Z_PIXMAP, root, x0.min(x1), y0.min(y1), w, h, !0)?.reply()?;
-    // shortcut: reads 24/32-bit TrueColor pixels (B, G, R, X), as current X servers use; decode visuals for 16-bit or big-endian servers.
-    if image.data.len() != usize::from(w) * usize::from(h) * 4 { return Err(format!("screen capture needs a 24-bit display, not {}-bit", image.depth).into()) }
-    let rgb: Vec<u8> = image.data.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0]]).collect();
-    Ok(Some(png(u32::from(w), u32::from(h), &rgb)?))
+    let image = x11_image(&conn, root, (x0.min(x1), y0.min(y1)), (w, h))?;
+    Ok(Some(png(image.width(), image.height(), &image)?))
 }
 
 /// macOS's own `screencapture`, in its interactive mode: drag a rectangle, Space for a window.
@@ -173,7 +279,44 @@ fn png(w: u32, h: u32, rgb: &[u8]) -> Result<Vec<u8>, png::EncodingError> {
 
 #[cfg(test)]
 mod tests {
-    use super::dib_png;
+    use super::{Screen, cut, dib_png};
+    use image::{Rgb, RgbImage};
+
+    fn screen(origin: (f64, f64), extent: (f64, f64)) -> Screen {
+        Screen { name: String::new(), target: rune::DisplayTarget::Primary, size: (extent.0 as f32, extent.1 as f32), scale: 1.0, origin, extent, position: (0, 0), primary: false }
+    }
+
+    #[test]
+    fn a_desktop_wide_shot_is_cut_into_its_displays() {
+        // A small display left of and below the primary one, in a shot at twice the points.
+        let screens = [screen((0.0, 0.0), (40.0, 30.0)), screen((-20.0, 10.0), (20.0, 10.0))];
+        let whole = RgbImage::from_fn(120, 60, |x, y| if x >= 40 { Rgb([1, 0, 0]) } else if (20..40).contains(&y) { Rgb([2, 0, 0]) } else { Rgb([0; 3]) });
+        let parts = cut(&whole, &screens).unwrap();
+        assert_eq!(parts.iter().map(RgbImage::dimensions).collect::<Vec<_>>(), [(80, 60), (40, 20)]);
+        assert!(parts[0].pixels().all(|p| p.0[0] == 1) && parts[1].pixels().all(|p| p.0[0] == 2));
+    }
+
+    #[test]
+    fn a_shot_of_only_one_of_two_displays_is_refused() {
+        let screens = [screen((0.0, 0.0), (40.0, 30.0)), screen((40.0, 0.0), (40.0, 30.0))];
+        assert!(cut(&RgbImage::new(40, 30), &screens).is_err());
+        assert!(cut(&RgbImage::new(40, 30), &[]).is_err(), "no displays known");
+    }
+
+    /// Prints what the OS lets `displays` see of a corner of the desktop, which depends on the
+    /// machine. CI runs it on every OS with `-- --ignored probes`.
+    #[test]
+    #[ignore = "captures the real screen, and may ask for permission"]
+    fn probes_capture_the_desktop() {
+        match super::displays(&[screen((0.0, 0.0), (64.0, 48.0))]) {
+            Ok(shots) => {
+                let shot = &shots[0];
+                println!("captured {:?}, middle pixel {:?}", shot.dimensions(), shot.get_pixel(shot.width() / 2, shot.height() / 2));
+                assert_eq!((shots.len(), shot.width() * 48), (1, shot.height() * 64), "the area asked for, at any scale");
+            }
+            Err(e) => println!("not captured: {e}"),
+        }
+    }
 
     fn decode(png: &[u8]) -> (u32, u32, Vec<u8>) {
         let mut reader = png::Decoder::new(std::io::Cursor::new(png)).read_info().unwrap();

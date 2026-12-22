@@ -10,6 +10,7 @@ mod calendar;
 mod clipboard;
 mod clocks;
 mod discord;
+mod find;
 mod controls;
 mod colors;
 mod habits;
@@ -47,6 +48,7 @@ pub use plugins::live as plugin_live;
 pub use overview::{Contributions, Dashboard, height as overview_height, width as overview_width};
 pub use clocks::Clocks;
 pub use discord::{Discord, widget as discord_widget};
+pub use find::{Find, Step as FindStep};
 pub use controls::{Controls, height as controls_height};
 pub use colors::Colors;
 pub use screentext::{ScreenText, Step as ScreenTextStep};
@@ -273,7 +275,7 @@ pub fn each_second(s: &mut Island, now: f64) -> bool {
 /// Before every frame, from `Island::poll`.
 pub fn poll(s: &mut Island, now: f64, tx: &mut Tx) -> bool {
     if shows(s, Tab::Search) { s.search_poll() }
-    plugins::poll(s, tx) | s.prompter_poll(now, tx) | s.clipboard_poll(now, tx) | tasks::tick_due(s, now, tx) | s.rain_poll(now)
+    plugins::poll(s, tx) | s.prompter_poll(now, tx) | s.clipboard_poll(now, tx) | tasks::tick_due(s, now, tx) | s.rain_poll(now) | s.find_poll()
 }
 
 /// The next time a tab needs a poll.

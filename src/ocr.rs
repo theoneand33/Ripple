@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use pure_onnx_ocr::{DetLimitType, OcrEngineBuilder};
 use sha2::{Digest, Sha256};
 
 /// Where the models come from: PaddlePaddle's own ONNX exports.
@@ -34,21 +35,86 @@ pub fn models_dir() -> Option<PathBuf> { crate::paths::app_dir().map(|d| d.join(
 /// Whether the models are already on disk, so reading needs no download.
 pub fn ready(dir: &Path) -> bool { MODELS.iter().all(|f| dir.join(f.model).join(f.name).is_file()) }
 
+/// A line of text and where it is in its image, as `[x, y, w, h]` in pixels.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Line { pub text: String, pub rect: [f32; 4] }
+
 /// The text in a PNG, one detected line per line, downloading the models first if needed.
 pub fn read(dir: &Path, png: &[u8]) -> Result<String, String> {
-    fetch(SOURCE, dir, &MODELS)?;
-    let engine = pure_onnx_ocr::OcrEngineBuilder::new()
-        .det_model_dir(dir.join(DET))
-        .rec_model_dir(dir.join(REC))
-        .build()
-        .map_err(|e| format!("Could not load the OCR model: {e}"))?;
-    let lines = engine.run_from_bytes(png).map_err(|e| format!("Could not read the image: {e}"))?;
+    let engine = engine(dir, |b| b)?;
+    let lines = engine.run_from_bytes(png).map_err(unread)?;
     Ok(text(lines.iter().map(|l| (l.text.as_str(), l.confidence))))
 }
 
+/// The height of the bands a display is read in, and how much of each the next one repeats. The
+/// detector weighs its whole picture, so it misses a few lines on an otherwise empty display.
+const BAND: u32 = 480;
+/// shortcut: a line taller than this can be cut in both bands; read headlines from a smaller copy if that matters.
+const OVERLAP: u32 = 120;
+
+/// The lines in each of `images`, with their places, downloading the models first if needed.
+pub fn lines(dir: &Path, images: Vec<image::RgbImage>) -> Result<Vec<Vec<Line>>, String> {
+    // By default a wide image is shrunk to 960 pixels before text is looked for, which loses a
+    // whole display's small print.
+    let engine = engine(dir, |b| b.det_limit_type(DetLimitType::Min).det_limit_side_len(64))?;
+    images.into_iter().map(|image| {
+        let mut lines = Vec::new();
+        for top in bands(image.height()) {
+            let band = image::imageops::crop_imm(&image, 0, top, image.width(), BAND.min(image.height() - top)).to_image();
+            let found = engine.run_from_image(&band.into()).map_err(unread)?;
+            join(&mut lines, found.iter().filter_map(line), top, image.height());
+        }
+        Ok(lines)
+    }).collect()
+}
+
+/// Where each band of a picture `height` pixels tall starts.
+fn bands(height: u32) -> impl Iterator<Item = u32> {
+    (0..height).step_by((BAND - OVERLAP) as usize).take_while(move |&top| top == 0 || top + OVERLAP < height)
+}
+
+/// Adds the lines `found` in the band at `top` to those of the bands above. One cut by the band's
+/// edge has its middle near that edge, and is whole in the next band.
+fn join(lines: &mut Vec<Line>, found: impl Iterator<Item = Line>, top: u32, height: u32) {
+    // The two readings of a line may put its middle a few pixels apart.
+    const SLACK: f32 = 8.0;
+    let (half, end) = (OVERLAP as f32 / 2.0, top + BAND);
+    let from = if top == 0 { f32::MIN } else { top as f32 + half - SLACK };
+    let to = if end >= height { f32::MAX } else { end as f32 - half + SLACK };
+    let above = lines.len();
+    for mut l in found {
+        l.rect[1] += top as f32;
+        let (x, y) = (l.rect[0] + l.rect[2] / 2.0, l.rect[1] + l.rect[3] / 2.0);
+        let seen = lines[..above].iter().any(|k| (k.rect[0]..k.rect[0] + k.rect[2]).contains(&x) && (k.rect[1]..k.rect[1] + k.rect[3]).contains(&y));
+        if (from..to).contains(&y) && !seen { lines.push(l) }
+    }
+}
+
+/// A line read, if it is worth keeping, boxed upright.
+fn line(read: &pure_onnx_ocr::OcrResult) -> Option<Line> {
+    let (mut low, mut high) = ([f64::MAX; 2], [f64::MIN; 2]);
+    for p in read.bounding_box.exterior().points() {
+        low = [low[0].min(p.x()), low[1].min(p.y())];
+        high = [high[0].max(p.x()), high[1].max(p.y())];
+    }
+    Some(Line { text: kept(&read.text, read.confidence)?.into(), rect: [low[0], low[1], high[0] - low[0], high[1] - low[1]].map(|v| v as f32) })
+}
+
+fn engine(dir: &Path, options: impl FnOnce(OcrEngineBuilder) -> OcrEngineBuilder) -> Result<pure_onnx_ocr::OcrEngine, String> {
+    fetch(SOURCE, dir, &MODELS)?;
+    options(OcrEngineBuilder::new().det_model_dir(dir.join(DET)).rec_model_dir(dir.join(REC)))
+        .build()
+        .map_err(|e| format!("Could not load the OCR model: {e}"))
+}
+
+fn unread(e: pure_onnx_ocr::OcrError) -> String { format!("Could not read the image: {e}") }
+
+/// A line's text, if it is worth keeping.
+fn kept(text: &str, confidence: f32) -> Option<&str> { Some(text.trim()).filter(|t| confidence >= MIN_CONFIDENCE && !t.is_empty()) }
+
 /// Joins the lines worth keeping, in the detector's reading order.
 fn text<'a>(lines: impl Iterator<Item = (&'a str, f32)>) -> String {
-    lines.filter(|(t, c)| *c >= MIN_CONFIDENCE && !t.trim().is_empty()).map(|(t, _)| t.trim()).collect::<Vec<_>>().join("\n")
+    lines.filter_map(|(t, c)| kept(t, c)).collect::<Vec<_>>().join("\n")
 }
 
 /// Downloads each of `files` that `dir` lacks from `source`, keeping only bytes that match
@@ -95,6 +161,35 @@ mod tests {
     fn noise_and_blank_lines_are_dropped() {
         let lines = [("PR review queue", 1.0), ("白", 0.12), ("", 1.0), (" GitHub ", 0.97), ("十", 0.71)];
         assert_eq!(text(lines.into_iter()), "PR review queue\nGitHub");
+    }
+
+    /// What reading a page's lines, each `(top, height)`, band by band gives: a band sees only
+    /// the part of a line inside it.
+    fn read_in_bands(height: u32, page: &[(f32, f32)]) -> Vec<Line> {
+        let mut lines = Vec::new();
+        for top in bands(height) {
+            let (from, to) = (top as f32, (top + BAND).min(height) as f32);
+            let found = page.iter().map(|&(y, h)| (y.max(from), (y + h).min(to))).filter(|(y, end)| y < end)
+                .map(|(y, end)| Line { text: String::new(), rect: [10.0, y - from, 300.0, end - y] });
+            join(&mut lines, found, top, height);
+        }
+        lines
+    }
+
+    #[test]
+    fn a_line_anywhere_down_the_page_is_read_once_and_whole() {
+        for height in [30, 480, 481, 600, 1080, 2160] {
+            for y in 0..height - 20 {
+                let rects: Vec<_> = read_in_bands(height, &[(y as f32, 20.0)]).iter().map(|l| l.rect).collect();
+                assert_eq!(rects, [[10.0, y as f32, 300.0, 20.0]], "at {y} of {height}");
+            }
+        }
+    }
+
+    #[test]
+    fn close_lines_across_bands_all_stay() {
+        let page: Vec<_> = (0..100).map(|i| (i as f32 * 21.0, 18.0)).collect();
+        assert_eq!(read_in_bands(2160, &page).len(), 100);
     }
 
     #[test]

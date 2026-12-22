@@ -227,7 +227,7 @@ impl Host {
     }
 
     /// Shows the Island and gives it keyboard focus, with Wayland's token for a shortcut press.
-    fn take_focus(&self, token: Option<String>) {
+    pub(crate) fn take_focus(&self, token: Option<String>) {
         match self { Host::Window(h) => h.activate(token.unwrap_or_default()), Host::Overlay(..) => { self.show(); self.allow_keys() } }
     }
 }
@@ -486,7 +486,7 @@ pub struct Island {
     passthrough: Passthrough,
     reserved: Reserved,
     /// The Island's window has keyboard focus.
-    focused: bool,
+    pub(crate) focused: bool,
     /// The window that had focus when the pointer reached the Island; it gets focus back on close.
     prior: Option<platform::WindowId>,
     weather_kick: Option<Sender<()>>,
@@ -687,7 +687,7 @@ impl Island {
             .or_else(|| self.screens.iter().find(|s| s.primary))
             .or(self.screens.first())
             .cloned()
-            .unwrap_or(Screen { name: String::new(), target: DisplayTarget::Primary, size: (1920.0, 1080.0), scale: 1.0, origin: (0.0, 0.0), position: (0, 0), primary: true })
+            .unwrap_or(Screen { name: String::new(), target: DisplayTarget::Primary, size: (1920.0, 1080.0), scale: 1.0, origin: (0.0, 0.0), extent: (1920.0, 1080.0), position: (0, 0), primary: true })
     }
 
     /// Moves the window to where the settings put the Island.
@@ -716,6 +716,8 @@ impl Island {
         let names: Vec<String> = screens.iter().map(|s| s.name.clone()).collect();
         if let Some(settings) = &self.settings_app { settings.update(move |s, _| s.screens = names) }
         self.screens = screens;
+        // A search's places and marks are on the displays as they were.
+        self.screen_text.find = None;
         self.place_window();
         if let Some(me) = &self.me && me.is_visible() { me.show() }
     }
@@ -1049,7 +1051,9 @@ impl Island {
 
     /// What the pointer can be over: the Island at its hover scale with the edge strip and the
     /// bubbles beside it, then the dock under Large. Apart, as the dock is wider than the Island.
-    fn parts(&self) -> Vec<Rounded> {
+    pub(crate) fn parts(&self) -> Vec<Rounded> {
+        // Out of a picture of the screen, it is not there to click either.
+        if self.unseen() { return Vec::new() }
         let rect = self.rect();
         let grow = (HOVER_SCALE - 1.0) / 2.0;
         let island = Rounded { rect, radii: self.corner_radii() }.grow(rect[2] * grow + 2.0, rect[3] * grow + 2.0);
@@ -1136,8 +1140,9 @@ impl Island {
         self.hovered = self.over.iter().any(|o| *o);
         if self.hovered && !was {
             self.close_at = None;
-            // Each show makes a new layer surface, so this is asked again on every entry.
-            if let Some(me) = &self.me { me.allow_keys() }
+            // Each show makes a new layer surface, so this is asked again on every entry; not while
+            // it has the keys, as sway takes them away when asked twice.
+            if !self.focused && let Some(me) = &self.me { me.allow_keys() }
             self.remember_prior(|_| {});
             // A tucked Island slides out once the pointer has stayed on it (`poll_timers`).
             if !self.tucked() { self.open_on_hover(part) }
@@ -1164,7 +1169,7 @@ impl Island {
         // pointer away on purpose, and a mark drawn on a screenshot may run past the Island's edge;
         // `pick_ended` and `linger` then give it time to come back. So does a playing
         // teleprompter, until its script ends.
-        if self.mode == Mode::Large && (!self.cfg.close_on_leave || self.colors.picking || self.screen_text.held() || self.prompting()) {
+        if self.mode == Mode::Large && (!self.cfg.close_on_leave || self.colors.picking || self.screen_text.held() || self.finding() || self.prompting()) {
             self.close_at = None;
             return std::mem::take(&mut self.left);
         }
@@ -1371,7 +1376,7 @@ impl Island {
 
     pub fn key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if self.mode == Mode::Large && self.markup_key(ev, tx) { return true }
-        if self.prompter_key(ev, tx) { return true }
+        if self.prompter_key(ev, tx) || self.mode == Mode::Large && self.find_key(ev, tx) { return true }
         match ev.key {
             Key::Right => self.move_tab(1),
             Key::Left => self.move_tab(-1),
@@ -2406,6 +2411,9 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
         if s.hardware_interval.replace(interval) != interval { let _ = hardware.send(interval); }
     }
     cx.zoom(s.placement.zoom);
+    // Drawn as nothing rather than hidden: hiding gives back the space kept for the Island, and
+    // every window would move while its picture is taken.
+    if s.unseen() { return el() }
     let mut layer = Vec::new();
     let [left, top, w, h] = s.rect();
     let hidden = s.hidden();
@@ -3461,7 +3469,7 @@ mod tests {
     fn a_display_that_comes_back_with_a_new_id_gets_the_island() {
         let screen = |id: u64, width: f32| Screen {
             name: "DP-1".into(), target: DisplayTarget::Id(rune::DisplayId::from_raw(id)), size: (width, 1080.0),
-            scale: 1.0, origin: (0.0, 0.0), position: (0, 0), primary: true,
+            scale: 1.0, origin: (0.0, 0.0), extent: (f64::from(width), 1080.0), position: (0, 0), primary: true,
         };
         let mut s = Island::new(Store::memory(Config { display: "DP-1".into(), ..Config::default() }), vec![screen(1, 1920.0)]);
         s.displays_changed(vec![]);
