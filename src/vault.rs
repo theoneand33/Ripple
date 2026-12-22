@@ -191,12 +191,28 @@ fn replace(path: &Path, new: &Path, known: &[String], text: &str) -> std::io::Re
     let done = |placed| { let _ = std::fs::remove_file(new); Ok(placed) };
     match swap(new, path) {
         Ok(()) => {}
-        // FAT and some network drives can't swap: looking right before a plain rename is the closest to it.
-        Err(e) if cant_swap(&e) => return if ours(path) { std::fs::rename(new, path).map(|()| true) } else { done(false) },
+        // A plain rename could overwrite an edit made since the read. Keep the draft instead.
+        Err(e) if cant_swap(&e) => {
+            let _ = std::fs::remove_file(new);
+            return Err(std::io::Error::other("This drive can't safely replace notes. Ripple will save a copy on quit."));
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => return done(false),
         Err(e) => { let _ = std::fs::remove_file(new); return Err(e) }
     }
+    // A writer that opened the note before the swap can still be writing to the old file.
+    // Check after the swap, when opening the note by name gets the new file instead.
+    #[cfg(target_os = "linux")]
+    if let Err(e) = no_writer(new) {
+        restore(path, new, text)?;
+        return if e.kind() == ErrorKind::WouldBlock { Ok(false) } else { Err(e) };
+    }
     if ours(new) { return done(true) }
+    restore(path, new, text)?;
+    Ok(false)
+}
+
+#[cfg(unix)]
+fn restore(path: &Path, new: &Path, text: &str) -> std::io::Result<()> {
     // `new` is now someone's edit, saved since the last look. It goes back, and what it takes out
     // should be what Ripple put there; anything else is an edit newer still, which goes back in turn.
     let mut placed = Some(text.as_bytes().to_vec());
@@ -204,7 +220,7 @@ fn replace(path: &Path, new: &Path, known: &[String], text: &str) -> std::io::Re
         let theirs = std::fs::read(new).ok();
         let out = swap(new, path).and_then(|()| std::fs::read(new));
         match out {
-            Ok(out) if placed.as_ref() == Some(&out) => return done(false),
+            Ok(out) if placed.as_ref() == Some(&out) => return std::fs::remove_file(new),
             Ok(_) => placed = theirs,
             // It can't go back, or what came out can't be read: `new` is an edit under a hidden name.
             Err(e) => {
@@ -214,6 +230,26 @@ fn replace(path: &Path, new: &Path, known: &[String], text: &str) -> std::io::Re
             }
         }
     }
+}
+
+/// A Linux read lease can only be granted when no writable descriptor is open.
+/// Closing the descriptor releases it immediately. macOS restricts leases to entitled apps.
+#[cfg(target_os = "linux")]
+fn no_writer(path: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+    let fd = file.as_raw_fd();
+    // Use a signal ignored by default instead of SIGIO if a writer opens another hard link.
+    const F_SETSIG: libc::c_int = 10;
+    // SAFETY: fd stays open for both calls, which take integer arguments.
+    unsafe {
+        if libc::fcntl(fd, F_SETSIG, libc::SIGURG) < 0 ||
+            libc::fcntl(fd, libc::F_SETLEASE, libc::F_RDLCK as libc::c_int) < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// Exchanges two files in one step, so neither name is ever without a file.
@@ -322,6 +358,20 @@ pub mod tests {
         std::fs::remove_file(&note).unwrap();
         assert!(!replace(&note, &new, &["theirs".into()], "mine").unwrap());
         assert_eq!(files(&dir), [""; 0]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_writer_that_opened_the_note_before_the_save_keeps_the_note() {
+        let dir = temp("writer");
+        let note = dir.join("Note.md");
+        std::fs::write(&note, "base").unwrap();
+        let mut writer = std::fs::File::options().write(true).open(&note).unwrap();
+        assert_eq!(save(&dir, &note, &["base".into()], "mine").unwrap(), Saved::Clash(Some("base".into())));
+        writer.write_all(b"theirs").unwrap();
+        drop(writer);
+        assert_eq!(read(&dir, &note).unwrap().as_deref(), Some("theirs"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
