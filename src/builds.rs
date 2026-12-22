@@ -244,10 +244,11 @@ fn run(entry: Option<&Entry>, name: &str, id: &str, command: &[String]) -> std::
     let result = std::thread::scope(|scope| {
         let (ended, end) = channel::<()>();
         if let Some(entry) = entry {
-            let build = &build;
+            let mut last = build.clone();
             scope.spawn(move || while end.recv_timeout(BEAT) == Err(RecvTimeoutError::Timeout) {
-                // Deleted as stale while the computer slept: back it comes.
-                if entry.touch().is_err() { let _ = entry.write(build); }
+                // Deleted as stale while the computer slept: back it comes, as a script inside last left it.
+                if entry.touch().is_err() { let _ = entry.write(&last); }
+                else if let Some(build) = entry.build() { last = build }
             });
         }
         let result = spawnable(&command[0]).args(&command[1..]).env(ID, id).status();
@@ -495,15 +496,21 @@ mod tests {
     fn a_long_command_keeps_its_build_alive() {
         let dir = temp("beat");
         let entry = Entry::new(&dir, "a");
-        let command = if cfg!(windows) { ["cmd", "/c", "ping -n 6 127.0.0.1 >nul"] } else { ["sh", "-c", "sleep 5"] }.map(String::from);
+        let command = if cfg!(windows) { ["cmd", "/c", "ping -n 7 127.0.0.1 >nul"] } else { ["sh", "-c", "sleep 6"] }.map(String::from);
         std::thread::scope(|scope| {
             scope.spawn(|| run(Some(&entry), "App", "a", &command).unwrap());
             let wait = || while shown(&dir).is_empty() { std::thread::sleep(Duration::from_millis(20)) };
             wait();
+            entry.report(Report::Start(Some("Site".into())), "app").unwrap();
             backdate(&entry, GONE * 2);
             // Without a beat it would come back only as the result.
             wait();
-            assert_eq!(shown(&dir), [("App".into(), State::Running(None))]);
+            assert_eq!(shown(&dir), [("Site".into(), State::Running(None))]);
+            // Let that beat finish, then delete the file as `read` does with a stale one.
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::remove_file(&entry.0).unwrap();
+            wait();
+            assert_eq!(shown(&dir), [("Site".into(), State::Running(None))], "back with the name it was given");
         });
         let _ = std::fs::remove_dir_all(&dir);
     }
