@@ -154,6 +154,8 @@ fn find_scene(s: &mut Island, step: tabs::FindStep, query: &str) {
     }
     s.screen_text.find_query.replace_text(query);
     s.screen_text.find = Some(find);
+    // Headless frames can render before the first event loop poll computes matches.
+    s.find_poll();
 }
 
 /// Translate on a German result, for the scenes.
@@ -1032,6 +1034,7 @@ fn island_spec() -> AppSpec<Island> {
             ("privacy-shelf", |s| presenting(s, "shelf")),
             ("privacy-calculator", |s| presenting(s, "calculator")),
             ("privacy-screen-text-read", |s| presenting(s, "screen-text-read")),
+            ("privacy-find-matches", |s| presenting(s, "find-matches")),
             ("privacy-markup", |s| presenting(s, "markup")),
             ("privacy-translate-done", |s| presenting(s, "translate-done")),
             ("privacy-teleprompter", |s| presenting(s, "teleprompter")),
