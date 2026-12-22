@@ -61,6 +61,12 @@ pub fn view(s: &Island) -> El {
         for i in used..3 { line = line.child(el().key(format!("monitor-gap-{i}")).w(0.0).grow(1.0).padding(10.0)) }
         root = root.child(line);
     }
+    // Their names say what the user runs and owns.
+    if s.cfg.presenting {
+        return root.child(row().key("monitor-top").w_full().h(40.0).padding(10.0).gap(8.0).center().radius(s.cfg.radius(16.0)).fill(card(fg))
+            .child(icon(crate::privacy::glyph(true), 14.0).color(muted).a11y_hidden())
+            .child(text(crate::privacy::hidden("Apps and devices")).font(s.cfg.font(12.0, 500.0)).color(muted)));
+    }
     let list = |key: &str, title: &str, tint: rune::Color, rows: Vec<(String, String)>| {
         let mut list = col().key(key.to_string()).role("list").label(title.to_string()).w(0.0).grow(1.0).min_w(0.0).padding(10.0).gap(4.0)
             .radius(s.cfg.radius(16.0)).fill(card(fg))

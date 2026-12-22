@@ -166,10 +166,9 @@ fn add_task(s: &mut Island, _: &mut Tx) {
     s.save_item(Kind::Tasks, editing, text);
 }
 
-/// As the tab opens: an edit left open is dropped, and the list syncs.
+/// As the tab opens: an edit left open is dropped.
 pub(super) fn entered(s: &mut Island) {
     if s.tasks.draft.editing.is_some() { reset_draft(s) }
-    s.sync_items(Kind::Tasks);
 }
 
 fn reset_draft(s: &mut Island) {
@@ -259,7 +258,7 @@ impl Island {
         let mark = now_key();
         if std::mem::replace(&mut self.tasks.mark, mark.clone()) == mark { return }
         for (id, title) in due_reminders(&self.cfg.tasks, &self.cfg.reminded_tasks, &mark, self.today) {
-            self.offer(Reminder { source: Source::Task, id, title, link: None, code: None, actions: None, tab: None })
+            self.offer(Reminder { source: Source::Task, id, title, own: false, link: None, code: None, actions: None, tab: None })
         }
     }
 

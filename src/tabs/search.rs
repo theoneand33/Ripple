@@ -98,7 +98,7 @@ impl Island {
         });
         hits.extend(matching.into_iter().take(PER_KIND).map(Hit::Setting));
         hits.extend(ranked(apps, &q).map(Hit::App));
-        hits.extend(self.finder.files.iter().map(|p| Hit::File(p)));
+        if !self.cfg.presenting { hits.extend(self.finder.files.iter().map(|p| Hit::File(p))) }
         hits.push(Hit::Web);
         hits
     }

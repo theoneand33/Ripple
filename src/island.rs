@@ -11,7 +11,7 @@ use rune::{
     Phase, ScreenEdge, Shadow, Shortcut, ShortcutId, Spring, SurfaceFit, SystemMaterial, Transition, Tx, Vec2, Waker, WheelEvent, WindowHandle, col, el, icon, row, text,
 };
 
-use crate::config::{Config, FullscreenRule, Position, Store, Tab};
+use crate::config::{Config, FullscreenRule, Position, Store, Tab, Widget};
 use crate::net::Weather;
 use crate::platform::{self, Passthrough, Rounded, Screen};
 use crate::system::{self, MediaCommand, Track};
@@ -60,6 +60,9 @@ pub enum Mode {
 pub enum Alert {
     Volume,
     Brightness,
+    /// Presentation privacy was just turned on, or off.
+    Privacy,
+    PrivacyOff,
     /// A game's match is waiting to be accepted; it shows until it is answered or gone.
     Match,
     Charging,
@@ -94,7 +97,8 @@ impl Alert {
             Alert::Microphone => Some(accent::mic()),
             Alert::Reminder => Some(accent::orange()),
             Alert::Match => Some(accent::green()),
-            Alert::Volume | Alert::Brightness | Alert::CapsLock | Alert::Screenshot => None,
+            Alert::Privacy => Some(accent::orange()),
+            Alert::Volume | Alert::Brightness | Alert::PrivacyOff | Alert::CapsLock | Alert::Screenshot => None,
         }
     }
 
@@ -109,6 +113,8 @@ impl Alert {
             Alert::Microphone => &icons::MIC,
             Alert::Volume => &icons::VOLUME,
             Alert::Brightness => &icons::SUN,
+            Alert::Privacy => crate::privacy::glyph(true),
+            Alert::PrivacyOff => crate::privacy::glyph(false),
             Alert::CapsLock => &icons::CAPS_LOCK,
             Alert::Reminder => &icons::BELL,
             Alert::Match => &icons::GAMEPAD,
@@ -128,6 +134,8 @@ impl Alert {
             Alert::Microphone => "microphone",
             Alert::Volume => "volume",
             Alert::Brightness => "brightness",
+            Alert::Privacy => "privacy",
+            Alert::PrivacyOff => "privacy-off",
             Alert::CapsLock => "caps-lock",
             Alert::Reminder => "reminder",
             Alert::Match => "match",
@@ -370,8 +378,8 @@ pub struct Island {
     /// The Bluetooth devices connected, those asleep since included.
     pub bluetooth: Vec<crate::bluetooth::Device>,
     bluetooth_low: crate::bluetooth::LowAlerts,
-    /// The low battery alert's text: the device and its level.
-    bluetooth_low_label: String,
+    /// The device the low battery alert is about, and its percent.
+    bluetooth_low_device: (String, u8),
     /// The last Bluetooth poll found nothing connected, among the devices that keep their link and
     /// those that sleep; a disconnect needs two in a row.
     bluetooth_missed: [bool; 2],
@@ -407,6 +415,8 @@ pub struct Island {
     /// The alerts showing for a while, each until when; `alert` picks the first in `Alert` order.
     timed: Vec<(Alert, f64)>,
     reminder: String,
+    /// It is Ripple's own words, so it shows while presenting too.
+    reminder_own: bool,
     /// The reminder's meeting link, for its Join button.
     reminder_link: Option<String>,
     /// The reminder's verification code, for its Copy button.
@@ -480,6 +490,8 @@ pub struct Island {
     pub settings: Option<WindowHandle>,
     /// The Settings window's state, told when a saved hotkey could not be registered.
     pub settings_app: Option<AppHandle<crate::settings::Settings>>,
+    /// The tray icon, whose menu ticks presentation privacy. It lives as long as the app.
+    pub tray: Option<std::mem::ManuallyDrop<rune::Tray>>,
     pub images: Option<ImageCache>,
     pub screens: Vec<Screen>,
     pub placement: Placement,
@@ -574,7 +586,7 @@ impl Island {
             background: None,
             bluetooth: Vec::new(),
             bluetooth_low: Default::default(),
-            bluetooth_low_label: String::new(),
+            bluetooth_low_device: Default::default(),
             bluetooth_missed: [false; 2],
             bluetooth_joined: false,
             vpn: None,
@@ -591,6 +603,7 @@ impl Island {
             fullscreen: false,
             hide_app: false,
             reminder: String::new(),
+            reminder_own: false,
             reminder_link: None,
             reminder_code: None,
             reminder_actions: None,
@@ -647,6 +660,7 @@ impl Island {
             me: None,
             settings: None,
             settings_app: None,
+            tray: None,
             images: None,
             placement: Placement::of(&cfg, (1920.0, 1080.0)),
             screens,
@@ -789,7 +803,8 @@ impl Island {
         let phone = tabs::phone_live(self).map(|_| Bubble::Phone);
         if self.put_away() { return phone.into_iter().collect() }
         // Plugins tick only while their tab is visible (not hidden), so their activities show only then.
-        let plugins = if self.visible_tabs().contains(&Tab::Plugins) { self.plugins.list.len() } else { 0 };
+        // One's label is whatever its plugin says, so none shows while presenting.
+        let plugins = if self.visible_tabs().contains(&Tab::Plugins) && !self.conceals(Widget::Panel(Tab::Plugins)) { self.plugins.list.len() } else { 0 };
         phone.into_iter().chain([
             // First: in a game, its frame rate is what the user turned this on to watch.
             (self.shows_fps(), Bubble::Fps),
@@ -810,17 +825,23 @@ impl Island {
         self.cfg.fps_counter && self.fps.is_some() && self.app_rule() != FullscreenRule::Hidden && !self.quiet()
     }
 
+    /// The VPN as it may show: while presenting, not where it exits.
+    fn shown_vpn(&self) -> Option<std::borrow::Cow<'_, crate::vpn::Exit>> {
+        use std::borrow::Cow;
+        self.vpn.as_ref().map(|exit| if self.cfg.presenting { Cow::Owned(Default::default()) } else { Cow::Borrowed(exit) })
+    }
+
     /// The label of the live activity the glance shows beside the time; Caps Lock shows as an alert instead.
     fn live(&self) -> Option<String> {
         match self.activities().first()? {
             Bubble::Phone => tabs::phone_live(self).map(|l| l.label),
-            Bubble::Pomodoro => Some(self.pomodoro.live_label()),
+            Bubble::Pomodoro => Some(self.pomodoro.live_label(!self.cfg.presenting)),
             Bubble::Download => self.download.map(|d| d.label()),
             Bubble::Call => tabs::call_live(self).map(|l| l.label),
             Bubble::Agents => tabs::agents_live(self).map(|l| l.label),
             Bubble::Offline => Some("Offline".into()),
             Bubble::Plugin(i) => tabs::plugin_live(self, *i).map(|l| l.label),
-            Bubble::Vpn => self.vpn.as_ref().map(crate::vpn::Exit::label),
+            Bubble::Vpn => self.shown_vpn().map(|e| e.label()),
             Bubble::Fps => self.fps.map(|r| r.label()),
             Bubble::CapsLock => None,
         }
@@ -891,7 +912,8 @@ impl Island {
     /// expires in minutes. Two at most fit the compact Island.
     fn shown_actions(&self) -> &[crate::mirror::Button] {
         match &self.reminder_actions {
-            Some(a) if a.current() && self.alert() == Some(Alert::Reminder) && !self.copyable() && !self.joinable() => &a.buttons[..a.buttons.len().min(2)],
+            // They name the app or its answers, and a reply would show as it is typed.
+            Some(a) if !self.cfg.presenting && a.current() && self.alert() == Some(Alert::Reminder) && !self.copyable() && !self.joinable() => &a.buttons[..a.buttons.len().min(2)],
             _ => &[],
         }
     }
@@ -921,9 +943,12 @@ impl Island {
             Alert::Charging | Alert::Battery => self.percent_label(),
             // It shows on connect and on disconnect.
             Alert::Bluetooth => if self.bluetooth_joined { "Connected" } else { "Disconnected" }.into(),
-            Alert::BluetoothLow => self.bluetooth_low_label.clone(),
+            Alert::BluetoothLow => {
+                let (name, battery) = &self.bluetooth_low_device;
+                format!("{} {battery}%", if self.cfg.presenting { "Device".into() } else { tabs::clip(name, 13) })
+            }
             // The country it exits from; the live activity after it shows the IP. Fits the alert's width.
-            Alert::Vpn => match &self.vpn {
+            Alert::Vpn => match self.shown_vpn() {
                 Some(exit) if !exit.country.is_empty() => tabs::clip(&exit.country, 13),
                 _ => "VPN on".into(),
             },
@@ -931,10 +956,13 @@ impl Island {
             Alert::Camera => "Camera".into(),
             Alert::Microphone => "Microphone".into(),
             Alert::Volume | Alert::Brightness => String::new(),
+            Alert::Privacy => "Privacy on".into(),
+            Alert::PrivacyOff => "Privacy off".into(),
             Alert::CapsLock => "Caps Lock".into(),
             Alert::Match => "Match found".into(),
             Alert::Screenshot => "Screenshot".into(),
             // Fits the alert's width.
+            Alert::Reminder if self.cfg.presenting && !self.reminder_own => "New alert".into(),
             Alert::Reminder => {
                 let title = self.reminder.as_str();
                 if title.chars().count() > 13 { format!("{}…", title.chars().take(12).collect::<String>()) } else { title.to_string() }
@@ -943,7 +971,7 @@ impl Island {
     }
 
     fn now_playing_text(&self) -> (String, String) {
-        let Some(t) = &self.track else { return Default::default() };
+        let Some(t) = self.shown_track() else { return Default::default() };
         (t.name.clone(), if t.artist.is_empty() { String::new() } else { format!(" • {}", t.artist) })
     }
 
@@ -981,13 +1009,14 @@ impl Island {
         let notch = self.clears_notch();
         let alerting = self.alert().is_some();
         let track = self.shows_track();
+        let concealed = self.conceals(Widget::Panel(self.tab));
         let large = tabs::markup_size(self).unwrap_or(tabs::size(self.tab));
         let mut w = match self.mode {
             Mode::Large if self.tab == Tab::Overview => tabs::overview_width(self),
-            Mode::Large if self.tab == Tab::Notes => tabs::notes_width(self),
+            Mode::Large if self.tab == Tab::Notes && !concealed => tabs::notes_width(self),
             Mode::Large => large.0,
             _ if matches!(self.alert(), Some(Alert::Volume | Alert::Brightness)) && !notch => 100.0, // just the ring
-            _ if self.alert() == Some(Alert::BluetoothLow) && !notch => (68.0 + estimate_width(&self.bluetooth_low_label, 16.0)).ceil().max(176.0), // padding, icon and gap
+            _ if self.alert() == Some(Alert::BluetoothLow) && !notch => (68.0 + estimate_width(&self.alert_label(Alert::BluetoothLow), 16.0)).ceil().max(176.0), // padding, icon and gap
             _ if alerting => self.alert_buttons_width() + if notch { self.notch_glance_width() } else { 176.0 },
             _ if track => self.now_playing_width(),
             _ if notch => if self.mode == Mode::Quick || self.cfg.show_info_idle || self.live().is_some() { self.notch_glance_width() } else { 210.0 },
@@ -1555,12 +1584,12 @@ impl Island {
 
     // --- What the pollers report ---
 
-    /// Shows `title` now, in place of any reminder showing.
-    pub fn remind(&mut self, title: String, now: f64) { self.show_reminder(crate::reminders::Alert::new(title, None), now) }
+    /// Shows `title`, Ripple's own words, now, in place of any reminder showing.
+    pub fn remind(&mut self, title: String, now: f64) { self.show_reminder(crate::reminders::Alert::own(title), now) }
 
     /// While a reply is being typed, the alert waits its turn rather than take the draft away.
     pub fn show_reminder(&mut self, alert: crate::reminders::Alert, now: f64) {
-        if self.drafting() { return self.offer(Reminder { title: alert.title, link: alert.link, code: alert.code, actions: alert.actions, tab: alert.tab, ..Self::script(String::new()) }) }
+        if self.drafting() { return self.offer(Reminder { title: alert.title, own: alert.own, link: alert.link, code: alert.code, actions: alert.actions, tab: alert.tab, ..Self::script(String::new()) }) }
         self.reminders.ended();
         self.put_up(alert, now)
     }
@@ -1568,7 +1597,7 @@ impl Island {
     fn put_up(&mut self, alert: crate::reminders::Alert, now: f64) {
         self.reply = Default::default();
         self.show_alert(Alert::Reminder, now + alert.secs, &[]);
-        (self.reminder, self.reminder_link, self.reminder_code, self.reminder_actions) = (alert.title, alert.link, alert.code, alert.actions);
+        (self.reminder, self.reminder_own, self.reminder_link, self.reminder_code, self.reminder_actions) = (alert.title, alert.own, alert.link, alert.code, alert.actions);
         if let Some(tab) = alert.tab { self.set_tab(tab) }
         if !self.large_open() { self.set_mode(Mode::Quick) }
     }
@@ -1692,7 +1721,7 @@ impl Island {
         if self.reminder_link.is_some() || self.reminder_actions.is_some() { return }
         // Reminders arriving meanwhile wait for "Copied" to end, rather than bring back the code copied.
         self.reminders.ended();
-        self.reminder = "Copied".into();
+        (self.reminder, self.reminder_own) = ("Copied".into(), true);
         self.show_alert(Alert::Reminder, tx.clock() + 1.5, &[]);
     }
 
@@ -1716,7 +1745,7 @@ impl Island {
     fn unsent(&mut self, why: crate::mirror::Unsent, draft: Option<String>, tx: &mut Tx) {
         let title = match why { crate::mirror::Unsent::Gone => "Already dismissed", crate::mirror::Unsent::Unreachable => "Not sent" };
         let title = if let Some(draft) = draft { tx.copy(draft); format!("{title}: reply copied") } else { title.into() };
-        if self.reminding() { self.script_alert(title) } else { self.remind(title, tx.clock()) }
+        if self.reminding() { self.own_alert(title) } else { self.remind(title, tx.clock()) }
     }
 
     /// The alert or its notification ended mid-draft: the text goes to the clipboard, as a failed send's does.
@@ -1744,7 +1773,10 @@ impl Island {
         self.offer(Reminder { code, actions: notice.actions, ..Self::script(title) })
     }
 
-    /// A script's or a plugin's alert, or Ripple's own news: it goes stale like a queued one.
+    /// Ripple's own news: queued like a script's, and shown while presenting too.
+    pub fn own_alert(&mut self, title: String) { self.offer(Reminder { own: true, ..Self::script(title) }) }
+
+    /// A script's or a plugin's alert: it goes stale like a queued one.
     /// A code in its text gets a Copy button.
     pub fn script_alert(&mut self, title: String) {
         let code = crate::mirror::code(&title);
@@ -1755,7 +1787,7 @@ impl Island {
         // The count keeps two equal texts offered in one millisecond two alerts.
         static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Reminder { source: Source::Script, id: format!("{}-{n}", crate::date::now_ms()), title, link: None, code: None, actions: None, tab: None }
+        Reminder { source: Source::Script, id: format!("{}-{n}", crate::date::now_ms()), title, own: false, link: None, code: None, actions: None, tab: None }
     }
 
     /// An alert shows on the compact Island, except over a playing teleprompter: a call turning
@@ -1802,7 +1834,7 @@ impl Island {
         if !self.cfg.battery_alerts { self.bluetooth_low = Default::default() }
         let low = if self.cfg.battery_alerts { self.bluetooth_low.next(&self.bluetooth) } else { None };
         let alert = if let Some((d, battery)) = low.and_then(|d| Some((d, d.battery?))) {
-            self.bluetooth_low_label = format!("{} {battery}%", tabs::clip(&d.name, 13));
+            self.bluetooth_low_device = (d.name.clone(), battery);
             Alert::BluetoothLow
         } else if turned { Alert::Bluetooth } else { return changed };
         self.alert_mode();
@@ -2330,7 +2362,7 @@ impl Island {
                     // Not while held, as the alert would go stale: next hour.
                     if s.holds_reminders() { return }
                     s.save(|c| c.update_day = today);
-                    if crate::net::newer(&tag, env!("CARGO_PKG_VERSION")) { s.script_alert(format!("Ripple {tag} is out")) }
+                    if crate::net::newer(&tag, env!("CARGO_PKG_VERSION")) { s.own_alert(format!("Ripple {tag} is out")) }
                 });
             }
             std::thread::sleep(std::time::Duration::from_secs(3600));
@@ -2485,6 +2517,7 @@ pub fn view(s: &Island, cx: &mut Cx<Island>) -> El {
     }
 
     if !large && let Some(dot) = capture_dot(s) { island = island.child(dot) }
+    if !large && !hidden && let Some(mark) = privacy_mark(s) { island = island.child(mark) }
 
     // The border draws over the content, as a CSS border does.
     island = island.child(border(s, radii, hidden));
@@ -2550,13 +2583,13 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
     let fg = cfg.text();
     let (key, content) = match kind {
         Bubble::Phone => ("bubble-phone".into(), tabs::phone_live(s).map_or_else(el, |l| l.bubble(h))),
-        Bubble::Pomodoro => ("bubble-pomodoro".to_string(), tabs::pomodoro_bubble(&s.pomodoro, h * 0.6)),
+        Bubble::Pomodoro => ("bubble-pomodoro".to_string(), tabs::pomodoro_bubble(&s.pomodoro, !cfg.presenting, h * 0.6)),
         Bubble::Download => ("bubble-download".into(), s.download.map_or_else(el, |d| download_ring(s, d, h * 0.6))),
         Bubble::Call => ("bubble-call".into(), tabs::call_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Agents => ("bubble-agents".into(), tabs::agents_live(s).map_or_else(el, |l| l.bubble(h))),
         Bubble::Offline => ("bubble-offline".into(), icon(&icons::WIFI_OFF, h * 0.45).color(accent::red())),
         Bubble::Plugin(i) => (format!("bubble-plugin-{i}"), tabs::plugin_live(s, i).map_or_else(el, |l| l.bubble(h))),
-        Bubble::Vpn => ("bubble-vpn".into(), s.vpn.as_ref().map_or_else(el, |exit| vpn_bubble(cfg, exit, h))),
+        Bubble::Vpn => ("bubble-vpn".into(), s.shown_vpn().map_or_else(el, |exit| vpn_bubble(cfg, &exit, h))),
         Bubble::Fps => ("bubble-fps".into(), s.fps.map_or_else(el, |r| text(r.fps.to_string()).font(cfg.font(h * 0.36, 700.0).features("'tnum' 1")).color(fg).a11y_hidden())),
         Bubble::CapsLock => ("bubble-caps-lock".into(), el().role("img").label("Caps Lock").child(icon(Alert::CapsLock.icon(), h * 0.45).color(fg).a11y_hidden())),
     };
@@ -2569,7 +2602,7 @@ fn bubble(s: &Island, kind: Bubble, [x, y, w, h]: [f32; 4]) -> El {
         Bubble::Agents => "Coding agents: open their tab".into(),
         Bubble::Offline => "Offline: open Controls".into(),
         Bubble::Plugin(i) => format!("{}: open its plugin", s.plugins.list.get(i).map_or("Plugin", |p| p.name.as_str())),
-        Bubble::Vpn => s.vpn.as_ref().map_or_else(|| "VPN".into(), |e| format!("VPN, {}: open Ripple", vpn_spoken(e))),
+        Bubble::Vpn => format!("{}: open Ripple", s.shown_vpn().map_or_else(|| "VPN".into(), |e| vpn_spoken(&e))),
         Bubble::Fps => s.fps.map_or_else(|| "Frame rate".into(), |r| format!("{}: open Ripple", r.spoken())),
         Bubble::CapsLock => "Caps Lock is on: open Ripple".into(),
     });
@@ -2649,7 +2682,7 @@ fn glance(s: &Island, fg: Color) -> El {
     let color = alert.and_then(Alert::color).unwrap_or(fg);
     let left = match alert {
         // The screenshot itself, when it could be read.
-        Some(Alert::Screenshot) if let Some((_, Some(thumb))) = &s.screenshots.shown => el().key("thumb").a11y_hidden().size(30.0, 20.0)
+        Some(Alert::Screenshot) if !cfg.presenting && let Some((_, Some(thumb))) = &s.screenshots.shown => el().key("thumb").a11y_hidden().size(30.0, 20.0)
             .radius(cfg.radius(4.0)).clip_rounded(cfg.radius(4.0)).pixels_fit(thumb, SurfaceFit::Fill),
         Some(alert) => icon(alert.icon(), 20.0).color(color),
         None => text(&s.time).key("time").font(style.features("'tnum' 1")).color(color),
@@ -2663,11 +2696,14 @@ fn glance(s: &Island, fg: Color) -> El {
         // A code goes before a meeting batched with it: it expires in minutes.
         Some(alert) if let Some(code) = s.reminder_code.as_deref().filter(|_| s.copyable()) => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(alert)).font(style).color(color))
-            .child(alert_button(cfg, "copy-code", format!("Copy code {code}"), code).on_press(Island::copy_code)),
+            .child(if cfg.presenting { alert_button(cfg, "copy-code", "Copy code".into(), "Copy") } else { alert_button(cfg, "copy-code", format!("Copy code {code}"), code) }.on_press(Island::copy_code)),
         Some(alert) if s.joinable() => row().key("label").gap(8.0).center_y()
             .child(text(s.alert_label(alert)).font(style).color(color))
             // The button shows the host: a shared event's link is someone else's, so the user sees where it goes.
-            .child(alert_button(cfg, "join", format!("Join {}", crate::ics::link_host(s.reminder_link.as_deref().unwrap_or(""))), crate::ics::link_host(s.reminder_link.as_deref().unwrap_or(""))).on_press(Island::join)),
+            .child({
+                let host = if cfg.presenting { "meeting" } else { crate::ics::link_host(s.reminder_link.as_deref().unwrap_or("")) };
+                alert_button(cfg, "join", format!("Join {host}"), if cfg.presenting { "Join" } else { host }).on_press(Island::join)
+            }),
         Some(alert) if !s.shown_actions().is_empty() => s.shown_actions().iter().enumerate().fold(
             row().key("label").gap(8.0).center_y().child(text(s.alert_label(alert)).font(style).color(color)),
             |r, (i, b)| {
@@ -2691,7 +2727,7 @@ fn glance(s: &Island, fg: Color) -> El {
         // The first live activity takes the right side; the rest take bubbles.
         None if let Some(kind) = s.activities().first().filter(|k| **k != Bubble::CapsLock) => match kind {
             Bubble::Phone => tabs::phone_live(s).map_or_else(el, |l| l.view(style.features("'tnum' 1"))),
-            Bubble::Pomodoro => tabs::pomodoro_live(&s.pomodoro, style),
+            Bubble::Pomodoro => tabs::pomodoro_live(&s.pomodoro, !cfg.presenting, style),
             Bubble::Download => s.download.map_or_else(el, |d| row().key("download").gap(6.0).center_y()
                 .child(download_ring(s, d, 18.0))
                 .child(text(d.label()).font(style.features("'tnum' 1")).color(download_color(s)).a11y_hidden())),
@@ -2701,7 +2737,7 @@ fn glance(s: &Island, fg: Color) -> El {
                 .child(icon(&icons::WIFI_OFF, 16.0).color(accent::red()))
                 .child(text("Offline").font(style).color(accent::red())),
             Bubble::Plugin(i) => tabs::plugin_live(s, *i).map_or_else(el, |l| l.view(style)),
-            Bubble::Vpn => s.vpn.as_ref().map_or_else(el, |exit| row().key("vpn").role("img").label(format!("VPN, {}", vpn_spoken(exit))).gap(6.0).center_y()
+            Bubble::Vpn => s.shown_vpn().map_or_else(el, |exit| row().key("vpn").role("img").label(vpn_spoken(&exit)).gap(6.0).center_y()
                 .child(icon(&icons::SHIELD, 14.0).color(accent::green()).a11y_hidden())
                 .child(text(exit.label()).font(style.features("'tnum' 1")).color(fg).a11y_hidden())),
             Bubble::Fps => s.fps.map_or_else(el, |r| row().key("fps").role("img").label(r.spoken()).gap(6.0).center_y()
@@ -2726,9 +2762,9 @@ fn glance(s: &Island, fg: Color) -> El {
     row.justify_between().child(left).child(right)
 }
 
-/// A VPN's exit read aloud: the country name, not its code, and the IP.
+/// A VPN read aloud, with its exit's country name, not its code, and IP.
 fn vpn_spoken(exit: &crate::vpn::Exit) -> String {
-    [exit.country.as_str(), exit.ip.as_str()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
+    ["VPN", exit.country.as_str(), exit.ip.as_str()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(", ")
 }
 
 /// A VPN's bubble: its exit's country code, or the shield while the lookup found none.
@@ -2784,6 +2820,18 @@ fn capture_dot(s: &Island) -> Option<El> {
     Some(stack.pin(None, Some((s.size().1 - h) / 2.0), Some(4.0), None).transition(Transition::opacity()))
 }
 
+/// A crossed-out eye at the compact Island's left end while presenting, so the user sees that
+/// private content is hidden. The track's cover and the mode's own alert already show it.
+fn privacy_mark(s: &Island) -> Option<El> {
+    let shown = s.shows_track() && s.alert().is_none() || matches!(s.alert(), Some(Alert::Privacy));
+    if !s.cfg.presenting || shown { return None }
+    const SIZE: f32 = 9.0;
+    Some(el().key("privacy-mark").role("img").label("Private content is hidden").inert()
+        // Clear of the time, which sits closer to the end in Notch Mode.
+        .pin(Some(if s.cfg.notch_mode { 2.0 } else { 4.0 }), Some((s.size().1 - SIZE) / 2.0), None, None)
+        .child(icon(crate::privacy::glyph(true), SIZE).color(accent::orange()).a11y_hidden()))
+}
+
 /// A clipped line; one wider than the `width` the caller gives it scrolls sideways as one
 /// endless line: two copies, sliding left by one copy's width every `period` seconds.
 /// It stops at its start under the pointer (WCAG 2.2.2).
@@ -2809,7 +2857,7 @@ const PLAYING_CHROME: f32 = 79.0;
 /// The compact view while music plays: cover, a title that scrolls when it doesn't fit, and
 /// a visualizer that turns into play/pause under the pointer.
 fn now_playing(s: &Island, fg: Color) -> El {
-    let Some(track) = &s.track else { return el() };
+    let Some(track) = s.shown_track() else { return el() };
     let (name, artist) = s.now_playing_text();
     let title = row().key("title")
         .child(text(&name).font(s.cfg.font(13.0, 600.0)).color(fg).single_line())
@@ -2910,14 +2958,14 @@ pub fn visualizer(playing: bool, meter: Option<&Meter>, fg: Color) -> El {
     bars
 }
 
-/// The track's cover, or a note when it has none. A press opens the player.
+/// The track's cover, or a note when it has none, or a crossed-out eye while presenting. A press opens the player.
 pub fn cover(s: &Island, size: f32, radius: f32, glyph: f32, hover_scale: f32) -> El {
     let source = s.track.as_ref().map(|t| t.source.clone()).unwrap_or_default();
     let open = move |_: &mut Island| {
         let source = source.clone();
         std::thread::spawn(move || system::open_music_player(&source));
     };
-    match s.art.as_ref().filter(|i| i.is_ready() && i.error().is_none()) {
+    match s.art.as_ref().filter(|i| !s.cfg.presenting && i.is_ready() && i.error().is_none()) {
         Some(image) => el().key("cover").role("button").label("Open player").focusable(true)
             .size(size, size).radius(radius).pixels_fit(image.pixels(), SurfaceFit::Fill)
             .scale(if s.art_hovered { hover_scale } else { 1.0 })
@@ -2925,7 +2973,7 @@ pub fn cover(s: &Island, size: f32, radius: f32, glyph: f32, hover_scale: f32) -
             .on_hover_change(|s: &mut Island, hovered, _| s.art_hovered = hovered)
             .on_press(open),
         None => el().key("cover").size(size, size).radius(radius).fill(Color::WHITE.alpha(0.1)).center()
-            .child(icon(&icons::MUSIC, glyph).color(s.cfg.text())),
+            .child(icon(if s.cfg.presenting { crate::privacy::glyph(true) } else { &icons::MUSIC }, glyph).color(s.cfg.text())),
     }
 }
 
@@ -3032,12 +3080,24 @@ mod tests {
     }
 
     #[test]
+    fn a_queued_alert_knows_whose_words_it_has() {
+        let own = |offer: fn(&mut Island)| {
+            let mut s = Island::new(Store::memory(Config::default()), Vec::new());
+            offer(&mut s);
+            s.reminders.next(false).map(|a| a.own)
+        };
+        assert_eq!(own(|s| s.own_alert("Ripple v9 is out".into())), Some(true));
+        assert_eq!(own(|s| s.script_alert("Payroll failed".into())), Some(false), "a script's text may be private");
+        assert_eq!(own(|s| { s.own_alert("Ripple v9 is out".into()); s.script_alert("Payroll failed".into()) }), Some(false), "one private text makes the batch private");
+    }
+
+    #[test]
     fn an_offered_reminder_waits_for_quiet_hours_and_large_to_end() {
         let mut s = island(Config { standby: false, quiet_hours: true, quiet_from: 0, quiet_to: 24, ..Config::default() });
         s.script_alert("Deploy done".into());
         s.script_alert("Deploy done".into());
         // Offered at 1970: stale by the time it may show.
-        s.offer(Reminder { source: Source::Script, id: "0".into(), title: "Old news".into(), link: None, code: None, actions: None, tab: None });
+        s.offer(Reminder { source: Source::Script, id: "0".into(), title: "Old news".into(), own: false, link: None, code: None, actions: None, tab: None });
         s.poll(1.0, &mut Tx::default());
         assert!(!s.reminding(), "quiet");
         s.cfg.quiet_hours = false;

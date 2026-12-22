@@ -44,6 +44,7 @@ mod plugins;
 #[cfg(target_os = "linux")]
 mod portal;
 mod presence;
+mod privacy;
 mod profiles;
 mod qr;
 mod rainmap;
@@ -70,7 +71,7 @@ mod vpn;
 #[cfg(test)]
 mod testserver;
 
-use rune::{App, AppHandle, AppSpec, RunOptions, Tray, TrayEvent, TrayIcon, TrayItem, TraySpec, WindowHandle, WindowOptions, WindowSpec};
+use rune::{App, AppHandle, AppSpec, RunOptions, Tray, TrayEvent, TrayIcon, TraySpec, WindowHandle, WindowOptions, WindowSpec};
 
 use config::{Store, Tab};
 use island::{CANVAS, Host, Island, Mode};
@@ -95,13 +96,12 @@ fn tray_icon() -> Option<TrayIcon> {
     (info.color_type == png::ColorType::Rgba).then(|| TrayIcon::rgba(info.width, info.height, rgba[..info.buffer_size()].to_vec()))
 }
 
-/// (id, title) of the tray menu's items; a separator goes before the last.
-const TRAY_MENU: [(&str, &str); 3] = [("toggle", "Show/Hide Ripple"), ("settings", "Settings"), ("quit", "Quit")];
-
+/// Does what the item `id` of the tray's menu (`privacy::tray_menu`) says.
 fn tray_pick(island: &Host, id: &str) {
     match id {
         // show, not open: bringing the Island back mustn't take focus from the app in use.
         "toggle" => if island.is_visible() { island.hide() } else { island.show() },
+        "presenting" => island.update(|s, tx| s.toggle_presenting(tx)),
         "settings" => island.update(|s, _| if let Some(w) = &s.settings { w.open() }),
         // Saves a note typed in the last 2 s first; on the UI thread, so the save lands before the quit.
         _ => { let h = island.clone(); island.update(move |s, _| { s.phone_quit(); s.quitting(); h.quit() }) }
@@ -109,17 +109,17 @@ fn tray_pick(island: &Host, id: &str) {
 }
 
 /// The tray lives as long as the app; it is a process-wide singleton.
-fn start_tray(island: Host) {
+fn start_tray(island: Host, presenting: bool) {
     let Some(icon) = tray_icon() else { return };
-    let mut menu: Vec<TrayItem> = TRAY_MENU.iter().map(|(id, title)| TrayItem::action(*id, *title)).collect();
-    menu.insert(TRAY_MENU.len() - 1, TrayItem::Separator);
-    let spec = TraySpec::new("Ripple", "Ripple", icon).tooltip("Ripple").icon_name("ripple").menu(menu);
+    let spec = TraySpec::new("Ripple", "Ripple", icon).tooltip("Ripple").icon_name("ripple").menu(privacy::tray_menu(presenting));
+    let owner = island.clone();
     match Tray::new(spec, move |event| match event {
         TrayEvent::Activate { .. } => tray_pick(&island, "toggle"),
         TrayEvent::Menu(id) => tray_pick(&island, &id),
         _ => {}
     }) {
-        Ok(tray) => std::mem::forget(tray),
+        // Kept undropped: the icon goes with the process.
+        Ok(tray) => { let tray = std::mem::ManuallyDrop::new(tray); owner.update(move |s, _| { tray.set_menu(privacy::tray_menu(s.cfg.presenting)); s.tray = Some(tray) }) }
         Err(e) => eprintln!("Ripple: no tray icon: {e}"),
     }
 }
@@ -154,6 +154,8 @@ fn find_scene(s: &mut Island, step: tabs::FindStep, query: &str) {
     }
     s.screen_text.find_query.replace_text(query);
     s.screen_text.find = Some(find);
+    // Headless frames can render before the first event loop poll computes matches.
+    s.find_poll();
 }
 
 /// Translate on a German result, for the scenes.
@@ -177,6 +179,13 @@ fn teleprompter(s: &mut Island) {
     s.mode = Mode::Large;
     s.tab = Tab::Teleprompter;
     s.prompter.editor = rune::TextEdit::new("Good morning, and thanks for joining.\n\nToday I'd like to show you what we have been building since the spring, and why we think it changes how small teams plan their week.\n\nI'll start with the problem, then a short demo, and leave ten minutes for your questions.");
+}
+
+/// A scene of the surface `scene` shows, with presentation privacy on.
+fn presenting(s: &mut Island, scene: &str) {
+    let of = island_spec().scenes.iter().find(|x| x.0 == scene).expect("a scene by that name").1;
+    of(s);
+    s.cfg.presenting = true;
 }
 
 fn island_spec() -> AppSpec<Island> {
@@ -1002,6 +1011,56 @@ fn island_spec() -> AppSpec<Island> {
             ("mini-notch-single", |s| { s.cfg.notch_mode = true; s.cfg.notch_mini = true; s.cfg.show_info_idle = true; s.weather.temp = None; s.percent = None; s.placement = island::Placement::of(&s.cfg, (1920.0, 1080.0)) }),
             ("island-scale", |s| { s.cfg.island_scale = 80.0; s.cfg.compact_opacity = 60.0; s.cfg.standby = true; s.mode = Mode::Quick; s.placement = island::Placement::of(&s.cfg, (1920.0, 1080.0)) }),
             ("win95", |s| { s.cfg.set_theme("win95"); s.mode = Mode::Large }),
+            ("privacy-on", |s| s.toggle_presenting(&mut rune::Tx::default())),
+            ("privacy-off", |s| { s.cfg.presenting = true; s.toggle_presenting(&mut rune::Tx::default()) }),
+            ("privacy-quick", |s| presenting(s, "quick")),
+            ("privacy-capture", |s| presenting(s, "capture-both")),
+            ("privacy-notch", |s| presenting(s, "notch")),
+            ("privacy-overview-edit", |s| presenting(s, "overview-edit")),
+            ("privacy-clipboard", |s| presenting(s, "clipboard")),
+            ("privacy-clipboard-qr", |s| presenting(s, "clipboard-qr")),
+            ("privacy-stocks", |s| presenting(s, "stocks")),
+            ("privacy-stocks-watchlist", |s| presenting(s, "stocks-watchlist")),
+            ("privacy-assistant", |s| presenting(s, "assistant")),
+            ("privacy-tasks-due", |s| presenting(s, "tasks-due")),
+            ("privacy-calendar-events", |s| presenting(s, "calendar-events")),
+            ("privacy-notes", |s| presenting(s, "notes")),
+            ("privacy-habits", |s| presenting(s, "habits")),
+            ("privacy-screen-time", |s| presenting(s, "screen-time")),
+            ("privacy-t3-device", |s| presenting(s, "t3-device")),
+            ("privacy-agents", |s| presenting(s, "agents")),
+            ("privacy-limits", |s| presenting(s, "limits")),
+            ("privacy-stremflix", |s| presenting(s, "stremflix")),
+            ("privacy-shelf", |s| presenting(s, "shelf")),
+            ("privacy-calculator", |s| presenting(s, "calculator")),
+            ("privacy-screen-text-read", |s| presenting(s, "screen-text-read")),
+            ("privacy-find-matches", |s| presenting(s, "find-matches")),
+            ("privacy-markup", |s| presenting(s, "markup")),
+            ("privacy-translate-done", |s| presenting(s, "translate-done")),
+            ("privacy-teleprompter", |s| presenting(s, "teleprompter")),
+            ("privacy-weather-cities", |s| presenting(s, "weather-cities")),
+            ("privacy-plugins-todo", |s| presenting(s, "plugins-todo")),
+            ("privacy-search-results", |s| presenting(s, "search-results")),
+            ("privacy-system", |s| presenting(s, "system")),
+            ("privacy-discord", |s| presenting(s, "discord")),
+            ("privacy-timer-label", |s| presenting(s, "timer-label")),
+            ("privacy-overview-small", |s| presenting(s, "overview-small")),
+            ("privacy-overview-roomy", |s| presenting(s, "overview-roomy")),
+            ("privacy-overview-tiny", |s| presenting(s, "overview-tiny")),
+            ("privacy-overview-lyrics", |s| presenting(s, "overview-lyrics")),
+            ("privacy-overview-discord", |s| presenting(s, "overview-discord")),
+            ("privacy-playing", |s| presenting(s, "playing")),
+            ("privacy-event-alert", |s| presenting(s, "event-alert")),
+            ("privacy-code-alert", |s| presenting(s, "code-alert")),
+            ("privacy-notification-reply-alert", |s| presenting(s, "notification-reply-alert")),
+            ("privacy-notification-actions-alert", |s| presenting(s, "notification-actions-alert")),
+            ("privacy-screenshot-alert", |s| presenting(s, "screenshot-alert")),
+            ("privacy-bluetooth-low", |s| presenting(s, "bluetooth-low")),
+            ("privacy-vpn", |s| presenting(s, "vpn")),
+            ("privacy-vpn-live", |s| presenting(s, "vpn-live")),
+            ("privacy-timer-label-live", |s| presenting(s, "timer-label-live")),
+            ("privacy-plugin-live", |s| presenting(s, "plugin-live")),
+            ("privacy-meeting-zoom-muted-discord", |s| presenting(s, "meeting-zoom-muted-discord")),
         ],
         ..AppSpec::new("Ripple", CANVAS, || unreachable!("state comes from App::init"), island::view)
     }
@@ -1133,6 +1192,10 @@ fn settings_spec() -> AppSpec<Settings> {
             ("panel-google-tasks", |s| s.google_scene(sync::google::Service::Tasks)),
             ("panel-google-drive", |s| s.google_scene(sync::google::Service::Drive)),
             ("panel-tasks", |s| s.page = Page::Tab(Tab::Tasks)),
+            ("privacy", |s| { s.page = Page::Features; s.cfg.presenting = true }),
+            ("privacy-weather", |s| { s.page = Page::Tab(Tab::Weather); s.cfg.locations = vec!["Tokyo".into()]; s.cfg.presenting = true }),
+            ("privacy-calendar", |s| { s.page = Page::Tab(Tab::Calendar); s.cfg.presenting = true }),
+            ("privacy-shelf", |s| { s.page = Page::Tab(Tab::Shelf); s.cfg.shelf_folders = vec!["/home/me/Downloads".into()]; s.cfg.presenting = true }),
             ("panel-music-refused", |s| { s.page = Page::Tab(Tab::Overview); s.audio_access = Some(system::AudioAccess::Denied) }),
         ],
         ..AppSpec::new("Ripple Settings", (720.0, 720.0), || unreachable!("state comes from WindowSpec::state"), settings::view)
@@ -1182,6 +1245,7 @@ fn overlay_island(screens: Vec<Screen>, store: Store, data_control: bool) -> Vec
     use std::sync::{Arc, atomic::AtomicBool};
     let spec = AppSpec { fonts: FONTS, families: FAMILIES, ..AppSpec::new("Ripple", (1.0, 1.0), || (), |_, _| rune::el()) };
     let mut host = App::new(spec).windowless();
+    let presenting = store.get().presenting;
     let mut state = Island::new(store.clone(), screens.clone());
     state.clipboard.focused_only = !data_control;
     let screen = state.screen();
@@ -1211,7 +1275,7 @@ fn overlay_island(screens: Vec<Screen>, store: Store, data_control: bool) -> Vec
         watched.update(move |s, _| s.displays_changed(screens));
     });
     me.show();
-    start_tray(me);
+    start_tray(me, presenting);
     vec![WindowSpec::from_app("host", host).into()]
 }
 
@@ -1275,6 +1339,7 @@ fn main() {
         let (settings_app, settings_window) = settings_window(&mut app, settings_state, false);
 
         let mut state = Island::new(store, screens);
+        let presenting = state.cfg.presenting;
         #[cfg(target_os = "linux")]
         { state.clipboard.focused_only = system::wayland_session() }
         state.me = Some(island.clone());
@@ -1292,7 +1357,7 @@ fn main() {
             let window = window.clone();
             handle.update(move |s, _| { s.set_window(window); s.place_window() });
         });
-        if !rune::is_headless() { start_tray(island.clone()) }
+        if !rune::is_headless() { start_tray(island.clone(), presenting) }
 
         let mut options = WindowOptions::default().transparent(true).borderless(true).always_on_top(true)
             .resizable(false).min_size((0.0, 0.0));
