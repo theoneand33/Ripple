@@ -4,12 +4,12 @@
 use rune::{Color, El, col, row, text};
 
 use super::{Scrolls, accent, empty, gauge};
-use crate::config::{Tab, Widget};
+use crate::config::Tab;
 use crate::forecast::{Forecast, History};
 use crate::island::Island;
 use crate::limits::{self, Usage, Window};
 
-/// How often the limits are read while the tab is closed, for the forecasts. Use comes in whole
+/// How often the limits are read while visible, for the forecasts. Use comes in whole
 /// percents, so more often would add little.
 pub const SAMPLE_EVERY_MS: u64 = 15 * 60 * 1000;
 
@@ -53,7 +53,7 @@ impl Island {
     }
 
     /// Reads the limits in the background for the forecasts, once an agent was found, while the
-    /// tab or its Overview panel can be opened. An earlier ask finishes first: its older answer
+    /// tab or its Overview panel is visible. An earlier ask finishes first: its older answer
     /// would land on top, and one that hangs would pile up.
     pub fn limits_sample(&mut self) {
         if self.limits_samples() { self.limits_ask(true, Limits::sampled) }
@@ -61,7 +61,7 @@ impl Island {
 
     fn limits_samples(&self) -> bool {
         let found = self.limits.usage.as_ref().is_some_and(|u| !u.is_empty());
-        found && !self.limits.asking && (!self.cfg.hidden_tabs.contains(&Tab::Limits) || self.cfg.on_dashboard(Widget::Panel(Tab::Limits)))
+        found && !self.limits.asking && super::shows(self, Tab::Limits)
     }
 
     fn limits_ask(&mut self, background: bool, take: fn(&mut Limits, Vec<Usage>, i64)) {
@@ -142,11 +142,14 @@ fn window(s: &Island, w: &Window, agent: &str, now: i64, (fg, muted): (Color, Co
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::config::{Config, Tile, Widget};
+    use crate::island::Mode;
 
     #[test]
-    fn samples_only_what_can_be_seen_one_at_a_time() {
-        let mut s = Island::new(crate::config::Store::memory(Config { hidden_tabs: Vec::new(), dashboard: Vec::new(), ..Config::default() }), Vec::new());
+    fn samples_only_visible_limits_one_request_at_a_time() {
+        let mut s = Island::new(crate::config::Store::memory(Config { dashboard: Vec::new(), ..Config::default() }), Vec::new());
+        s.mode = Mode::Large;
+        s.tab = Tab::Limits;
         assert!(!s.limits_samples(), "nothing before the first answer");
         s.limits.usage = Some(Vec::new());
         assert!(!s.limits_samples(), "no agent signed in");
@@ -155,8 +158,18 @@ mod tests {
         s.limits.asking = true;
         assert!(!s.limits_samples(), "a load is under way");
         s.limits.asking = false;
-        s.cfg.hidden_tabs = vec![Tab::Limits];
-        assert!(!s.limits_samples(), "hidden");
+        s.tab = Tab::Overview;
+        assert!(!s.limits_samples(), "Overview without the panel");
+        s.cfg.dashboard.push(Tile::new(Widget::Panel(Tab::Limits)));
+        assert!(s.limits_samples(), "Overview with the panel");
+        s.cfg.presenting = true;
+        assert!(!s.limits_samples(), "panel concealed while presenting");
+        s.cfg.presenting = false;
+        s.tab = Tab::System;
+        assert!(!s.limits_samples(), "another tab is open");
+        s.tab = Tab::Limits;
+        s.mode = Mode::Quick;
+        assert!(!s.limits_samples(), "collapsed");
     }
 
     #[test]
