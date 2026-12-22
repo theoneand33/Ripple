@@ -195,7 +195,7 @@ ripple build run -- cargo build --release
 ripple build run --name Website -- npm run build
 ```
 
-The Island shows the build until the command exits, then whether it passed (for 5 seconds) or failed (30 seconds, or until you start it again). `ripple build run` exits with the command's exit code, so it fits in a Makefile, npm script or CI step. If it is killed, the build goes away within about 10 seconds.
+The Island shows the build until the command exits, then whether it passed (for 5 seconds) or failed (30 seconds, or until a build with the same name starts). `ripple build run` exits with the command's exit code, so it fits in a Makefile, npm script or CI step. The name is the folder's by default, so give different commands in one folder a `--name` each. If `ripple` itself is killed, the Island drops the build within about 10 seconds, though the command may keep running.
 
 From a script, report each step yourself:
 

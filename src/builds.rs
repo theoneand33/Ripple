@@ -57,8 +57,9 @@ pub struct Build {
 }
 
 impl Build {
-    /// A script's build, starting now.
+    /// A script's build, starting now. Its name shows on one line, so line breaks become spaces.
     pub fn new(key: u64, name: &str, state: State) -> Self {
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
         Build { key, name: name.chars().take(NAME).collect(), state, started: crate::date::now_ms(), held: false }
     }
 
@@ -133,10 +134,19 @@ impl Entry {
         Entry(app_dir.join("builds").join(format!("{:016x}.json", hash.finish())))
     }
 
+    fn build(&self) -> Option<Build> { serde_json::from_str(&std::fs::read_to_string(&self.0).ok()?).ok() }
+
     /// The build there, if it still runs.
-    fn running(&self) -> Option<Build> {
-        let build: Build = serde_json::from_str(&std::fs::read_to_string(&self.0).ok()?).ok()?;
-        (!build.ended() && age(&self.0)? <= build.shows_for()).then_some(build)
+    fn running(&self) -> Option<Build> { self.build().filter(|b| !b.ended() && age(&self.0).is_some_and(|age| age <= b.shows_for())) }
+
+    /// Held while a build is read and written back, so a report can't undo the result `run` writes
+    /// meanwhile. None where files can't be locked: the build still shows.
+    fn lock(&self) -> Option<std::fs::File> {
+        let dir = self.0.parent()?;
+        std::fs::create_dir_all(dir).ok()?;
+        let file = std::fs::File::options().create(true).append(true).open(dir.join("lock")).ok()?;
+        file.lock().ok()?;
+        Some(file)
     }
 
     fn write(&self, build: &Build) -> std::io::Result<()> { crate::paths::write_atomic(&self.0, serde_json::to_string(build)?) }
@@ -145,12 +155,18 @@ impl Entry {
 
     /// Applies a script's report. `name` is for a build that has none yet.
     fn report(&self, report: Report, name: &str) -> std::io::Result<()> {
+        let _lock = self.lock();
+        // Each `run` has its own id, so a report after its result is late, not a new build.
+        if self.build().is_some_and(|b| b.held && b.ended()) { return Ok(()) }
         let running = self.running();
         let held = running.as_ref().is_some_and(|b| b.held);
         let build = running.unwrap_or_else(|| Build::new(0, name, State::Running(None)));
         match report {
             // Under `run` a build is started already, and its exit code ends it.
-            Report::Start(name) => self.write(&Build { held, ..Build::new(0, name.as_deref().unwrap_or(&build.name), State::Running(None)) }),
+            Report::Start(new) => {
+                let unnamed = if held { &build.name } else { name };
+                self.write(&Build { held, ..Build::new(0, new.as_deref().unwrap_or(unnamed), State::Running(None)) })
+            }
             Report::Progress(p) => self.write(&Build { state: State::Running(Some(p)), ..build }),
             Report::End(_) | Report::Cancel if held => Ok(()),
             Report::End(state) => self.write(&Build { state, ..build }),
@@ -184,7 +200,7 @@ fn parse(args: &[String]) -> Option<Call> {
         let command = if rest.first().is_some_and(|a| a == "--") { &rest[1..] } else { rest };
         // An unknown option is a mistake, not a command.
         if command.first()?.starts_with('-') { return None }
-        return Some(Call::Run { name, command: command.to_vec() })
+        return Some(Call::Run { name: name.filter(|n| !n.trim().is_empty()), command: command.to_vec() })
     }
     let mut words = rest.to_vec();
     let id = match words.iter().position(|a| a == "--id") {
@@ -194,8 +210,7 @@ fn parse(args: &[String]) -> Option<Call> {
     };
     if words.iter().any(|w| w.starts_with('-')) { return None }
     let report = match (verb.as_str(), words.as_slice()) {
-        ("start", []) => Report::Start(None),
-        ("start", name) => Report::Start(Some(name.join(" "))),
+        ("start", name) => Report::Start(Some(name.join(" ")).filter(|n| !n.trim().is_empty())),
         ("progress", [p]) => Report::Progress(p.trim_end_matches('%').parse::<f32>().ok().filter(|p| p.is_finite())?.clamp(0.0, 100.0) as u8),
         ("pass", []) => Report::End(State::Passed),
         ("fail", []) => Report::End(State::Failed),
@@ -225,6 +240,7 @@ fn run(entry: Option<&Entry>, name: &str, id: &str, command: &[String]) -> std::
         result
     });
     let passed = result.as_ref().is_ok_and(ExitStatus::success);
+    let _lock = entry.and_then(Entry::lock);
     // The name a script inside gave it stays.
     let build = entry.and_then(Entry::running).unwrap_or(build);
     show(&Build { state: if passed { State::Passed } else { State::Failed }, ..build });
@@ -413,6 +429,47 @@ mod tests {
         entry.report(Report::Cancel, "x").unwrap();
         let builds = read(&dir);
         assert_eq!((builds[0].name.as_str(), builds[0].state, builds[0].held), ("App", State::Running(Some(60)), true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_report_after_the_result_of_run_is_ignored() {
+        let dir = temp("late");
+        let entry = Entry::new(&dir, "a");
+        run(Some(&entry), "App", "a", &exits(1)).unwrap();
+        for late in [Report::Progress(50), Report::Start(None), Report::End(State::Passed), Report::Cancel] {
+            entry.report(late, "app").unwrap();
+            assert_eq!(shown(&dir), [("App".into(), State::Failed)]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_start_without_a_name_takes_the_folders() {
+        let dir = temp("names");
+        let entry = Entry::new(&dir, "a");
+        entry.report(Report::Start(Some("One\n  two".into())), "app").unwrap();
+        assert_eq!(shown(&dir), [("One two".into(), State::Running(None))]);
+        entry.report(Report::Start(None), "app").unwrap();
+        assert_eq!(shown(&dir), [("app".into(), State::Running(None))], "not the name of the build that died");
+        assert_eq!(parse(&["start".into(), " ".into()]), call("start"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_long_command_keeps_its_build_alive() {
+        let dir = temp("beat");
+        let entry = Entry::new(&dir, "a");
+        let command = if cfg!(windows) { ["cmd", "/c", "ping -n 6 127.0.0.1 >nul"] } else { ["sh", "-c", "sleep 5"] }.map(String::from);
+        std::thread::scope(|scope| {
+            scope.spawn(|| run(Some(&entry), "App", "a", &command).unwrap());
+            let wait = || while shown(&dir).is_empty() { std::thread::sleep(Duration::from_millis(20)) };
+            wait();
+            backdate(&entry, GONE * 2);
+            // Without a beat it would come back only as the result.
+            wait();
+            assert_eq!(shown(&dir), [("App".into(), State::Running(None))]);
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
