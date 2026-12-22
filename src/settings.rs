@@ -107,6 +107,9 @@ pub struct Settings {
     /// The folder to track being typed, and why the last one wasn't added.
     pub folder: TextEdit,
     folder_error: Option<String>,
+    /// The vault's path being typed, and why the last one wasn't taken.
+    pub vault: TextEdit,
+    vault_error: Option<String>,
     /// Tracked folders the Island can't read now.
     pub away: Vec<PathBuf>,
     sure_url: TextEdit,
@@ -165,6 +168,8 @@ impl Settings {
             calendar_feeds: edit(&cfg.calendar_feeds.join("\n")),
             folder: edit(""),
             folder_error: None,
+            vault: edit(""),
+            vault_error: None,
             away: Vec::new(),
             sure_url: edit(&cfg.sure_url),
             sure_key: TextEdit::new("").secure(),
@@ -260,12 +265,36 @@ impl Settings {
         if self.folder_error.is_none() { self.folder.clear() }
     }
 
+    /// Why `folder` can't be one Ripple works in, if it can't.
+    fn refuses(&self, folder: &std::path::Path) -> Option<String> {
+        if !folder.is_absolute() { Some("Type the folder's full path, or start it with ~".into()) }
+        else if folder.to_str().is_none() { Some("That folder's name can't be saved".into()) }
+        // Its Nextcloud downloads are deleted once they leave the Shelf.
+        else if self.store.dir().is_some_and(|d| folder.starts_with(d)) { Some("Ripple keeps its own files there".into()) }
+        else { None }
+    }
+
+    /// Opens the typed vault. Whether it is there is for the Island to find, off the UI thread.
+    fn type_vault(&mut self) {
+        let typed = self.vault.text.trim().to_string();
+        if !typed.is_empty() { self.set_vault(crate::paths::expand_home(&rune::dirs::home().unwrap_or_default(), &typed)) }
+    }
+
+    fn set_vault(&mut self, folder: PathBuf) {
+        self.vault_error = self.refuses(&folder);
+        if self.vault_error.is_none() { self.vault.clear(); self.save(|c| c.obsidian_vault = folder) }
+    }
+
+    fn pick_vault(&mut self, tx: &mut Tx) {
+        tx.open_folder(FileDialogOptions { title: "Choose your Obsidian vault".into(), ..Default::default() }, |s: &mut Settings, picked: FileDialogResult, _| match picked {
+            Ok(Some(folder)) => s.set_vault(folder),
+            Ok(None) => {}
+            Err(e) => s.vault_error = Some(format!("Couldn't open the folder picker: {e}")),
+        });
+    }
+
     fn add_folder(&mut self, folder: PathBuf) {
-        self.folder_error = if !folder.is_absolute() { Some("Type the folder's full path, or start it with ~".into()) }
-            else if folder.to_str().is_none() { Some("That folder's name can't be saved".into()) }
-            // Its Nextcloud downloads are deleted once they leave the Shelf.
-            else if self.store.dir().is_some_and(|d| folder.starts_with(d)) { Some("Ripple keeps its own files there".into()) }
-            else { None };
+        self.folder_error = self.refuses(&folder);
         if self.folder_error.is_none() { self.save(|c| if !c.shelf_folders.contains(&folder) { c.shelf_folders.push(folder) }) }
     }
 
@@ -639,7 +668,7 @@ fn tab_pages(cfg: &Config) -> impl Iterator<Item = Page> + '_ {
 
 /// A part of a tab's settings page; tabs that share a feature share its section.
 #[derive(Clone, Copy)]
-enum Section { Search, Weather, Water, Music, Contributions, QuickApps, Workflows, Ai, T3, Limits, Accounts(Target), EventAlerts, CalendarLinks, Sure, Discord, Pomodoro, TrackedFolders }
+enum Section { Search, Weather, Water, Music, Contributions, QuickApps, Workflows, Ai, T3, Limits, Accounts(Target), EventAlerts, CalendarLinks, Sure, Discord, Pomodoro, TrackedFolders, Vault }
 
 
 /// A tab's settings page, top to bottom; empty for a tab without one.
@@ -660,6 +689,7 @@ fn sections(tab: Tab) -> &'static [Section] {
         Tab::Shelf => &[Section::TrackedFolders, Section::Accounts(Target::Shelf)],
         Tab::Stocks => &[Section::Sure],
         Tab::Discord => &[Section::Discord],
+        Tab::Obsidian => &[Section::Vault],
         Tab::Pomodoro => &[Section::Pomodoro],
         Tab::Clipboard | Tab::Stremflix | Tab::System | Tab::Plugins | Tab::Calculator | Tab::Habits | Tab::ScreenTime | Tab::Clocks | Tab::Colors | Tab::ScreenText | Tab::Teleprompter | Tab::Agents | Tab::Controls | Tab::Call => &[],
     }
@@ -679,6 +709,7 @@ impl Section {
             Section::Sure => Some("Sure"),
             Section::Discord => Some("Discord app"),
             Section::TrackedFolders => Some("Tracked folders"),
+            Section::Vault => Some("Obsidian vault"),
             Section::Search | Section::Water | Section::Music | Section::QuickApps | Section::Workflows | Section::EventAlerts | Section::Pomodoro => None,
         }
     }
@@ -881,6 +912,23 @@ fn section_of(s: &Settings, k: &Kit, layer: &mut Vec<El>, part: Section) -> El {
                 text(format!("A file that is new in one of these folders joins the Shelf once it is fully written, and stays where it is. Files already there, files that arrive while Ripple is closed, hidden files and subfolders don't. The Shelf keeps the newest {} and never syncs them to the cloud.", tabs::SHELF_TRACKED)).font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap(),
                 stacked(s, "Add new files in these folders to the Shelf", list),
             ])
+        }
+        Section::Vault => {
+            let mut rows = vec![text("Ripple shows this folder's Markdown notes in the Obsidian tab and saves your edits to them. Edits made in Obsidian appear while the tab is open. If a note changes in both at once, Ripple leaves the file alone and asks.").font(cfg.font(12.0, 400.0)).color(fg.alpha(0.6)).wrap()];
+            if !cfg.obsidian_vault.as_os_str().is_empty() {
+                rows.push(row().key("vault-now").w_full().gap(8.0).center_y().justify_between()
+                    .child(text(cfg.obsidian_vault.display().to_string()).font(cfg.font(14.0, 500.0)).color(fg.alpha(0.85)).shrink().min_w(0.0).truncate())
+                    .child(IconButton::new(&icons::TRASH).label("Stop using this vault").on_press(|s: &mut Settings| s.save(|c| c.obsidian_vault = PathBuf::new())).build(k).key("forget-vault")));
+            }
+            let mut pick = col().key("vault-pick").w_full().gap(6.0).child(row().key("set-vault").w_full().gap(8.0).center_y()
+                .child(TextInput::new(&s.vault).label("Vault folder").placeholder("~/Documents/My Vault")
+                    .on_edit(|s: &mut Settings| &mut s.vault).on_change(|s: &mut Settings, _| s.vault_error = None)
+                    .on_submit(|s: &mut Settings, _| s.type_vault()).build(k).grow(1.0))
+                .child(Button::new("Use").on_press(Settings::type_vault).build(k).label("Use this vault"))
+                .child(Button::new("Choose…").on_press(Settings::pick_vault).build(k)));
+            if let Some(e) = &s.vault_error { pick = pick.child(text(e).key("vault-error").font(cfg.font(12.0, 500.0)).color(fg.alpha(0.8)).wrap()) }
+            rows.push(stacked(s, "Vault folder", pick));
+            section(s, "obsidian", "Obsidian vault", rows)
         }
         Section::EventAlerts => section(s, "event-alerts", "Alerts", vec![
             setting(s, &match cfg.event_alert_minutes { 0 => "Alert before events: off".to_string(), m => format!("Alert {m} min before events") },
@@ -1386,6 +1434,23 @@ mod tests {
         rt.pointer_up(x, y);
         rt.frame(1.0 / 60.0);
         assert!(store.get().shelf_folders.is_empty());
+    }
+
+    #[test]
+    fn a_vault_is_typed_and_forgotten() {
+        let store = Store::memory(Config::default());
+        let mut s = Settings::new(store.clone(), None, &[]);
+        s.page = Page::Tab(Tab::Obsidian);
+        for typed in ["~/Vault", "Vault", " "] { s.vault.replace_text(typed); s.type_vault() }
+        assert_eq!(store.get().obsidian_vault, rune::dirs::home().unwrap().join("Vault"));
+        assert!(s.vault_error.is_some(), "a relative path is refused");
+        let mut rt = rune::Runtime::new(s, view, (720.0, 1200.0), rune::Env { system_dark: true, scale: 1.0 });
+        rt.frame(0.0);
+        let (x, y) = rt.find("forget-vault").unwrap();
+        rt.pointer_down(x, y);
+        rt.pointer_up(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(store.get().obsidian_vault, PathBuf::new());
     }
 
     #[test]

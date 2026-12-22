@@ -36,6 +36,7 @@ tabs! {
     T3 = 8,
     Agents = 22,
     Notes = 9,
+    Obsidian = 37,
     Stremflix = 10,
     Shelf = 11,
     System = 12,
@@ -72,6 +73,7 @@ impl Tab {
             Tab::T3 => "T3 Code",
             Tab::Agents => "Coding Agents",
             Tab::Notes => "Notes",
+            Tab::Obsidian => "Obsidian",
             Tab::Stremflix => "Stremflix",
             Tab::Shelf => "Shelf",
             Tab::System => "System",
@@ -803,6 +805,9 @@ pub struct Config {
     /// Nextcloud leaves them alone. One that left the Shelf may linger here (Undo can bring it back).
     #[serde(with = "saved_path::list")]
     pub shelf_tracked: Vec<std::path::PathBuf>,
+    /// Obsidian: the vault's folder; empty for none.
+    #[serde(with = "saved_path")]
+    pub obsidian_vault: std::path::PathBuf,
     pub ai_provider: String,
     pub ai_model: String,
     /// The provider's API base, for a server elsewhere; empty means the provider's own `url`.
@@ -959,6 +964,7 @@ impl Default for Config {
             shelf: Vec::new(),
             shelf_folders: Vec::new(),
             shelf_tracked: Vec::new(),
+            obsidian_vault: Default::default(),
             ai_provider: "groq".into(),
             ai_model: PROVIDERS[0].model.into(),
             ai_url: String::new(),

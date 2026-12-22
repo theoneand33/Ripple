@@ -21,7 +21,7 @@ impl Tab {
     /// hide what names a file, an app, a timer or a person.
     pub fn private(self) -> bool {
         match self {
-            Tab::Assistant | Tab::Clipboard | Tab::Tasks | Tab::T3 | Tab::Agents | Tab::Notes | Tab::Stremflix | Tab::Shelf
+            Tab::Assistant | Tab::Clipboard | Tab::Tasks | Tab::T3 | Tab::Agents | Tab::Notes | Tab::Obsidian | Tab::Stremflix | Tab::Shelf
             | Tab::Calendar | Tab::Limits | Tab::Calculator | Tab::Habits | Tab::ScreenTime | Tab::Stocks | Tab::ScreenText
             | Tab::Translate | Tab::Teleprompter | Tab::Plugins | Tab::Weather => true,
             Tab::Overview | Tab::Search | Tab::Workflows | Tab::System | Tab::Pomodoro | Tab::Discord | Tab::Clocks | Tab::Controls

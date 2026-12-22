@@ -58,6 +58,7 @@ mod shot;
 mod sound;
 mod stocks;
 mod stremflix;
+mod vault;
 mod system;
 mod t3;
 #[cfg(target_os = "macos")]
@@ -129,6 +130,19 @@ fn notes_code(s: &mut Island) {
     (s.mode, s.tab) = (Mode::Large, Tab::Notes);
     s.cfg.notes = vec![config::Item::new("Scratchpad\n```\nlet plain = \"no language, no colour\";\n```\n```rust\n// Halves the even numbers, größer als 0\nfn halve(xs: &[u32]) -> Vec<u32> {\n    let label = \"π ≈ 3.14\";\n    xs.iter().filter(|x| *x % 2 == 0).map(|x| x / 2).collect()\n}\n```")];
     s.open_note(0);
+}
+
+/// The Obsidian tab on a small vault, its caret in the first paragraph, for the scenes.
+fn obsidian_scene(s: &mut Island) {
+    (s.mode, s.tab) = (Mode::Large, Tab::Obsidian);
+    let root = std::path::PathBuf::from("/home/me/Documents/Second Brain");
+    let note = |name: &str| vault::Note { path: root.join(name), modified: None };
+    let text = "---\ntags: [project]\nstatus: active\n---\nOne bar for the whole desktop. See [[Rune]].\n\n## Next\n- [x] Read the vault\n- [ ] Ask **Sam** about `sync`\n";
+    s.obsidian.notes = Some(["Projects/Ripple.md", "Daily/2026-01-02.md", "Rune.md", "Reading list.md", "Areas/Home/A very long note name that has to be cut.md"].map(note).into());
+    s.obsidian.open = Some(tabs::VaultNote::new(root.join("Projects/Ripple.md"), Some(text.into())));
+    s.obsidian.editor = rune::TextEdit::new(text);
+    s.obsidian.editor.set_caret(text.find("One bar").unwrap_or(0));
+    (s.cfg.obsidian_vault, s.obsidian.root) = (root.clone(), root);
 }
 
 /// A scene of Screen Text with `marks` on a made-up receipt.
@@ -680,6 +694,22 @@ fn island_spec() -> AppSpec<Island> {
                 s.cfg.notes = vec![config::Item::new("Release owners\n| Step  | **Owner** | Due   |\n|-------|-----------|-------|\n| Build | CI        | Mon   |\n| Tag   | *me*      | Tue   |\n| Ship  | `bot`     | Wed   |\n\nPipes that line up show as columns.")];
                 s.open_note(0);
             }),
+            ("obsidian", obsidian_scene),
+            ("obsidian-clash", |s| {
+                obsidian_scene(s);
+                s.obsidian.editor.insert("Typed in Ripple. ");
+                if let Some(open) = &mut s.obsidian.open { open.clash = Some(tabs::VaultClash::Changed("Typed in Obsidian.".into())) }
+            }),
+            ("obsidian-gone", |s| {
+                obsidian_scene(s);
+                s.obsidian.editor.insert("Typed in Ripple. ");
+                if let Some(open) = &mut s.obsidian.open { open.clash = Some(tabs::VaultClash::Gone) }
+            }),
+            ("obsidian-unreadable", |s| {
+                obsidian_scene(s);
+                (s.obsidian.notes, s.obsidian.open) = (None, None);
+                s.obsidian.list_error = Some("Can't read the vault: its folder is missing".into());
+            }),
             ("notes-pinned-search", |s| {
                 s.mode = Mode::Large;
                 s.tab = Tab::Notes;
@@ -1164,6 +1194,7 @@ fn settings_spec() -> AppSpec<Settings> {
             ("search", |s| s.query.replace_text("alert")),
             ("panel-stocks", |s| s.page = Page::Tab(Tab::Stocks)),
             ("panel-discord", |s| s.page = Page::Tab(Tab::Discord)),
+            ("panel-obsidian", |s| { s.page = Page::Tab(Tab::Obsidian); s.cfg.obsidian_vault = "/home/me/Documents/Second Brain".into() }),
             ("panel-weather", |s| {
                 s.page = Page::Tab(Tab::Weather);
                 s.cfg.locations = ["Paris", "San Francisco, CA, USA", "Tokyo"].map(Into::into).into();

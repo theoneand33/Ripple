@@ -72,6 +72,7 @@ icons! {
         LIST_ORDERED = ListOrdered,
         CHECK = Check,
         STICKY_NOTE = StickyNote,
+        GEM = Gem,
         TV = Tv,
         TERMINAL = Terminal,
         CAMERA = Camera,
