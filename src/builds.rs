@@ -23,6 +23,8 @@ const STALE: Duration = Duration::from_secs(3600);
 const PASSED: Duration = Duration::from_secs(5);
 /// Longer than a pass: it is the one that needs the user.
 const FAILED: Duration = Duration::from_secs(30);
+/// The file `Entry::lock` locks.
+const LOCK: &str = "lock";
 /// The longest name kept; the Island shows less.
 const NAME: usize = 80;
 
@@ -113,6 +115,8 @@ pub fn read(app_dir: &Path) -> Vec<Build> {
     let Ok(entries) = std::fs::read_dir(app_dir.join("builds")) else { return Vec::new() };
     let found: Vec<(Build, Duration)> = entries.flatten().filter_map(|e| {
         let path = e.path();
+        // The lock is no build, and one deleted while held would let a second be taken.
+        if path.file_name()? == LOCK { return None }
         let age = age(&path)?;
         if age > STALE { let _ = std::fs::remove_file(&path); return None }
         if path.extension()? != "json" { return None }
@@ -142,15 +146,18 @@ impl Entry {
 
     fn build(&self) -> Option<Build> { serde_json::from_str(&std::fs::read_to_string(&self.0).ok()?).ok() }
 
+    /// The build there, running or just ended, unless its time to show is over.
+    fn current(&self) -> Option<Build> { self.build().filter(|b| age(&self.0).is_some_and(|age| age <= b.shows_for())) }
+
     /// The build there, if it still runs.
-    fn running(&self) -> Option<Build> { self.build().filter(|b| !b.ended() && age(&self.0).is_some_and(|age| age <= b.shows_for())) }
+    fn running(&self) -> Option<Build> { self.current().filter(|b| !b.ended()) }
 
     /// Held while a build is read and written back, so a report can't undo the result `run` writes
     /// meanwhile. None where files can't be locked: the build still shows.
     fn lock(&self) -> Option<std::fs::File> {
         let dir = self.0.parent()?;
         std::fs::create_dir_all(dir).ok()?;
-        let file = std::fs::File::options().create(true).append(true).open(dir.join("lock")).ok()?;
+        let file = std::fs::File::options().create(true).append(true).open(dir.join(LOCK)).ok()?;
         file.lock().ok()?;
         Some(file)
     }
@@ -164,6 +171,8 @@ impl Entry {
         let _lock = self.lock();
         // Each `run` has its own id, so a report after its result is late, not a new build.
         if self.build().is_some_and(|b| b.held && b.ended()) { return Ok(()) }
+        // So is progress while a script's result shows. After that it starts the next build.
+        if matches!(report, Report::Progress(_)) && self.current().is_some_and(|b| b.ended()) { return Ok(()) }
         let running = self.running();
         let held = running.as_ref().is_some_and(|b| b.held);
         let build = running.unwrap_or_else(|| Build::new(0, name, State::Running(None)));
@@ -385,6 +394,10 @@ mod tests {
             assert!(shown(&dir).is_empty(), "{state:?} is gone");
         }
         assert!(!entry.0.exists(), "a stale file is deleted");
+        let lock = Entry(dir.join("builds").join(LOCK));
+        std::fs::write(&lock.0, "").unwrap();
+        backdate(&lock, STALE * 2);
+        assert!(shown(&dir).is_empty() && lock.0.exists(), "the lock stays");
         std::fs::write(dir.join("builds/0000000000000001.json"), "{").unwrap();
         std::fs::write(dir.join("builds/notes.json"), "{}").unwrap();
         assert!(shown(&dir).is_empty(), "files that aren't builds are skipped");
@@ -446,6 +459,22 @@ mod tests {
         for late in [Report::Progress(50), Report::Start(None), Report::End(State::Passed), Report::Cancel] {
             entry.report(late, "app").unwrap();
             assert_eq!(shown(&dir), [("App".into(), State::Failed)]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn progress_after_a_scripts_result_waits_for_it_to_go() {
+        let dir = temp("late-script");
+        let entry = Entry::new(&dir, "a");
+        for (state, shows) in [(State::Passed, PASSED), (State::Failed, FAILED)] {
+            entry.report(Report::Start(Some("App".into())), "app").unwrap();
+            entry.report(Report::End(state), "app").unwrap();
+            entry.report(Report::Progress(100), "app").unwrap();
+            assert_eq!(shown(&dir), [("App".into(), state)], "late progress leaves the result");
+            backdate(&entry, shows + Duration::from_secs(1));
+            entry.report(Report::Progress(5), "app").unwrap();
+            assert_eq!(shown(&dir), [("app".into(), State::Running(Some(5)))], "the next build needs no start");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }

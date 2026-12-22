@@ -208,6 +208,7 @@ ripple build pass             # or: fail, or cancel to show no result
 - A script run by `ripple build run` can call `ripple build progress` to add a percent. The exit code still decides the result.
 - These commands act on the build of the folder they run in. Pass `--id ID`, or set `RIPPLE_BUILD_ID`, when a script changes folder or runs several builds at once.
 - They exit 0 even when Ripple isn't running or can't show the build, so they never break it. Only a wrong command line fails, with 2.
+- Begin each build with `start`. A `progress` sent while the last result still shows counts as late and is ignored.
 - A script's build that reports nothing for an hour is dropped.
 - A command is run directly, not by a shell. For pipes or shell built-ins, wrap a shell: `ripple build run -- sh -c "…"`, or `cmd /c "…"` on Windows.
 - On Windows, a terminal doesn't wait for `ripple.exe`, since it is a GUI app. Batch files wait. In PowerShell, pipe it: `ripple build run -- npm run build | Out-Host`, then read `$LASTEXITCODE`.
