@@ -6,13 +6,21 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::forecast::Forecast;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     pub label: String,
     /// Percent of the window used, 0 to 100.
     pub used: f32,
-    /// Unix seconds.
-    pub resets: Option<i64>,
+    /// When it started and when it resets, in Unix seconds; None when the agent names no reset.
+    pub span: Option<(i64, i64)>,
+    /// Filled in by `forecast::History`, which has the readings before this one.
+    pub forecast: Forecast,
+}
+
+impl Window {
+    pub fn resets(&self) -> Option<i64> { self.span.map(|s| s.1) }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -34,24 +42,30 @@ struct Account {
 }
 
 /// Every account signed in on this machine: each CLI's own sign-in, the Claude Code and Codex
-/// config folders in `extra_dirs`, and CLIProxyAPI's auth files in `cliproxy_dir`.
-pub fn all(extra_dirs: &[String], cliproxy_dir: &str) -> Vec<Usage> {
+/// config folders in `extra_dirs`, and CLIProxyAPI's auth files in `cliproxy_dir`. In the `background`,
+/// no sign-in is renewed and nothing asks the user for permission.
+pub fn all(extra_dirs: &[String], cliproxy_dir: &str, background: bool) -> Vec<Usage> {
     let Some(home) = rune::dirs::home() else { return Vec::new() };
-    let accounts = accounts(&home, &|k| std::env::var_os(k), extra_dirs, cliproxy_dir);
-    // Two files with one account: one may hold an older, already-used refresh token, and spending it can revoke the sign-in.
-    let renew: Vec<bool> = accounts.iter().map(|a| a.renews.as_ref().is_some_and(|id| accounts.iter().filter(|b| b.renews.as_ref() == Some(id)).count() == 1)).collect();
+    let accounts = accounts(&home, &|k| std::env::var_os(k), extra_dirs, cliproxy_dir, background);
+    let renew = renewable(&accounts, background);
     let handles: Vec<_> = accounts.into_iter().zip(renew)
         .map(|(a, renew)| (a.name, std::thread::spawn(move || (a.fetch)(renew)))).collect();
     handles.into_iter().map(|(name, h)| Usage { name, windows: h.join().unwrap_or_else(|_| Err("Couldn't read its limits".into())) }).collect()
 }
 
+/// Which accounts may renew an expired sign-in: none in the `background`, as the CLIs may be renewing theirs.
+fn renewable(accounts: &[Account], background: bool) -> Vec<bool> {
+    // Two files with one account: one may hold an older, already-used refresh token, and spending it can revoke the sign-in.
+    accounts.iter().map(|a| !background && a.renews.as_ref().is_some_and(|id| accounts.iter().filter(|b| b.renews.as_ref() == Some(id)).count() == 1)).collect()
+}
+
 /// `var` reads the environment, where each CLI's own folder may be set.
-fn accounts(home: &Path, var: &dyn Fn(&str) -> Option<std::ffi::OsString>, extra_dirs: &[String], cliproxy_dir: &str) -> Vec<Account> {
+fn accounts(home: &Path, var: &dyn Fn(&str) -> Option<std::ffi::OsString>, extra_dirs: &[String], cliproxy_dir: &str, background: bool) -> Vec<Account> {
     let mut out = Vec::new();
     let extra: Vec<PathBuf> = extra_dirs.iter().map(|d| d.trim()).filter(|d| !d.is_empty()).map(|d| crate::paths::expand_home(home, d)).collect();
     let claude_dirs = std::iter::once(dir(var, "CLAUDE_CONFIG_DIR", home.join(".claude"))).chain(extra.iter().cloned());
     for (i, d) in claude_dirs.enumerate() {
-        let Some(creds) = read_json(d.join(".credentials.json")).or_else(|| if i == 0 { claude_keychain() } else { None }) else { continue };
+        let Some(creds) = read_json(d.join(".credentials.json")).or_else(|| if i == 0 { claude_keychain(background) } else { None }) else { continue };
         let Some(token) = creds["claudeAiOauth"]["accessToken"].as_str() else { continue };
         // Claude Code keeps the account beside its folder by default, and inside it otherwise.
         let profile = if d == home.join(".claude") { home.join(".claude.json") } else { d.join(".claude.json") };
@@ -227,8 +241,30 @@ fn found(windows: Vec<Window>) -> Result<Vec<Window>, String> {
     if windows.is_empty() { Err("Unknown answer; Ripple may need an update".into()) } else { Ok(windows) }
 }
 
-fn window(label: &str, used: Option<f64>, resets: Option<i64>) -> Option<Window> {
-    Some(Window { label: label.into(), used: used?.clamp(0.0, 100.0) as f32, resets })
+fn window(label: &str, used: Option<f64>, resets: Option<i64>, length: Length) -> Option<Window> {
+    let span = resets.map(|r| (length.before(r), r));
+    Some(Window { label: label.into(), used: used?.clamp(0.0, 100.0) as f32, span, forecast: Forecast::default() })
+}
+
+/// How long a window is open.
+#[derive(Clone, Copy)]
+enum Length { Secs(i64), Month }
+
+const FIVE_HOURS: Length = Length::Secs(5 * 3600);
+const WEEK: Length = Length::Secs(7 * 86_400);
+
+impl Length {
+    /// When a window that resets at `resets` started.
+    fn before(self, resets: i64) -> i64 {
+        match self {
+            Length::Secs(secs) => resets - secs,
+            Length::Month => {
+                let t = rune::time::LocalTime::at_offset(resets * 1000, 0);
+                let (y, m) = crate::date::shift_month(t.year, t.month, -1);
+                crate::date::days_from_civil(y, m, t.day.min(crate::date::days_in(y, m))) * 86_400 + resets.rem_euclid(86_400)
+            }
+        }
+    }
 }
 
 fn claude(name: String, token: &str, saved: Option<Saved>) -> Account {
@@ -240,20 +276,26 @@ fn claude(name: String, token: &str, saved: Option<Saved>) -> Account {
 }
 
 /// macOS keeps Claude Code's sign-in in the login Keychain instead of a file.
-fn claude_keychain() -> Option<Value> {
+/// Reading it may show a permission prompt, so the `background` reuses what the last read found.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+fn claude_keychain(background: bool) -> Option<Value> {
     // Not `system::output`: its timeout would cut off the Keychain's permission prompt.
     #[cfg(target_os = "macos")]
     {
+        static LAST: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+        if background { return LAST.lock().unwrap_or_else(|e| e.into_inner()).clone() }
         let out = std::process::Command::new("security").args(["find-generic-password", "-s", "Claude Code-credentials", "-w"]).output().ok()?;
-        return serde_json::from_slice(&out.stdout).ok();
+        let found: Option<Value> = serde_json::from_slice(&out.stdout).ok();
+        *LAST.lock().unwrap_or_else(|e| e.into_inner()) = found.clone();
+        return found;
     }
     #[allow(unreachable_code)]
     None
 }
 
 fn claude_windows(v: &Value) -> Vec<Window> {
-    [("five_hour", "5 hours"), ("seven_day", "Week"), ("seven_day_opus", "Opus week"), ("seven_day_sonnet", "Sonnet week")].iter()
-        .filter_map(|(key, label)| window(label, v[key]["utilization"].as_f64(), v[key]["resets_at"].as_str().and_then(iso)))
+    [("five_hour", "5 hours", FIVE_HOURS), ("seven_day", "Week", WEEK), ("seven_day_opus", "Opus week", WEEK), ("seven_day_sonnet", "Sonnet week", WEEK)].iter()
+        .filter_map(|(key, label, length)| window(label, v[key]["utilization"].as_f64(), v[key]["resets_at"].as_str().and_then(iso), *length))
         .collect()
 }
 
@@ -268,7 +310,8 @@ fn codex(name: String, token: &str, account: &str, saved: Option<Saved>) -> Acco
 fn codex_windows(v: &Value) -> Vec<Window> {
     ["primary_window", "secondary_window"].iter().filter_map(|key| {
         let w = &v["rate_limit"][key];
-        window(&span(w["limit_window_seconds"].as_i64()?), w["used_percent"].as_f64(), w["reset_at"].as_i64())
+        let secs = w["limit_window_seconds"].as_i64()?;
+        window(&span(secs), w["used_percent"].as_f64(), w["reset_at"].as_i64(), Length::Secs(secs))
     }).collect()
 }
 
@@ -302,7 +345,7 @@ fn copilot_windows(v: &Value) -> Vec<Window> {
     [("premium_interactions", "Premium requests"), ("chat", "Chat")].iter().filter_map(|(key, label)| {
         let q = &v["quota_snapshots"][key];
         if q["unlimited"].as_bool() == Some(true) { return None }
-        window(label, q["percent_remaining"].as_f64().map(|p| 100.0 - p), resets)
+        window(label, q["percent_remaining"].as_f64().map(|p| 100.0 - p), resets, Length::Month)
     }).collect()
 }
 
@@ -314,9 +357,9 @@ fn opencode_go(key: String) -> Account {
 }
 
 fn opencode_windows(v: &Value) -> Vec<Window> {
-    [("rolling", "5 hours"), ("weekly", "Week"), ("monthly", "Month")].iter().filter_map(|(key, label)| {
+    [("rolling", "5 hours", FIVE_HOURS), ("weekly", "Week", WEEK), ("monthly", "Month", Length::Month)].iter().filter_map(|(key, label, length)| {
         let w = &v["usage"][key];
-        window(label, w["percent"].as_f64(), w["resetsAt"].as_str().and_then(iso))
+        window(label, w["percent"].as_f64(), w["resetsAt"].as_str().and_then(iso), *length)
     }).collect()
 }
 
@@ -329,9 +372,9 @@ fn grok(name: String, token: &str) -> Account {
 
 fn grok_windows(v: &Value) -> Vec<Window> {
     let c = &v["config"];
-    let label = if c["currentPeriod"]["type"].as_str() == Some("USAGE_PERIOD_TYPE_MONTHLY") { "Month" } else { "Week" };
+    let (label, length) = if c["currentPeriod"]["type"].as_str() == Some("USAGE_PERIOD_TYPE_MONTHLY") { ("Month", Length::Month) } else { ("Week", WEEK) };
     let resets = c["currentPeriod"]["end"].as_str().or(c["billingPeriodEnd"].as_str()).and_then(iso);
-    window(label, c["creditUsagePercent"].as_f64(), resets).into_iter().collect()
+    window(label, c["creditUsagePercent"].as_f64(), resets, length).into_iter().collect()
 }
 
 /// Unix seconds from "2026-08-13", "2026-08-13T16:27:38.287Z" or "...+02:00".
@@ -363,7 +406,9 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn w(label: &str, used: f32, resets: Option<i64>) -> Window { Window { label: label.into(), used, resets } }
+    const DAY: i64 = 86_400;
+
+    fn w(label: &str, used: f32, span: Option<(i64, i64)>) -> Window { Window { label: label.into(), used, span, forecast: Forecast::default() } }
 
     #[test]
     fn reads_iso_dates() {
@@ -380,17 +425,19 @@ mod tests {
     #[test]
     fn reads_each_agents_answer() {
         assert_eq!(claude_windows(&json!({"five_hour": {"utilization": 12.0, "resets_at": "1970-01-02T00:00:00Z"}, "seven_day": {"utilization": 40.5, "resets_at": null}, "seven_day_opus": null})),
-            [w("5 hours", 12.0, Some(86_400)), w("Week", 40.5, None)]);
+            [w("5 hours", 12.0, Some((DAY - 18_000, DAY))), w("Week", 40.5, None)]);
         assert_eq!(codex_windows(&json!({"rate_limit": {"primary_window": {"used_percent": 5, "limit_window_seconds": 18000, "reset_at": 99}, "secondary_window": {"used_percent": 120, "limit_window_seconds": 604800, "reset_at": 100}}})),
-            [w("5 hours", 5.0, Some(99)), w("Week", 100.0, Some(100))]);
+            [w("5 hours", 5.0, Some((99 - 18_000, 99))), w("Week", 100.0, Some((100 - 7 * DAY, 100)))]);
         assert_eq!(copilot_windows(&json!({"quota_reset_date": "1970-01-02", "quota_snapshots": {"premium_interactions": {"percent_remaining": 75.0, "unlimited": false}, "chat": {"unlimited": true}}})),
-            [w("Premium requests", 25.0, Some(86_400))]);
+            [w("Premium requests", 25.0, Some((-30 * DAY, DAY)))]);
         assert_eq!(opencode_windows(&json!({"usage": {"rolling": {"status": "ok", "percent": 4, "resetsAt": "1970-01-02T00:00:00.000Z"}, "weekly": {"percent": 3}}})),
-            [w("5 hours", 4.0, Some(86_400)), w("Week", 3.0, None)]);
+            [w("5 hours", 4.0, Some((DAY - 18_000, DAY))), w("Week", 3.0, None)]);
         assert_eq!(grok_windows(&json!({"config": {"currentPeriod": {"type": "USAGE_PERIOD_TYPE_WEEKLY", "end": "1970-01-02T00:00:00+00:00"}, "creditUsagePercent": 75.0}})),
-            [w("Week", 75.0, Some(86_400))]);
+            [w("Week", 75.0, Some((-6 * DAY, DAY)))]);
         assert_eq!(found(grok_windows(&json!({"error": "x"}))), Err("Unknown answer; Ripple may need an update".into()));
         assert_eq!(span(2_592_000), "30 days");
+        // A month that resets on a day the one before lacks started on that one's last day.
+        assert_eq!(Length::Month.before(iso("2026-03-31T06:30:00Z").unwrap()), iso("2026-02-28T06:30:00Z").unwrap());
     }
 
     #[test]
@@ -445,12 +492,14 @@ mod tests {
         put("proxy/codex-d.json", json!({"type": "codex", "email": "d@x.com", "access_token": "x2"}));
         put("proxy/gemini.json", json!({"type": "gemini", "access_token": "g"}));
         put(".config/github-copilot/apps.json", json!({"github.com:1": {"user": "octo", "oauth_token": "gh1"}, "github.com:2": {"user": "cat", "oauth_token": "gh2"}}));
-        let found = accounts(&home, &|_| None, &["~/work".into(), " ".into()], &home.join("proxy").to_string_lossy());
+        let found = accounts(&home, &|_| None, &["~/work".into(), " ".into()], &home.join("proxy").to_string_lossy(), false);
         let _ = std::fs::remove_dir_all(&home);
         // Only a CLI's own file with a known account renews: not CLIProxyAPI or Copilot.
         let ids: Vec<Option<&str>> = found.iter().map(|a| a.renews.as_deref()).collect();
         // ~/.claude's token is also in CLIProxyAPI's folder, so it doesn't renew either.
         assert_eq!(ids, [None, Some("claude:u2"), Some("codex:acc"), None, None, None]);
+        assert_eq!(renewable(&found, false), [false, true, true, false, false, false]);
+        assert_eq!(renewable(&found, true), [false; 6], "the background spends no refresh token");
         let names: Vec<String> = found.into_iter().map(|a| a.name).collect();
         assert_eq!(names, ["Claude Code · a@x.com", "Claude Code", "Codex · b@x.com", "Codex · d@x.com", "GitHub Copilot · octo", "GitHub Copilot · cat"]);
     }

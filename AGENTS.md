@@ -35,6 +35,7 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/recur.rs` | A repeat rule (RRULE) as the days its occurrences start on |
 | `src/discord.rs` | Discord local RPC (IPC socket or named pipe): voice channel, members, speakers, mute/deafen/leave |
 | `src/limits.rs` | AI Limits: each coding agent's saved sign-in and plan usage |
+| `src/forecast.rs` | AI Limits: whether a plan's limit runs out before it resets, and the readings kept to tell |
 | `src/plugins.rs` | Lua plugins: the plugins folder, `ui.*` nodes, `--test-plugin` |
 | `src/t3.rs` | T3 Code client (HTTP, `/ws` RPC, `/mcp` sign-in) |
 | `src/screentime.rs` | Screen Time's counting and its own file: seconds per app per day, from readings of the app in front |
