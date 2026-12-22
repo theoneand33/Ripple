@@ -39,9 +39,10 @@ Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust bin
 | `src/screentime.rs` | Screen Time's counting and its own file: seconds per app per day, from readings of the app in front |
 | `src/presence.rs` | Whether someone is at the computer: idle time and the lock, per OS |
 | `src/screenshots.rs` | Screenshots the OS's own tool saves: the folders it saves into per OS, which new files there are screenshots, and their alert |
-| `src/shot.rs` | Screen capture: the part of the screen the user selects, as a PNG, per OS |
+| `src/shot.rs` | Screen capture, per OS: the part of the screen the user selects, as a PNG, or every display whole |
 | `src/markup.rs` | Marks drawn into a screenshot's pixels: arrows, boxes, labels, and blurs that keep nothing of what they cover. `tabs/markup.rs` is the tools |
-| `src/ocr.rs` | Text in an image: PP-OCRv6 models, downloaded on first use and run in pure Rust |
+| `src/find.rs` | Where a text appears in a line read off the screen. `tabs/find.rs` searches every display and marks the matches on them |
+| `src/ocr.rs` | Text in an image, whole or by line: PP-OCRv6 models, downloaded on first use and run in pure Rust |
 | `src/portal.rs` | xdg-desktop-portal's Screenshot interface (Linux), which `pick.rs` and `shot.rs` share |
 | `src/privacy.rs` | Presentation privacy: which tabs and widgets are private, turning it on and off, and the tray's menu |
 | `src/profiles.rs` | Settings profiles: the settings one holds, switching, and the times of day they start |

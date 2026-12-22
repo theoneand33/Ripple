@@ -17,6 +17,7 @@ mod date;
 mod desktop;
 mod discord;
 mod downloads;
+mod find;
 mod fps;
 mod games;
 mod gpu;
@@ -136,6 +137,23 @@ fn mark_up(s: &mut Island, marks: &[Mark]) {
     s.screen_text.shot = rune::ClipboardImage::from_png(include_bytes!("../assets/scenes/receipt.png").as_slice()).map(|i| tabs::Shot::new(i, None));
     s.markup_start();
     s.markup_edit(|m| m.extend_from_slice(marks), &mut rune::Tx::default());
+}
+
+/// A scene of Find on screen with lines read on two displays.
+fn find_scene(s: &mut Island, step: tabs::FindStep, query: &str) {
+    (s.mode, s.tab, s.large_by_hand) = (Mode::Large, Tab::ScreenText, true);
+    let screen = |name: &str| Screen { name: name.into(), ..s.screen() };
+    s.screens = vec![screen("DP-1"), screen("HDMI-A-1")];
+    let lines = |texts: &[&str]| texts.iter().enumerate().map(|(i, t)| ocr::Line { text: t.to_string(), rect: [80.0, 600.0 + 30.0 * i as f32, 300.0, 18.0] }).collect();
+    let mut find = tabs::Find::new(step);
+    if find.step == tabs::FindStep::Ready {
+        find.read = vec![
+            (s.screens[0].clone(), lines(&["Invoice 2041 was paid on 3 March", "Meeting notes", "Send the invoice to accounts, then archive the old invoice"])),
+            (s.screens[1].clone(), lines(&["INVOICE", "Total due"])),
+        ];
+    }
+    s.screen_text.find_query.replace_text(query);
+    s.screen_text.find = Some(find);
 }
 
 /// Translate on a German result, for the scenes.
@@ -538,6 +556,11 @@ fn island_spec() -> AppSpec<Island> {
                 s.screen_text.qr = ["https://example.com/menu?table=4", "WIFI:T:WPA;S:Cafe Guest;P:espresso;;", "https://example.com/feedback"].map(Into::into).into();
                 s.screen_text.result = Some(Ok("Scan to see the menu\nFree Wi-Fi for guests".into()));
             }),
+            ("find", |s| find_scene(s, tabs::FindStep::Ready, "")),
+            ("find-matches", |s| find_scene(s, tabs::FindStep::Ready, "invoice")),
+            ("find-none", |s| find_scene(s, tabs::FindStep::Ready, "receipt")),
+            ("find-reading", |s| find_scene(s, tabs::FindStep::Reading(false), "inv")),
+            ("find-refused", |s| find_scene(s, tabs::FindStep::Failed("The desktop didn't allow a screenshot. Allow Ripple to take screenshots in its privacy or app permission settings, then try again.".into()), "")),
             ("screen-text-download", |s| { s.mode = Mode::Large; s.tab = Tab::ScreenText; s.screen_text.step = tabs::ScreenTextStep::Reading(true) }),
             ("translate", |s| { s.mode = Mode::Large; s.tab = Tab::Translate; s.cfg.set_api_key("key") }),
             ("translate-no-key", |s| { s.mode = Mode::Large; s.tab = Tab::Translate; s.translate.text.replace_text("Guten Morgen!") }),

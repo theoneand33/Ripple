@@ -1,10 +1,12 @@
 //! Screen Text: select part of the screen (`shot.rs`) and read the text in it (`ocr.rs`). The
 //! text is copied as soon as it is read. Each QR code in it (`qr.rs`) shows what it says, to copy
 //! or, for a web link, open. The screenshot shortcut takes a shot without reading it;
-//! either way the last shot can be marked up, copied or saved (`tabs/markup.rs`).
+//! either way the last shot can be marked up, copied or saved (`tabs/markup.rs`). Text can also
+//! be found anywhere on screen (`tabs/find.rs`).
 
 use rune::{ClipboardImage, El, TextEdit, Tx, col, el, icon, row, text};
 
+use super::find::{self, Find};
 use super::markup::{self, Shot};
 use super::{Scrolls, button, card, pill, tool};
 use crate::config::Tab;
@@ -26,6 +28,9 @@ pub struct ScreenText {
     pub label: TextEdit,
     /// What copying or saving the shot last did, or why it failed; it replaces "Copied".
     pub note: Option<Result<String, String>>,
+    /// Text being looked for on every display.
+    pub find: Option<Find>,
+    pub find_query: TextEdit,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +88,8 @@ impl Island {
 
     fn take_shot(&mut self, read: bool) {
         if self.screen_text.step != Step::Idle { return }
+        // A search's marks would be in the shot, and its view over the result.
+        self.screen_text.find = None;
         let Some(me) = self.me.clone() else { return };
         self.screen_text.step = Step::Selecting;
         self.screenshots.taking();
@@ -129,12 +136,13 @@ impl Island {
 }
 
 pub fn view(s: &Island) -> El {
+    if let Some(find) = &s.screen_text.find { return find::view(s, find) }
     if let Some(shot) = markup::marking(s) { return markup::view(s, shot) }
     let fg = s.cfg.text();
     let muted = fg.alpha(0.55 * fg.a);
     let (message, body) = match &s.screen_text.result {
         None if matches!(s.screen_text.step, Step::Reading(_)) => (None, "Reading the image…".into()),
-        None => (None, "Select part of the screen to copy the text in it.".to_string()),
+        None => (None, "Select part of the screen to copy the text in it, or find text anywhere on screen.".to_string()),
         Some(Ok(t)) if t.is_empty() && !s.screen_text.qr.is_empty() => (None, format!("No text besides the QR {}.", if s.screen_text.qr.len() == 1 { "code" } else { "codes" })),
         Some(Ok(t)) if t.is_empty() => (None, "No text found in the image.".to_string()),
         Some(Ok(t)) if s.screen_text.from_clipboard => (None, t.clone()),
@@ -186,6 +194,12 @@ pub fn view(s: &Island) -> El {
                 s.screen_text.note = Some(Ok("Text copied".into()));
             }
         }));
+    }
+    if idle {
+        // The shot's own buttons leave no room for the words.
+        let find = if s.screen_text.shot.is_some() { tool(s, "find-start", &icons::SEARCH, "Find text on screen").size(34.0, 34.0).radius(s.cfg.radius(17.0)) }
+            else { pill(s, "find-start", "Find on screen").h(34.0).radius(s.cfg.radius(17.0)) };
+        actions = actions.child(find.on_press(Island::find_start));
     }
     if s.screen_text.shot.is_some() {
         // Not while it is read: the text is copied when that ends, blurred since or not.
