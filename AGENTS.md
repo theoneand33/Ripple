@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust binary built on [Rune](https://github.com/anomalyco/rune). Features and usage live in `README.md`; the Lua plugin API in `PLUGINS.md`.
+Ripple is a Dynamic Island-style bar for Windows, Linux, and macOS: one Rust binary built on [Rune](https://github.com/anomalyco/rune). Features and usage live in `docs/GUIDE.md`, summarized in `README.md`; building and testing in `CONTRIBUTING.md`; the Lua plugin API in `PLUGINS.md`.
 
 ## Layout
 

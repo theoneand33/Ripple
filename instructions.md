@@ -28,4 +28,4 @@ Settings open in their own window: click the gear on the Overview tab, or pick S
 3. Click **Connect Google Tasks** or **Connect Google Drive**, choose an account in your browser and grant access. Run Ripple and the browser on the same computer for the temporary loopback redirect. Repeat in the other tab if you want both services. You can choose different accounts.
 4. Open the corresponding Island tab to sync. Switching accounts uploads the tab’s existing local items to the newly selected account. Choose a saved account in that tab’s **Accounts** section to switch back. Notes and Calendar use Nextcloud only.
 
-See the [README](README.md) for every feature.
+See the [guide](docs/GUIDE.md) for every feature.
